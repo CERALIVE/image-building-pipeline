@@ -1,5 +1,5 @@
 # systemd-analyze verify emits one native dump block per requested unit.
-# Keep order within command, environment and condition lists. Edges are sets.
+# Preserve the order of command, condition and execution context lists.
 /^[[:space:]]*[^[:alnum:][:space:]]+ Unit / {
     unit = substr($NF, 1, length($NF) - 1)
     target = unit ~ /^(shutdown|sockets|multi-user)\.target$/
@@ -27,7 +27,8 @@
     if (/ \((origin|destination)-[^)]*\)$/) {
         sub(/ \((origin|destination)-[^)]*\)$/, "")
         print unit, $0
-    } else if (/^(Condition|Assert|Environment|PassEnvironment:|UnsetEnvironment:)/) {
+    } else if (/^(Condition|Assert)/ ||
+               $1 ~ /^(Environment(File)?|PassEnvironment|UnsetEnvironment|ExecSearchPath|WorkingDirectory|RootDirectory|RootImage|RootEphemeral|User|Group|SupplementaryGroups|DynamicUser|ProtectSystem|ProtectHome|ReadOnlyPaths|ReadWritePaths|InaccessiblePaths|ExecPaths|NoExecPaths|BindPaths|BindReadOnlyPaths|TemporaryFileSystem):$/) {
         printf "%s %06d %s\n", unit, ++order, $0
     } else if (/^(Unit Load State|DefaultDependencies|StopWhenUnneeded|RefuseManual(Start|Stop)|IgnoreOnIsolate|SurviveFinalKillSignal|On(Success|Failure)JobMode|Type|RemainAfterExit|WatchdogSec|BindToDevice|FreeBind|RemoveOnStop|FileDescriptorName|Accept|MaxConnections[[:alnum:]]*|Service|Standard(Input|Output|Error)|Timeout[[:alnum:]]*|Restart[[:alnum:]]*|Runtime[[:alnum:]]*Sec|[[:alnum:]]*Kill[[:alnum:]]*|SendSIGHUP):/ ||
                /^Listen[[:alnum:]]*:/) {
@@ -35,6 +36,11 @@
     }
 }
 END {
-    if (!seen[handler] || !seen["ceralive-provision.service"] || !seen["ceralive-portal.socket"] ||
-        !seen["shutdown.target"] || !seen["sockets.target"] || !seen["multi-user.target"]) exit 1
+    count = split(handler " ceralive-provision.service ceralive-portal.socket shutdown.target sockets.target multi-user.target", required)
+    for (i = 1; i <= count; i++) {
+        if (seen[required[i]]) continue
+        print "Native verification dump missing unit block: " required[i] > "/dev/stderr"
+        missing = 1
+    }
+    if (missing) exit 1
 }

@@ -205,8 +205,11 @@ MAC6 conditions, the wrong-passphrase retry, the hard-timeout return-to-AP, and 
 out-of-band teardown verb. It also drives the unit's configured `ExecStop` after
 a simulated uplink start that skips the portal, with an AP deactivation timeout,
 with a rejected asynchronous portal stop request, and for manual stops. In the
-rejected request and manual cases it checks actual removal of the scoped DNS
-file and the AP deactivation call. It is gated in `tests/postinst-wiring.bats`
+rejected request and manual cases it checks scoped DNS removal, the bounded
+AP deactivation request, and preservation of the markers with no AP profile
+delete request. After rejection, it forbids any start and any blocking stop.
+In the manual case it observes DNS removal and the AP request before the
+CeraUI start request. It is gated in `tests/postinst-wiring.bats`
 (*"provision portal: offline harness proves the 4-condition teardown + handoff"*).
 Its GET scenarios also compare the embedded mark's SHA-256 to the vendored file,
 reject the retired page colors, and prove the form still serves without artwork.
@@ -218,11 +221,14 @@ The unit check uses native `systemctl --root` and `systemd-analyze verify` in
 scratch roots with generators disabled. It compares the installed and preset
 links, dependency edges on the three guarded units and three boot and shutdown
 targets, ordered commands, selected lifecycle settings, conditions, assertions,
-and unit environment directives against a separate expected fixture. It checks
+and selected execution context against a separate expected fixture. The
+execution context projection includes environment directives, `ExecSearchPath`,
+user and group settings, root and working directories, and reported filesystem
+protection, path restrictions and mounts. It checks
 the handler template through a representative accepted TCP connection name
 and discovers other instance names present in the staged unit files or drop ins.
-It rejects effective environment overrides rather than attempting to reproduce
-a running manager's environment in the script test.
+It rejects differences in these reported fields rather than reproducing a
+running manager's environment, credentials or mount namespace in the script test.
 
 This is a comparison of the staged repository inputs, not the built image. It
 does not load package units or presets, run image or host generators, evaluate
