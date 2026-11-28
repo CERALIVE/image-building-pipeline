@@ -102,6 +102,8 @@ state_file() { printf '%s/%s' "${STATE}" "$1"; }
 
 # shellcheck source=tests/lib/provision-stop.sh
 source "${HERE}/lib/provision-stop.sh" || exit 1
+# shellcheck source=tests/lib/provision-units.sh
+source "${HERE}/lib/provision-units.sh" || exit 1
 stub_provision_jobs
 
 # ===========================================================================

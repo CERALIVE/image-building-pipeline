@@ -1,38 +1,5 @@
 # shellcheck shell=bash
 
-resolved_provision_unit() (
-  local root="${SANDBOX}/unit-root" unit=ceralive-provision.service dir
-  local etc="${root}/etc/systemd/system" layer location
-  install -D -m 0644 "${RUNTIME}/${unit}" "${etc}/${unit}" || exit 1
-  install -D -m 0755 "${PROVISION}" "${root}/usr/local/sbin/ceralive-provision" || exit 1
-  for dir in service.d ceralive-.service.d "${unit}.d"; do
-    for layer in "${RUNTIME}"/../mkosi.{skeleton,extra} \
-        "${RUNTIME}"/../mkosi.images/*/mkosi.{skeleton,extra}; do
-      for location in etc run usr/local/lib usr/lib; do
-        if [[ -d "${layer}/${location}/systemd/system/${dir}" ]]; then
-          mkdir -p "${root}/${location}/systemd/system/${dir}" || exit 1
-          cp -a "${layer}/${location}/systemd/system/${dir}/." "${root}/${location}/systemd/system/${dir}/" || exit 1
-        fi
-      done
-    done
-  done
-  # Let systemd apply directive and drop in precedence without contacting PID 1.
-  env -u SYSTEMD_UNIT_PATH LC_ALL=C SYSTEMD_LOG_LEVEL=debug SYSTEMD_LOG_COLOR=0 \
-    systemd-analyze --root="${root}" --man=no --generators=no --recursive-errors=no \
-      verify "${unit}" 2>"${SANDBOX}/unit-verify.err" || {
-        printf '%s\n' "$(<"${SANDBOX}/unit-verify.err")" >&2
-        exit 1
-      }
-)
-
-provision_unit_command() {
-  awk -v label="$1:" '
-    $NF == label { command = 1; next }
-    command && /Command Line:/ { sub(/^[[:space:]]*Command Line:[[:space:]]*/, ""); print; next }
-    { command = 0 }
-  '
-}
-
 stub_provision_jobs() {
   export INVALID_JOB_LOG="${SANDBOX}/invalid-jobs"
   : >"${INVALID_JOB_LOG}"
@@ -74,10 +41,11 @@ check_provision_stop() {
   [ -e "$(state_file portal-active)" ] && pass "shutdown retains portal marker" || fail "shutdown retains portal marker"
   [ -e "$(state_file force-portal)" ] && pass "shutdown retains force flag" || fail "shutdown retains force flag"
 
-  if ! unit_dump="$(resolved_provision_unit)"; then
+  if ! unit_dump="$(check_provision_unit_contracts)"; then
     fail "offline systemd verification of provisioning unit"
     return
   fi
+  pass "portal units preserve shutdown scheduling and command boundaries"
   grep -qxE '[[:space:]]*Type: oneshot' <<<"${unit_dump}" && pass "effective unit type is oneshot" || fail "effective unit type is oneshot"
   grep -qxE '[[:space:]]*RemainAfterExit: yes' <<<"${unit_dump}" && pass "effective unit remains active after start" || fail "effective unit remains active after start"
   grep -qxE '[[:space:]]*TimeoutStopSec: 10s' <<<"${unit_dump}" && pass "effective unit stop deadline is 10 seconds" || fail "effective unit stop deadline is 10 seconds"
@@ -136,14 +104,14 @@ check_provision_stop() {
 
 check_provision_stop_mutations() {
   local mutation copy root unit script witness request log dropins
-  for mutation in timeout retain quiet_start quiet_stop async_start drop_in; do
+  for mutation in timeout retain quiet_start quiet_stop async_start drop_in stop_post default_dependencies; do
     copy="${SANDBOX}/mutation-${mutation}"
     root="${copy}/mkosi"
     unit="${root}/runtime/ceralive-provision.service"
     script="${root}/runtime/ceralive-provision.sh"
     log="${copy}/result.log"
     mkdir -p "${root}/runtime"
-    cp "${RUNTIME}/ceralive-provision.service" "${PROVISION}" "${root}/runtime/" || {
+    cp "${RUNTIME}/ceralive-provision.service" "${PROVISION}" "${RUNTIME}"/ceralive-portal* "${root}/runtime/" || {
       fail "stage mutation ${mutation}"
       continue
     }
@@ -162,11 +130,17 @@ check_provision_stop_mutations() {
         esac
         sed -i '/"${SYSTEMCTL}" --no-block stop/a\    "${SYSTEMCTL}" '"${request}"' || true' "${script}" ;;
       drop_in)
-        dropins="${root}/mkosi.images/base/mkosi.skeleton/etc/systemd/system/ceralive-provision.service.d"
+        dropins="${root}/mkosi.images/base/mkosi.skeleton/etc/systemd/system.control/ceralive-provision.service.d"
         mkdir -p "${dropins}"
         printf '[Service]\nTimeoutStopSec=10\n' >"${dropins}/10-budget.conf"
         printf '[Service]\nTimeoutStopSec=90\n' >"${dropins}/90-budget.conf"
         witness="effective unit stop deadline is 10 seconds" ;;
+      stop_post)
+        printf '\n[Service]\nExecStopPost=/usr/local/sbin/ceralive-provision stop\n' >>"${unit}"
+        witness="offline systemd verification of provisioning unit" ;;
+      default_dependencies)
+        printf '\n[Unit]\nDefaultDependencies=no\n' >>"${unit}"
+        witness="offline systemd verification of provisioning unit" ;;
     esac
     if ( RUNTIME="${root}/runtime"; PROVISION="${script}"; SANDBOX="${copy}"; FAILED=0
          export CALL_LOG="${copy}/calls.log" INVALID_JOB_LOG="${copy}/invalid-jobs"
@@ -175,7 +149,7 @@ check_provision_stop_mutations() {
          check_provision_stop
          exit "${FAILED}"
        ) >"${log}" 2>&1 || ! grep -qxF "  FAIL  ${witness}" "${log}"; then
-      printf '%s\n' "$(<"${log}")" >&2
+      printf 'See the mismatch for %s: expected "%s"\n' "${mutation}" "${witness}" >&2
       fail "mutation rejected for the expected reason: ${mutation}"
     else
       pass "mutation rejected for the expected reason: ${mutation}"
