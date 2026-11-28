@@ -48,6 +48,7 @@ make_stub() { local p="${BIN}/$1"; shift; printf '%s\n' '#!/usr/bin/env bash' "$
 # `connection up` exit code is programmable (STUB_USER_UP_RC).
 make_stub nmcli \
   'echo "nmcli $*" >>"$CALL_LOG"' \
+  '{ printf "argv nmcli"; printf " %q" "$@"; printf "\n"; } >>"$CALL_LOG"' \
   'args="$*"' \
   'case "$args" in' \
   '  *"dev wifi list"*) [ -n "${STUB_SCAN_FILE:-}" ] && cat "$STUB_SCAN_FILE"; exit 0 ;;' \
@@ -69,6 +70,7 @@ make_stub systemd-run 'echo "systemd-run $*" >>"$CALL_LOG"; exit 0'
 # wrapped command (dropping the duration arg) so the nmcli stub decides success/failure.
 make_stub timeout \
   'echo "timeout $*" >>"$CALL_LOG"' \
+  '{ printf "argv timeout"; printf " %q" "$@"; printf "\n"; } >>"$CALL_LOG"' \
   'if [ -n "${STUB_TIMEOUT_RC:-}" ]; then exit "$STUB_TIMEOUT_RC"; fi' \
   'while [ "${1#-}" != "$1" ]; do shift; done' \
   'shift; exec "$@"'

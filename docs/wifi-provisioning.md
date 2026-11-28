@@ -205,9 +205,10 @@ MAC6 conditions, the wrong-passphrase retry, the hard-timeout return-to-AP, and 
 out-of-band teardown verb. It also drives the unit's configured `ExecStop` after
 a simulated uplink start that skips the portal, with an AP deactivation timeout,
 with a rejected asynchronous portal stop request, and for manual stops. In the
-rejected request and manual cases it checks scoped DNS removal, the bounded
-AP deactivation request, and preservation of the markers with no AP profile
-delete request. After rejection, it forbids any start and any blocking stop.
+rejected request and manual cases it checks scoped DNS removal and preservation
+of the markers. In every stop scenario, the complete stub ledger permits only
+one bounded AP deactivation request and no other NetworkManager calls. After
+rejection, it forbids any start and any blocking stop.
 In the manual case it observes DNS removal and the AP request before the
 CeraUI start request. It is gated in `tests/postinst-wiring.bats`
 (*"provision portal: offline harness proves the 4-condition teardown + handoff"*).

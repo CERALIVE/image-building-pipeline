@@ -47,27 +47,45 @@ seed_stop_cleanup() {
   printf 'force-portal\n' >"$(state_file force-portal)"
 }
 
-stop_state_retained() {
+stop_markers_retained() {
   [[ -f "$(state_file portal-active)" && -f "$(state_file force-portal)" ]] &&
     [[ "$(<"$(state_file portal-active)")" == portal-active &&
-       "$(<"$(state_file force-portal)")" == force-portal ]] &&
-    ! grep -qE '^nmcli (.* )?connection (delete|del) (.* )?ceralive-ap( |$)' "${CALL_LOG}"
+       "$(<"$(state_file force-portal)")" == force-portal ]]
 }
 
-bounded_ap_request() {
-  grep -qxF "timeout 5 ${NMCLI} --wait 3 connection down ceralive-ap" "${CALL_LOG}"
+check_stop_nm_ledger() {
+  local scenario="$1" expected actual
+  expected="$(printf 'argv timeout 5 %q --wait 3 connection down ceralive-ap' "${NMCLI}")"
+  # The timeout stub does not launch its child when simulating a timeout.
+  if [[ "${2:-}" != timed-out ]]; then expected+=$'\nargv nmcli --wait 3 connection down ceralive-ap'; fi
+  actual="$(awk '/^argv (nmcli|timeout) /' "${CALL_LOG}")"
+  if [[ "${actual}" == "${expected}" ]]; then
+    pass "${scenario} has only the bounded AP request"
+  else
+    fail "${scenario} has only the bounded AP request"
+    diff -u --label 'expected request ledger' --label 'observed request ledger' \
+      <(printf '%s\n' "${expected}") <(printf '%s\n' "${actual}") >&2
+  fi
 }
 
-check_stop_cleanup() {
+check_stop_dns() {
   local scenario="$1"
   [ ! -e "${DNSDIR}/ceralive-portal.conf" ] && [ -e "${DNSDIR}/unrelated.conf" ] &&
     pass "${scenario} removes only the portal DNS capture" || fail "${scenario} removes only the portal DNS capture"
-  grep -qxF "nmcli --wait 3 connection down ceralive-ap" "${CALL_LOG}" &&
-    pass "${scenario} attempts AP deactivation" || fail "${scenario} attempts AP deactivation"
+}
+
+manual_cleanup_precedes_start() {
+  awk '
+    /^job blocking stop / {last_stop = NR}
+    /^argv nmcli / {ap = NR}
+    /^portal DNS absent at CeraUI start$/ {dns = NR}
+    /^job blocking start ceralive\.service$/ {start = NR}
+    END {exit !(last_stop && last_stop < ap && ap < start && dns && dns < start)}
+  ' "${CALL_LOG}"
 }
 
 check_provision_stop() {
-  local unit_dump exec_start exec_stop stop_verb system_state manual_jobs cleanup_order
+  local unit_dump exec_start exec_stop stop_verb system_state manual_jobs
   echo "== Scenario I: shutdown and manual stop =="
   reset_state
   printf 'portal-active' >"$(state_file portal-active)"
@@ -76,7 +94,7 @@ check_provision_stop() {
   both_async_portal_stops_requested && pass "shutdown requests both portal stops" || fail "shutdown requests both portal stops"
   no_start_requested && pass "shutdown never requests a start" || fail "shutdown never requests a start"
   ! called 'job blocking stop ' && pass "shutdown has no blocking stop" || fail "shutdown has no blocking stop"
-  called "timeout 5" && pass "shutdown bounds NM cleanup" || fail "shutdown bounds NM cleanup"
+  check_stop_nm_ledger "shutdown"
   [ -e "$(state_file portal-active)" ] && pass "shutdown retains portal marker" || fail "shutdown retains portal marker"
   [ -e "$(state_file force-portal)" ] && pass "shutdown retains force flag" || fail "shutdown retains force flag"
 
@@ -108,6 +126,7 @@ check_provision_stop() {
   no_start_requested && pass "service shutdown never requests a start" || fail "service shutdown never requests a start"
   both_async_portal_stops_requested && ! called 'job blocking stop ' &&
     pass "service shutdown requests both portal stops without waiting" || fail "service shutdown requests both portal stops without waiting"
+  check_stop_nm_ledger "service shutdown after skipping the portal"
 
   reset_state
   seed_stop_cleanup
@@ -116,20 +135,21 @@ check_provision_stop() {
   manual_jobs="$(grep '^job ' "${CALL_LOG}")"
   [[ "${manual_jobs}" == $'job blocking stop ceralive-portal.socket\njob blocking stop ceralive-portal@*.service\njob blocking start ceralive.service' ]] &&
     pass "manual unit stop requests both portal stops before CeraUI start" || fail "manual unit stop requests both portal stops before CeraUI start"
-  check_stop_cleanup "manual unit stop"
-  cleanup_order="$(grep -E '^(job blocking stop |nmcli .*connection down ceralive-ap$|portal DNS absent at CeraUI start$|job blocking start ceralive\.service$)' "${CALL_LOG}")"
-  [[ "${cleanup_order}" == $'job blocking stop ceralive-portal.socket\njob blocking stop ceralive-portal@*.service\nnmcli --wait 3 connection down ceralive-ap\nportal DNS absent at CeraUI start\njob blocking start ceralive.service' ]] &&
+  check_stop_dns "manual unit stop"
+  manual_cleanup_precedes_start &&
     pass "manual DNS cleanup and AP request precede CeraUI start" || fail "manual DNS cleanup and AP request precede CeraUI start"
-  bounded_ap_request && pass "manual unit stop bounds AP deactivation" || fail "manual unit stop bounds AP deactivation"
-  stop_state_retained && pass "manual unit stop retains the AP profile and flags" || fail "manual unit stop retains the AP profile and flags"
+  check_stop_nm_ledger "manual unit stop"
+  stop_markers_retained && pass "manual unit stop retains provisioning flags" || fail "manual unit stop retains provisioning flags"
   for system_state in degraded starting initializing maintenance offline unknown ''; do
     reset_state
     STUB_SYSTEM_STATE="${system_state}" bash "${PROVISION}" "${stop_verb}" >/dev/null 2>&1
     called 'job blocking start ceralive.service' && pass "unit stop requests CeraUI start (state=${system_state:-empty})" || fail "unit stop requests CeraUI start (state=${system_state:-empty})"
+    check_stop_nm_ledger "unit stop (state=${system_state:-empty})"
   done
   reset_state
   STUB_SYSTEM_STATE='' STUB_SYSTEM_RC=1 bash "${PROVISION}" "${stop_verb}" >/dev/null 2>&1
   called 'job blocking start ceralive.service' && pass "unit stop requests CeraUI start on empty failed query" || fail "unit stop requests CeraUI start on empty failed query"
+  check_stop_nm_ledger "unit stop on empty failed query"
 
   reset_state
   seed_stop_cleanup
@@ -138,11 +158,10 @@ check_provision_stop() {
   no_start_requested && pass "nonzero stopping state never requests a start" || fail "nonzero stopping state never requests a start"
   both_async_portal_stops_requested && pass "nonzero stopping state requests listener and instance stops" || fail "nonzero stopping state requests listener and instance stops"
   ! called 'job blocking stop ' && pass "unit shutdown does not request blocking stops" || fail "unit shutdown does not request blocking stops"
-  bounded_ap_request && pass "unit shutdown bounds AP deactivation" || fail "unit shutdown bounds AP deactivation"
-  [ ! -e "${DNSDIR}/ceralive-portal.conf" ] && [ -e "${DNSDIR}/unrelated.conf" ] &&
-    pass "unit shutdown removes only the portal DNS capture" || fail "unit shutdown removes only the portal DNS capture"
-  stop_state_retained &&
-    pass "unit shutdown retains the AP profile and flags" || fail "unit shutdown retains the AP profile and flags"
+  check_stop_nm_ledger "unit shutdown after AP timeout" timed-out
+  check_stop_dns "unit shutdown"
+  stop_markers_retained &&
+    pass "unit shutdown retains provisioning flags" || fail "unit shutdown retains provisioning flags"
 
   reset_state
   seed_stop_cleanup
@@ -153,20 +172,22 @@ check_provision_stop() {
     pass "unit shutdown never requests a start after rejection" || fail "unit shutdown never requests a start after rejection"
   ! called 'job blocking stop ' &&
     pass "unit shutdown never requests a blocking stop after rejection" || fail "unit shutdown never requests a blocking stop after rejection"
-  check_stop_cleanup "unit shutdown after a rejected stop request"
-  bounded_ap_request && pass "unit shutdown after rejection bounds AP deactivation" || fail "unit shutdown after rejection bounds AP deactivation"
-  stop_state_retained && pass "unit shutdown after rejection retains the AP profile and flags" || fail "unit shutdown after rejection retains the AP profile and flags"
+  check_stop_dns "unit shutdown after a rejected stop request"
+  check_stop_nm_ledger "unit shutdown after rejection"
+  stop_markers_retained && pass "unit shutdown after rejection retains provisioning flags" || fail "unit shutdown after rejection retains provisioning flags"
   [ ! -s "${INVALID_JOB_LOG}" ] && pass "all systemctl requests were classified" || fail "all systemctl requests were classified"
 }
 
 check_provision_stop_mutations() {
-  local mutation copy root unit script witness request log dropins rc
-  for mutation in timeout retain quiet_start quiet_stop async_start rejected_start drop_in stop_post default_dependencies; do
+  local mutation copy root unit script witness request log dropins rc native_field
+  for mutation in timeout retain quiet_start quiet_stop async_start rejected_start \
+      rejected_ap_fallback shorthand_delete drop_in stop_post default_dependencies exec_search dns_readonly; do
     copy="${SANDBOX}/mutation-${mutation}"
     root="${copy}/mkosi"
     unit="${root}/runtime/ceralive-provision.service"
     script="${root}/runtime/ceralive-provision.sh"
     log="${copy}/result.log"
+    native_field=
     mkdir -p "${root}/runtime"
     cp "${RUNTIME}/ceralive-provision.service" "${PROVISION}" "${RUNTIME}"/ceralive-portal* "${root}/runtime/" || {
       fail "stage mutation ${mutation}"
@@ -189,6 +210,12 @@ check_provision_stop_mutations() {
       rejected_start)
         sed -i '/"${SYSTEMCTL}" --no-block stop/s/|| true$/|| "${SYSTEMCTL}" start ceralive.service/' "${script}"
         witness="unit shutdown never requests a start after rejection" ;;
+      rejected_ap_fallback)
+        sed -i '/"${SYSTEMCTL}" --no-block stop/s/|| true$/|| "${NMCLI}" --wait 30 connection down "${AP_CON_NAME}"/' "${script}"
+        witness="unit shutdown after rejection has only the bounded AP request" ;;
+      shorthand_delete)
+        sed -i '/^    stop_portal_socket$/a\    "${NMCLI}" con del "${AP_CON_NAME}"' "${script}"
+        witness="manual unit stop has only the bounded AP request" ;;
       drop_in)
         dropins="${root}/mkosi.images/base/mkosi.skeleton/etc/systemd/system.control/ceralive-provision.service.d"
         mkdir -p "${dropins}"
@@ -201,21 +228,46 @@ check_provision_stop_mutations() {
       default_dependencies)
         printf '\n[Unit]\nDefaultDependencies=no\n' >>"${unit}"
         witness="offline systemd verification of provisioning unit" ;;
+      exec_search|dns_readonly)
+        dropins="${root}/mkosi.images/base/mkosi.skeleton/etc/systemd/system/ceralive-provision.service.d"
+        mkdir -p "${dropins}"
+        case "${mutation}" in
+          exec_search) native_field=ExecSearchPath; request=/usr/local/sbin ;;
+          dns_readonly) native_field=ReadOnlyPaths; request=/etc/NetworkManager/dnsmasq-shared.d ;;
+        esac
+        printf '[Service]\n%s=%s\n' "${native_field}" "${request}" >"${dropins}/90-context.conf"
+        witness="${native_field}: ${request}" ;;
     esac
     rc=0
     ( RUNTIME="${root}/runtime"; PROVISION="${script}"; SANDBOX="${copy}"; FAILED=0
          export CALL_LOG="${copy}/calls.log" INVALID_JOB_LOG="${copy}/invalid-jobs"
          STATE="${copy}/state"; DNSDIR="${copy}/dns"
          export CERALIVE_PROVISION_STATE_DIR="${STATE}" CERALIVE_DNSMASQ_SHARED_DIR="${DNSDIR}"
-         check_provision_stop
-         exit "${FAILED}"
+         if [[ -n "${native_field}" ]]; then
+           check_provision_unit_contracts >/dev/null
+         else
+           check_provision_stop
+           exit "${FAILED}"
+         fi
     ) >"${log}" 2>&1 || rc=$?
-    if [[ "${rc}" != 1 ]] || ! grep -qxF "  FAIL  ${witness}" "${log}"; then
+    if [[ "${rc}" == 1 ]] && {
+      if [[ -n "${native_field}" ]]; then
+        awk -v expected="${witness}" '
+          $1 == "+ceralive-provision.service" && $2 ~ /^[0-9]+$/ {
+            sub(/^[^ ]+ [0-9]+ /, "")
+            if ($0 == expected) found = 1
+          }
+          END {exit !found}
+        ' "${log}"
+      else
+        grep -qxF "  FAIL  ${witness}" "${log}"
+      fi
+    }; then
+      pass "mutation rejected for the expected reason: ${mutation}"
+    else
       printf 'Mutation %s exited %s; expected failure: %s\n' "${mutation}" "${rc}" "${witness}" >&2
       tail -n 60 "${log}" | awk '{print "    | " $0}' >&2
       fail "mutation rejected for the expected reason: ${mutation}"
-    else
-      pass "mutation rejected for the expected reason: ${mutation}"
     fi
   done
 }
