@@ -19,12 +19,29 @@ stub_provision_jobs() {
     '  start|stop) for target in "${targets[@]}"; do printf "job %s %s %s\n" "$mode" "$verb" "$target" >>"$CALL_LOG"; done ;;' \
     '  *) printf "%s\n" "$verb" >>"$INVALID_JOB_LOG"; exit 99 ;;' \
     'esac' \
+    'if [[ "$verb:$mode" == stop:async && "${STUB_REJECT_ASYNC:-0}" == 1 ]]; then' \
+    '  echo "job rejected async stop" >>"$CALL_LOG"; exit 98' \
+    'fi' \
     'if [[ "${STUB_REJECT_BLOCKING:-0}" == 1 && "$mode" == blocking ]]; then exit 99; fi'
 }
 
 both_portal_stops_queued() {
   grep -qxF 'job async stop ceralive-portal.socket' "${CALL_LOG}" &&
     grep -qxF 'job async stop ceralive-portal@*.service' "${CALL_LOG}"
+}
+
+seed_stop_cleanup() {
+  mkdir -p "${DNSDIR}"
+  touch "${DNSDIR}"/{ceralive-portal,unrelated}.conf
+}
+
+check_stop_cleanup() {
+  local scenario="$1"
+  [ ! -e "${DNSDIR}/ceralive-portal.conf" ] && [ -e "${DNSDIR}/unrelated.conf" ] &&
+    called "dns remove ${DNSDIR}/ceralive-portal.conf" &&
+    pass "${scenario} removes only the portal DNS capture" || fail "${scenario} removes only the portal DNS capture"
+  called "nmcli --wait 3 connection down ceralive-ap" &&
+    pass "${scenario} attempts AP deactivation" || fail "${scenario} attempts AP deactivation"
 }
 
 check_provision_stop() {
@@ -43,9 +60,10 @@ check_provision_stop() {
 
   if ! unit_dump="$(check_provision_unit_contracts)"; then
     fail "offline systemd verification of provisioning unit"
-    return
+    [[ -n "${unit_dump}" ]] || return
+  else
+    pass "portal units preserve shutdown scheduling and command boundaries"
   fi
-  pass "portal units preserve shutdown scheduling and command boundaries"
   grep -qxE '[[:space:]]*Type: oneshot' <<<"${unit_dump}" && pass "effective unit type is oneshot" || fail "effective unit type is oneshot"
   grep -qxE '[[:space:]]*RemainAfterExit: yes' <<<"${unit_dump}" && pass "effective unit remains active after start" || fail "effective unit remains active after start"
   grep -qxE '[[:space:]]*TimeoutStopSec: 10s' <<<"${unit_dump}" && pass "effective unit stop deadline is 10 seconds" || fail "effective unit stop deadline is 10 seconds"
@@ -70,11 +88,13 @@ check_provision_stop() {
     pass "service shutdown queues both portal stops without waiting" || fail "service shutdown queues both portal stops without waiting"
 
   reset_state
+  seed_stop_cleanup
   STUB_SYSTEM_STATE=running bash "${PROVISION}" "${stop_verb}" >/dev/null 2>&1 &&
     called 'job blocking start ceralive.service' && pass "manual unit stop requests CeraUI start" || fail "manual unit stop requests CeraUI start"
   manual_jobs="$(grep '^job ' "${CALL_LOG}")"
   [[ "${manual_jobs}" == $'job blocking stop ceralive-portal.socket\njob blocking stop ceralive-portal@*.service\njob blocking start ceralive.service' ]] &&
     pass "manual unit stop requests both portal stops before CeraUI start" || fail "manual unit stop requests both portal stops before CeraUI start"
+  check_stop_cleanup "manual unit stop"
   for system_state in degraded starting initializing maintenance offline unknown ''; do
     reset_state
     STUB_SYSTEM_STATE="${system_state}" bash "${PROVISION}" "${stop_verb}" >/dev/null 2>&1
@@ -87,8 +107,7 @@ check_provision_stop() {
   reset_state
   printf 'portal-active' >"$(state_file portal-active)"
   : >"$(state_file force-portal)"
-  mkdir -p "${DNSDIR}"
-  touch "${DNSDIR}"/{ceralive-portal,unrelated}.conf
+  seed_stop_cleanup
   STUB_SYSTEM_STATE=stopping STUB_SYSTEM_RC=1 STUB_TIMEOUT_RC=124 bash "${PROVISION}" "${stop_verb}" >/dev/null 2>&1 &&
     pass "unit stops successfully even if AP deactivation times out" || fail "unit stops successfully even if AP deactivation times out"
   ! called 'job blocking start ' && ! called 'job async start ' && pass "nonzero stopping state never requests a start" || fail "nonzero stopping state never requests a start"
@@ -99,6 +118,13 @@ check_provision_stop() {
     pass "unit shutdown removes only the portal DNS capture" || fail "unit shutdown removes only the portal DNS capture"
   [ -e "$(state_file portal-active)" ] && [ -e "$(state_file force-portal)" ] && ! called "nmcli connection delete ceralive-ap" &&
     pass "unit shutdown retains the AP profile and flags" || fail "unit shutdown retains the AP profile and flags"
+
+  reset_state
+  seed_stop_cleanup
+  STUB_SYSTEM_STATE=stopping STUB_REJECT_ASYNC=1 bash "${PROVISION}" "${stop_verb}" >/dev/null 2>&1 &&
+    both_portal_stops_queued && called 'job rejected async stop' &&
+    pass "unit shutdown tolerates a rejected stop request" || fail "unit shutdown tolerates a rejected stop request"
+  check_stop_cleanup "unit shutdown after a rejected stop request"
   [ ! -s "${INVALID_JOB_LOG}" ] && pass "all systemctl requests were classified" || fail "all systemctl requests were classified"
 }
 

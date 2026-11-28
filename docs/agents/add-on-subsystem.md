@@ -754,8 +754,9 @@ The portal mark is vendored under `mkosi/runtime/brand/`, pinned by `brand-asset
   the jobs and does not request a CeraUI start. Otherwise it waits for the portal
   stop commands to return before attempting the remaining cleanup and requesting
   CeraUI start. These are best effort requests, not proof of completion.
-  Offline proof harness:
-  `tests/provision-portal.test.sh` (gated in `postinst-wiring.bats`).
+  `tests/provision-portal.test.sh` checks the staged systemd fixture, manual
+  cleanup and cleanup after a rejected shutdown request. See
+  [verification scope](../wifi-provisioning.md#verification) for its limits.
 
 **CeraUI TLS front — nginx on 443 (Task 15, SC3)** [EXISTS]
 

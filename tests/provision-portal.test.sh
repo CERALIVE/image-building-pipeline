@@ -74,6 +74,13 @@ make_stub timeout \
   'shift; exec "$@"'
 
 make_stub logger 'exit 0'
+make_stub rm \
+  'for path; do' \
+  '  if [[ "$path" == "$CERALIVE_DNSMASQ_SHARED_DIR/ceralive-portal.conf" ]]; then' \
+  '    printf "dns remove %s\n" "$path" >>"$CALL_LOG"' \
+  '  fi' \
+  'done' \
+  'exec /usr/bin/rm "$@"'
 make_stub hostname 'printf "%s\n" "${STUB_RUNTIME_HOSTNAME:-factory-seed}"'
 make_stub busctl \
   'case "$*" in' \

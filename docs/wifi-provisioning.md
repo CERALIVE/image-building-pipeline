@@ -203,14 +203,33 @@ manager. It stubs `nmcli` / `ip` / `systemctl` / `systemd-run` / `timeout` and d
 real scripts through bring-up, the `GET`/`POST` page, the credential handoff, all four
 MAC6 conditions, the wrong-passphrase retry, the hard-timeout return-to-AP, and the
 out-of-band teardown verb. It also drives the unit's configured `ExecStop` after
-a boot that skips the portal, with active portal state and an AP deactivation
-timeout, and for manual stops. It is gated in `tests/postinst-wiring.bats`
+a simulated uplink start that skips the portal, with an AP deactivation timeout,
+with a rejected asynchronous portal stop request, and for manual stops. In the
+rejected request and manual cases it checks actual removal of the scoped DNS
+file and the AP deactivation call. It is gated in `tests/postinst-wiring.bats`
 (*"provision portal: offline harness proves the 4-condition teardown + handoff"*).
 Its GET scenarios also compare the embedded mark's SHA-256 to the vendored file,
 reject the retired page colors, and prove the form still serves without artwork.
 `tests/brand-assets-integrity.test.sh` runs in the default shell gate and checks
 the lock, notice and installer wiring, including tamper, orphan and missing-notice
 non-vacuity probes.
+
+The unit check uses native `systemctl --root` and `systemd-analyze verify` in
+scratch roots with generators disabled. It compares the installed and preset
+links, dependency edges on the three guarded units and three boot and shutdown
+targets, ordered commands, selected lifecycle settings, conditions, assertions,
+and unit environment directives against a separate expected fixture. It checks
+the handler template through a representative accepted TCP connection name
+and discovers other instance names present in the staged unit files or drop ins.
+It rejects effective environment overrides rather than attempting to reproduce
+a running manager's environment in the script test.
+
+This is a comparison of the staged repository inputs, not the built image. It
+does not load package units or presets, run image or host generators, evaluate
+conditions on a device, or verify values from live environment files. The
+native debug dump is not a stable API. Command comparisons cover the ordered
+argv that the dump exposes, not execution flags it omits. Only edges reported
+for the staged graph are compared. No real jobs are submitted.
 
 On hardware, after submitting credentials, confirm: the `CeraLive-Setup-*` hotspot
 disappears, `journalctl -t ceralive-provision -t ceralive-portal` shows the join +
@@ -228,5 +247,5 @@ CeraUI startup; neither checks the manager state.
 Both unit paths attempt AP deactivation with `timeout 5` and `nmcli --wait 3`.
 The shutdown portal requests still require manager communication: `--no-block`
 does not wait for job completion but does not remove all waits.
-`TimeoutStopSec=10` caps the unit's wait for the hook; it is not evidence of
-successful cleanup, a clean board shutdown, or a bound on reboot time.
+`TimeoutStopSec=10` sets the deadline for entering timeout handling. It is not
+evidence of successful cleanup, a clean board shutdown, or a bound on reboot time.
