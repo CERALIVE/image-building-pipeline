@@ -143,10 +143,16 @@ Two teardown entry points:
   also releases `wlan0` (no client connection in this path) and clears the
   portal-active + force flags.
 
-`systemctl stop ceralive-provision` runs `ExecStop=ceralive-provision stop` — a
-link-down + portal-down clean stop that **retains** the AP profile and the factory-reset
-flags so the next boot re-evaluates the trigger and a pending factory reset is not
-silently disarmed. It restores CeraUI to port 80.
+The unit runs `ExecStop=/usr/local/sbin/ceralive-provision service-stop` even if
+the portal was skipped at boot. Both stop paths remove the portal DNS snippet
+and attempt bounded deactivation of `ceralive-ap`, retaining the AP profile and
+flags so a pending factory reset is not disarmed.
+
+- **Manual unit stop:** waits for the portal listener and connection handlers
+  to stop before starting CeraUI so it can reclaim port 80.
+- **System shutdown:** when the manager reports `stopping`, queues both portal
+  stops without waiting for their jobs and does not start CeraUI in the old boot.
+  `TimeoutStopSec=10` is a backstop for the stop hook, not a reboot-time guarantee.
 
 ## Port-80 / 443 coexistence
 
@@ -193,7 +199,9 @@ its routed summary is in [`docs/agents/add-on-subsystem.md`](agents/add-on-subsy
 systemd): it stubs `nmcli` / `ip` / `systemctl` / `systemd-run` / `timeout` and drives the
 real scripts through bring-up, the `GET`/`POST` page, the credential handoff, all four
 MAC6 conditions, the wrong-passphrase retry, the hard-timeout return-to-AP, and the
-out-of-band teardown verb. It is gated in `tests/postinst-wiring.bats`
+out-of-band teardown verb. It also drives the unit's configured `ExecStop` after
+a boot that skips the portal, with active portal state and an AP deactivation
+timeout, and for manual stops. It is gated in `tests/postinst-wiring.bats`
 (*"provision portal: offline harness proves the 4-condition teardown + handoff"*).
 Its GET scenarios also compare the embedded mark's SHA-256 to the vendored file,
 reject the retired page colors, and prove the form still serves without artwork.
