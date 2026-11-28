@@ -210,6 +210,7 @@ tests/fixtures/kernel-stage-tool.sh	fixture	support	invoked-by-suite	command bou
 tests/lib/edid-conformance.py	tool	support	invoked-by-suite	per-profile EDID validity + capability checker and negative-fixture generator, driven by hdmirx-edid-contract.bats
 tests/preflash-verify.sh	tool	support	invoked-by-suite	operator preflash gate; its --self-test is driven by rk3588-ab-contract.bats and lib/stages/boot-verify.sh
 tests/provision-portal.test.sh	shell	unit	invoked-by-suite	offline captive-portal proof, gated and executed by postinst-wiring.bats
+tests/lib/provision-stop.sh	helper	support	invoked-by-suite	offline unit resolution and provisioning stop scenarios for provision-portal.test.sh
 tests/package-migration-coverage.sh	tool	support	invoked-by-suite	legacy-to-v2 package accounting set consumed by lib/parity-check.sh
 
 # --- separate CI job, deliberately not in the default gate ---------------

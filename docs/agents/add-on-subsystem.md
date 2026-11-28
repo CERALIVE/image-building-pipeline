@@ -749,8 +749,11 @@ The portal mark is vendored under `mkosi/runtime/brand/`, pinned by `brand-asset
   client link; the out-of-band `ceralive-provision teardown` verb (or a
   `/data/ceralive/provision/teardown-requested` flag) also releases `wlan0` and clears
   the portal-active + force flags. The unit's `service-stop` retains the AP profile
-  and flags in both paths. Manual stop drains the portal and restores CeraUI;
-  shutdown queues portal stops without waiting for jobs and does not start CeraUI.
+  and flags in both paths. Only manager output `stopping` selects shutdown,
+  regardless of exit status. It requests both portal stops without waiting for
+  the jobs and does not request a CeraUI start. Otherwise it waits for the portal
+  stop commands to return before attempting the remaining cleanup and requesting
+  CeraUI start. These are best effort requests, not proof of completion.
   Offline proof harness:
   `tests/provision-portal.test.sh` (gated in `postinst-wiring.bats`).
 

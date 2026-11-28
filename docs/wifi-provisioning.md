@@ -143,16 +143,19 @@ Two teardown entry points:
   also releases `wlan0` (no client connection in this path) and clears the
   portal-active + force flags.
 
-The unit runs `ExecStop=/usr/local/sbin/ceralive-provision service-stop` even if
-the portal was skipped at boot. Both stop paths remove the portal DNS snippet
-and attempt bounded deactivation of `ceralive-ap`, retaining the AP profile and
-flags so a pending factory reset is not disarmed.
+The unit remains active after a successful start, even if boot skipped the
+portal. At stop it runs `ExecStop=/usr/local/sbin/ceralive-provision service-stop`.
+Both paths attempt to remove the portal DNS snippet and deactivate
+`ceralive-ap` without deleting the AP profile or clearing provisioning flags.
 
-- **Manual unit stop:** waits for the portal listener and connection handlers
-  to stop before starting CeraUI so it can reclaim port 80.
-- **System shutdown:** when the manager reports `stopping`, queues both portal
-  stops without waiting for their jobs and does not start CeraUI in the old boot.
-  `TimeoutStopSec=10` is a backstop for the stop hook, not a reboot-time guarantee.
+* **Manual cleanup:** waits for the synchronous listener and handler stop
+  commands to return, then attempts DNS and AP cleanup and requests CeraUI
+  start. A failed stop does not suppress the start request, and neither portal
+  drain nor restoration on port 80 is verified.
+* **Shutdown cleanup:** only the manager output `stopping` selects this path.
+  It requests both portal stops without waiting for the jobs to complete and
+  never requests a CeraUI start. Failure to queue a stop does not prevent the
+  remaining cleanup attempts.
 
 ## Port-80 / 443 coexistence
 
@@ -195,8 +198,8 @@ its routed summary is in [`docs/agents/add-on-subsystem.md`](agents/add-on-subsy
 
 ## Verification
 
-`tests/provision-portal.test.sh` is a pure-offline proof harness (no radio, no
-systemd): it stubs `nmcli` / `ip` / `systemctl` / `systemd-run` / `timeout` and drives the
+`tests/provision-portal.test.sh` runs offline with no radio or live systemd
+manager. It stubs `nmcli` / `ip` / `systemctl` / `systemd-run` / `timeout` and drives the
 real scripts through bring-up, the `GET`/`POST` page, the credential handoff, all four
 MAC6 conditions, the wrong-passphrase retry, the hard-timeout return-to-AP, and the
 out-of-band teardown verb. It also drives the unit's configured `ExecStop` after
@@ -216,13 +219,14 @@ hostname (`ceralive.local`, `ceralive2.local`, and so on).
 
 ### Shutdown cleanup
 
-The provisioning service uses `service-stop` for ExecStop and checks the manager
-state. Only `stopping` selects shutdown cleanup; every other state, empty output
-or a failed query restores the application control plane, as do explicit
-`stop`/`teardown` commands. The state string decides because `is-system-running`
-also returns nonzero for `stopping`. Shutdown cleanup never starts CeraUI.
-Portal stop jobs are queued without waiting during shutdown, and NM link-down is
-bounded to five seconds (three seconds requested from nmcli). The unit has a
-ten-second stop budget. This
-avoids blocking behind systemd's shutdown transaction until its default
-90-second timeout; AP profile and retrigger flags remain available next boot.
+`service-stop` dispatches on the output of `systemctl is-system-running`,
+regardless of its exit status. `stopping` selects shutdown cleanup even on a
+nonzero exit. Any other output, including empty output from a failed query,
+selects manual cleanup. The explicit `stop` and `teardown` commands also request
+CeraUI startup; neither checks the manager state.
+
+Both unit paths attempt AP deactivation with `timeout 5` and `nmcli --wait 3`.
+The shutdown portal requests still require manager communication: `--no-block`
+does not wait for job completion but does not remove all waits.
+`TimeoutStopSec=10` caps the unit's wait for the hook; it is not evidence of
+successful cleanup, a clean board shutdown, or a bound on reboot time.

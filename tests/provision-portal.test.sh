@@ -6,7 +6,7 @@
 # scripts (ceralive-provision.sh + ceralive-portal.sh) through every provisioning path,
 # asserting on the recorded stub calls and the on-disk state.
 #
-# It proves, without any radio or systemd, the four MAC6 end-state conditions and the
+# It proves, without a radio or a running systemd manager, the four MAC6 end-state conditions and the
 # failure/timeout paths the task requires:
 #   (a) AP mode disabled            — ceralive-ap profile deleted
 #   (b) device joined target        — nmcli connection up <user-con> attempted + verified
@@ -62,8 +62,6 @@ make_stub ip \
   'echo "ip $*" >>"$CALL_LOG"' \
   '[ -n "${STUB_DEFAULT_ROUTE:-}" ] && echo "default via 10.0.0.1"; exit 0'
 
-make_stub systemctl 'echo "systemctl $*" >>"$CALL_LOG"; exit 0'
-
 # systemd-run: records the transient-unit launch but does NOT execute it (--no-block).
 make_stub systemd-run 'echo "systemd-run $*" >>"$CALL_LOG"; exit 0'
 
@@ -102,6 +100,10 @@ reset_state() { rm -rf "${STATE}" "${DNSDIR}"; mkdir -p "${STATE}"; : >"${CALL_L
 called()     { grep -qF -- "$1" "${CALL_LOG}"; }
 state_file() { printf '%s/%s' "${STATE}" "$1"; }
 
+# shellcheck source=tests/lib/provision-stop.sh
+source "${HERE}/lib/provision-stop.sh" || exit 1
+stub_provision_jobs
+
 # ===========================================================================
 echo "== Scenario A: portal bring-up (port-80 handoff START side) =="
 reset_state
@@ -112,8 +114,8 @@ called "nmcli -g SSID dev wifi list"              && pass "scan performed before
 [ -f "${DNSDIR}/ceralive-portal.conf" ]           && pass "DNS capture written"          || fail "DNS capture written"
 grep -qF 'address=/#/192.168.42.1' "${DNSDIR}/ceralive-portal.conf" && pass "DNS wildcard to gateway" || fail "DNS wildcard to gateway"
 called "nmcli connection up ceralive-ap"          && pass "AP profile activated"         || fail "AP profile activated"
-called "systemctl stop ceralive.service"          && pass "CeraUI stopped (frees port 80)" || fail "CeraUI stopped (frees port 80)"
-called "systemctl start ceralive-portal.socket"   && pass "portal socket started on 80"  || fail "portal socket started on 80"
+called "job blocking stop ceralive.service"       && pass "CeraUI stopped (frees port 80)" || fail "CeraUI stopped (frees port 80)"
+called "job blocking start ceralive-portal.socket" && pass "portal socket started on 80"  || fail "portal socket started on 80"
 [ -f "$(state_file portal-active)" ]              && pass "portal-active marker written" || fail "portal-active marker written"
 
 # ===========================================================================
@@ -188,8 +190,8 @@ rc=$?
 called "connection up ceralive-wifi"             && pass "(b) joined target network"     || fail "(b) joined target network"
 called "nmcli -t -f CONNECTIVITY general status" && pass "(b) join verified by connectivity" || fail "(b) join verified by connectivity"
 called "nmcli connection delete ceralive-ap"     && pass "(a) AP profile deleted"        || fail "(a) AP profile deleted"
-called "systemctl stop ceralive-portal.socket"   && pass "(c) portal socket stopped (port 80 freed)" || fail "(c) portal socket stopped"
-called "systemctl start ceralive.service"        && pass "(d) CeraUI restarted on new IP" || fail "(d) CeraUI restarted on new IP"
+called "job blocking stop ceralive-portal.socket" && pass "(c) portal socket stopped (port 80 freed)" || fail "(c) portal socket stopped"
+called "job blocking start ceralive.service"     && pass "(d) CeraUI restarted on new IP" || fail "(d) CeraUI restarted on new IP"
 ! called "nmcli device disconnect wlan0"         && pass "(b) wlan0 NOT dropped (keep_link)" || fail "(b) wlan0 NOT dropped (keep_link)"
 [ ! -e "$(state_file portal-active)" ]           && pass "portal-active marker cleared"  || fail "portal-active marker cleared"
 [ ! -e "$(state_file force-portal)" ]            && pass "factory-reset flag cleared"    || fail "factory-reset flag cleared"
@@ -207,7 +209,7 @@ called "nmcli connection delete ceralive-wifi"   && pass "bad profile deleted"  
 [ -f "$(state_file last-error)" ]                && pass "error marker written for the portal" || fail "error marker written for the portal"
 grep -qF 'reason=auth_or_timeout' "$(state_file last-error)" && pass "error reason recorded" || fail "error reason recorded"
 called "nmcli connection up ceralive-ap"         && pass "AP re-armed for retry"         || fail "AP re-armed for retry"
-called "systemctl start ceralive-portal.socket"  && pass "portal restarted for retry"    || fail "portal restarted for retry"
+called "job blocking start ceralive-portal.socket" && pass "portal restarted for retry"    || fail "portal restarted for retry"
 [ -f "${DNSDIR}/ceralive-portal.conf" ]          && pass "DNS capture re-installed"      || fail "DNS capture re-installed"
 
 # ===========================================================================
@@ -228,7 +230,7 @@ rc=$?
 [ "${rc}" -ne 0 ]                                && pass "timeout -> connect worker fails closed" || fail "timeout -> connect worker fails closed"
 called "timeout"                                 && pass "outer hard-timeout guard engaged" || fail "outer hard-timeout guard engaged"
 called "nmcli connection up ceralive-ap"         && pass "AP re-armed after timeout"     || fail "AP re-armed after timeout"
-called "systemctl start ceralive-portal.socket"  && pass "portal restarted after timeout" || fail "portal restarted after timeout"
+called "job blocking start ceralive-portal.socket" && pass "portal restarted after timeout" || fail "portal restarted after timeout"
 
 # ===========================================================================
 echo "== Scenario H: out-of-band teardown verb releases everything =="
@@ -238,83 +240,13 @@ printf 'portal-active' >"$(state_file portal-active)"
 bash "${PROVISION}" teardown >/dev/null 2>&1
 called "nmcli connection delete ceralive-ap"     && pass "(a) AP profile deleted"        || fail "(a) AP profile deleted"
 called "nmcli device disconnect wlan0"           && pass "wlan0 released (no client link)" || fail "wlan0 released (no client link)"
-called "systemctl stop ceralive-portal.socket"   && pass "(c) portal stopped"            || fail "(c) portal stopped"
-called "systemctl start ceralive.service"        && pass "(d) CeraUI restored"           || fail "(d) CeraUI restored"
+called "job blocking stop ceralive-portal.socket" && pass "(c) portal stopped"            || fail "(c) portal stopped"
+called "job blocking start ceralive.service"     && pass "(d) CeraUI restored"           || fail "(d) CeraUI restored"
 [ ! -e "$(state_file portal-active)" ]           && pass "portal-active cleared"         || fail "portal-active cleared"
 [ ! -e "$(state_file teardown-requested)" ]      && pass "teardown-requested flag cleared" || fail "teardown-requested flag cleared"
 
-echo "== Scenario I: shutdown and manual stop =="
-
-# A blocking start during ExecStop waits behind the shutdown transaction. Model
-# that deadlock by refusing every blocking systemctl call in the shutdown case.
-reset_state
-printf 'portal-active' >"$(state_file portal-active)"
-: >"$(state_file force-portal)"
-make_stub systemctl 'echo "systemctl $*" >>"$CALL_LOG"' '[ "$1" = --no-block ] || exit 99'
-bash "${PROVISION}" shutdown >/dev/null 2>&1
-called "systemctl --no-block stop ceralive-portal.socket" && pass "shutdown enqueues portal stop" || fail "shutdown enqueues portal stop"
-! called "systemctl start" && pass "shutdown never starts CeraUI" || fail "shutdown never starts CeraUI"
-! called "systemctl stop" && pass "shutdown has no blocking stop" || fail "shutdown has no blocking stop"
-called "timeout 5" && pass "shutdown bounds NM cleanup" || fail "shutdown bounds NM cleanup"
-[ -e "$(state_file portal-active)" ] && pass "shutdown retains portal marker" || fail "shutdown retains portal marker"
-[ -e "$(state_file force-portal)" ] && pass "shutdown retains force flag" || fail "shutdown retains force flag"
-
-# Exercise the shipped unit's verb so reverting just ExecStop cannot pass.
-UNIT="${RUNTIME}/ceralive-provision.service"
-exec_stop="$(awk '/^ExecStop=/ {sub(/^ExecStop=/, ""); print}' "${UNIT}")"
-if [[ ! "${exec_stop}" =~ ^/usr/local/sbin/ceralive-provision\ ([a-z-]+)$ ]]; then
-  fail "expected one ExecStop invoking the installed provisioning script"
-  exit 1
-fi
-stop_verb="${BASH_REMATCH[1]}"
-grep -qxF 'TimeoutStopSec=10' "${UNIT}" && pass "unit caps the stop hook at 10 seconds" || fail "unit caps the stop hook at 10 seconds"
-
-reset_state
-make_stub systemctl \
-  'echo "systemctl $*" >>"$CALL_LOG"' \
-  'if [ "$1" = is-system-running ]; then printf "%s\n" "${STUB_SYSTEM_STATE-running}"; exit "${STUB_SYSTEM_RC:-0}"; fi' \
-  'exit 0'
-STUB_CONNECTIVITY=full STUB_PROFILES_FILE=/dev/null bash "${PROVISION}" start >/dev/null 2>&1 &&
-  ! called "systemctl start ceralive-portal.socket" &&
-  [ ! -e "$(state_file portal-active)" ] && pass "uplink boot skips the portal" || fail "uplink boot skips the portal"
-: >"${CALL_LOG}"
-STUB_SYSTEM_STATE=stopping bash "${PROVISION}" "${stop_verb}" >/dev/null 2>&1 &&
-  pass "unit stops successfully after skipping the portal" || fail "unit stops successfully after skipping the portal"
-! called "systemctl start" && pass "service shutdown never restarts CeraUI" || fail "service shutdown never restarts CeraUI"
-called "systemctl --no-block stop" && pass "service shutdown queues portal stop" || fail "service shutdown queues portal stop"
-reset_state
-STUB_SYSTEM_STATE=running bash "${PROVISION}" "${stop_verb}" >/dev/null 2>&1 &&
-  called "systemctl start ceralive.service" && pass "manual unit stop restores CeraUI" || fail "manual unit stop restores CeraUI"
-manual_jobs="$(grep -E '^systemctl (start|stop|--no-block) ' "${CALL_LOG}")"
-[[ "${manual_jobs}" == $'systemctl stop ceralive-portal.socket\nsystemctl stop ceralive-portal@*.service\nsystemctl start ceralive.service' ]] &&
-  pass "manual unit stop drains the portal before restoring CeraUI" || fail "manual unit stop drains the portal before restoring CeraUI"
-
-for system_state in degraded starting initializing maintenance offline unknown ''; do
-  reset_state
-  STUB_SYSTEM_STATE="${system_state}" bash "${PROVISION}" "${stop_verb}" >/dev/null 2>&1
-  called "systemctl start ceralive.service" && pass "unit stop restores CeraUI (state=${system_state:-empty})" || fail "unit stop restores CeraUI (state=${system_state:-empty})"
-done
-
-reset_state
-STUB_SYSTEM_STATE='' STUB_SYSTEM_RC=1 bash "${PROVISION}" "${stop_verb}" >/dev/null 2>&1
-called "systemctl start ceralive.service" && pass "unit stop restores CeraUI when manager query fails" || fail "unit stop restores CeraUI when manager query fails"
-
-# is-system-running also returns nonzero for a valid stopping state.
-reset_state
-printf 'portal-active' >"$(state_file portal-active)"
-: >"$(state_file force-portal)"
-mkdir -p "${DNSDIR}"
-touch "${DNSDIR}"/{ceralive-portal,unrelated}.conf
-STUB_SYSTEM_STATE=stopping STUB_SYSTEM_RC=1 STUB_TIMEOUT_RC=124 bash "${PROVISION}" "${stop_verb}" >/dev/null 2>&1 &&
-  pass "unit stops successfully even if AP deactivation times out" || fail "unit stops successfully even if AP deactivation times out"
-! called "systemctl start" && pass "nonzero stopping state never restarts CeraUI" || fail "nonzero stopping state never restarts CeraUI"
-called "systemctl --no-block stop ceralive-portal.socket ceralive-portal@*.service" && pass "nonzero stopping state queues listener and instances" || fail "nonzero stopping state queues listener and instances"
-! called "systemctl stop" && pass "unit shutdown does not wait for portal jobs" || fail "unit shutdown does not wait for portal jobs"
-called "timeout 5 ${NMCLI} --wait 3 connection down ceralive-ap" && pass "unit shutdown bounds AP deactivation" || fail "unit shutdown bounds AP deactivation"
-[ ! -e "${DNSDIR}/ceralive-portal.conf" ] && [ -e "${DNSDIR}/unrelated.conf" ] &&
-  pass "unit shutdown removes only the portal DNS capture" || fail "unit shutdown removes only the portal DNS capture"
-[ -e "$(state_file portal-active)" ] && [ -e "$(state_file force-portal)" ] && ! called "nmcli connection delete ceralive-ap" &&
-  pass "unit shutdown retains the AP profile and flags" || fail "unit shutdown retains the AP profile and flags"
+check_provision_stop
+check_provision_stop_mutations
 
 echo
 if [ "${FAILED}" -eq 0 ]; then
