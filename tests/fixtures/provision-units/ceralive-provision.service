@@ -1,0 +1,15 @@
+[Unit]
+RequiresMountsFor=/data
+Wants=NetworkManager.service
+After=NetworkManager.service ceralive-migrate-data.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/ceralive-provision start
+ExecStop=/usr/local/sbin/ceralive-provision service-stop
+TimeoutStartSec=180
+TimeoutStopSec=10
+
+[Install]
+WantedBy=multi-user.target

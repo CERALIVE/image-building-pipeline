@@ -1,0 +1,6 @@
+[Service]
+ExecStart=/usr/local/sbin/ceralive-portal serve
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+RuntimeMaxSec=30

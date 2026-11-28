@@ -165,8 +165,8 @@ os_release_version_writer() {
 #     The offline proof harness stubs nmcli/ip/systemctl/systemd-run and drives the
 #     real ceralive-provision.sh + ceralive-portal.sh through bring-up, the GET/POST
 #     captive page, the credential handoff, and the four-condition MAC6 teardown
-#     (incl. wrong-passphrase retry + hard-timeout return-to-AP). No radio/systemd
-#     needed, so it fits this static suite.
+#     (incl. wrong-passphrase retry + hard-timeout return-to-AP). Unit resolution
+#     uses offline systemd verification without a radio or live manager.
 # ===========================================================================
 
 @test "provision portal: offline harness proves the 4-condition teardown + handoff" {
