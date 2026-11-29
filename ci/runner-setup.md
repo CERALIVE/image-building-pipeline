@@ -11,7 +11,7 @@
 > acceptance harnesses [`tests/realhw-smoke.sh`](../tests/realhw-smoke.sh) and
 > [`tests/rauc-rollback.sh`](../tests/rauc-rollback.sh) (aggregated by
 > [`tests/realhw-suite.sh`](../tests/realhw-suite.sh)). Regular offline CI stays
-> on `ubuntu-latest` ([`.github/workflows/v2-ci.yml`](../../.github/workflows/v2-ci.yml)).
+> on `ubuntu-latest` ([`.github/workflows/v2-ci.yml`](../.github/workflows/v2-ci.yml)).
 > This workstation is an operator bench, not a registered CI runner.
 
 ---
@@ -49,10 +49,14 @@ the MOCK mode of `rauc-rollback.sh` proves the engine, not the silicon.
 - Outbound HTTPS to `github.com` / `api.github.com` / `*.actions.githubusercontent.com`
   (the runner long-polls GitHub; **no inbound** port needs opening).
 
-### 1.2 Attached Rock 5B+ fixture
+### 1.2 Attached RK3588 bench fixture
 
-- **Radxa Rock 5B+ only.** This release workflow builds a Rock 5B+ image and
-  carries its pinned Radxa loader; other RK3588 boards use separate validation.
+- The release build matrix produces separate artifacts for **Radxa Rock 5B+**
+  (`rock-5b-plus`) and **Orange Pi 5 Plus** (`orange-pi-5-plus`), each with its
+  own pinned loader. The workflow does not attach, flash, or qualify hardware.
+  On the bench, use the approved physical fixture for the board under test.
+  Matrix membership does not lift a qualification hold. Do not use an older
+  Orange Pi artifact that contains the Rock loader.
 - **USB-OTG / Type-C** cable from the board's OTG port to a host USB port
   (used for maskrom-mode flashing — section 4).
 - **USB-UART (serial)** adapter on the board's debug UART → host
@@ -63,9 +67,9 @@ the MOCK mode of `rauc-rollback.sh` proves the engine, not the silicon.
   **`/dev/ttyFIQ0`** (`serial-getty@ttyFIQ0.service`, no `/dev/ttyS2` node).
 - **Network**: board on the same LAN as the host, with a **stable IP** (DHCP
   reservation by MAC, or static). This is the `BOARD_IP` the LIVE harnesses use.
-- **Starting state**: the release job accepts the board only when it already
-  enumerates as exactly one Rockchip target whose line ends in `Maskrom`. A relay is optional
-  recovery equipment, not a workflow input.
+- **Starting state**: the operator's bench verifier requires exactly one
+  Rockchip target in `Maskrom` at the approved USB fixture location. A relay
+  is optional recovery equipment, not a workflow input.
 - **eMMC** is the whole-media flash target. SD boot is not accepted by this gate.
 
 ### 1.3 Host packages
@@ -132,13 +136,13 @@ protect these capabilities.
 
 ## 3. Starting-state and reset contract
 
-The workflow owns the transition from Maskrom to the candidate. Before assigning
-the hardware label, place the Rock 5B+ in Maskrom and verify that
-`rkdeveloptool ld` reports exactly one device with the trailing `Maskrom` mode token. The verifier fails
-closed on zero, multiple, or loader-mode targets; it does not try to power-cycle
-or recover an unexpected board state.
+The bench verifier owns the transition from Maskrom to the candidate. Before
+running it, put the approved fixture for the board under test in Maskrom and
+verify that `rkdeveloptool ld` reports exactly one device with the trailing
+`Maskrom` mode token. The verifier fails closed on zero, multiple, or loader-mode
+targets; it does not try to power-cycle or recover an unexpected board state.
 
-The workflow transfers the pinned loader with one owned `rkdeveloptool db`
+The verifier transfers the pinned loader with one owned `rkdeveloptool db`
 process group whose leader remains pinned. The command has a monotonic 15-second
 budget; timeout or cancellation sends whole-group TERM, waits one second,
 escalates survivors to KILL, reaps the leader, and fails unless cleanup is
@@ -146,7 +150,7 @@ complete. Command exit begins a separate
 10-second USB phase. Capacity probing is forbidden until exactly one device with
 the original VID/PID/`LocationID` appears in `Loader` mode. Zero devices or that
 same fixture still in Maskrom may be transient. Malformed, multiple, changed, or
-unexpected-mode listings fail immediately. The workflow never retries `db`, and
+unexpected-mode listings fail immediately. The verifier never retries `db`, and
 neither handoff failure may reach `rfi`, identity reads, media write/readback, or
 reset. Logs distinguish the `db` command timeout from Loader re-enumeration
 timeout.
@@ -189,8 +193,8 @@ rkdeveloptool ld           # lists loader/maskrom devices; "Maskrom" = ready
 # Do not issue db, wl, rl, or rd manually. Leave the fixture in Maskrom.
 ```
 
-- `ld` is the only attended launch-state command. The protected `release.yml`
-  workflow owns `db`, `rfi`, `rid`, `rci`, `wl`, `rl`, and `rd`, and records their
+- `ld` is the only attended launch-state command. The bench verifier
+  owns `db`, `rfi`, `rid`, `rci`, `wl`, `rl`, and `rd`, and records their
   candidate-bound evidence.
 - `udev` rule so non-root can flash (file
   `/etc/udev/rules.d/99-rockchip-rk3588.rules`):
@@ -226,22 +230,27 @@ screen /dev/ttyUSB0 1500000        # Ctrl-a k to quit
 minicom -D /dev/ttyUSB0 -b 1500000
 ```
 
-### 5.2 Workflow-owned serial capture (non-interactive)
+### 5.2 Operator bench serial capture (non-interactive)
 
-During a release hardware gate, `uart-provision-ssh.sh` is the **exclusive owner
-of the serial device**. It locks the configured `CERALIVE_RK3588_SERIAL_DEV`,
-interrupts U-Boot, performs the signed one-shot bootstrap, and records the full
-session in `artifacts/first-boot-uart.log`. The workflow uploads that log even
-when the board never reaches SSH.
+On the bench, run [the verifier](verify-and-flash-candidate.sh) with
+`--serial-dev` set to the stable device path and `--uart-log` set to a local
+evidence path outside the verifier's temporary directory. The
+[UART helper](uart-provision-ssh.sh) opens and locks the
+serial port before the media write. Its ready file confirms the lock, not that
+capture has started. After the write and verified readback, the verifier
+creates a separate start file just before issuing `rkdeveloptool rd`, so the
+helper can observe the new boot and perform the signed one-shot bootstrap.
 
-Do not start `screen`, `minicom`, or a second background reader while the gate
+Keep the local UART log even if SSH never connects. The release workflow does
+not capture or upload it.
+
+Do not start `screen`, `minicom`, or a second background reader while the verifier
 is running. A competing reader can consume the boot nonce or prompt bytes and
 make the signed bootstrap fail nondeterministically. Interactive access from
-section 5.1 is permitted only when no hardware-gate process owns the port.
+section 5.1 is permitted only when no bench process owns the port.
 
-The runner service user reads the port through its `dialout` membership
-(section 2.1), without `sudo`. Later RAUC reboot diagnostics use SSH and the
-workflow artifacts; they do not open a second UART reader.
+The bench user needs read/write access to the port without `sudo`. Later RAUC
+reboot diagnostics use SSH and the local bench evidence, not a second UART reader.
 
 ---
 
@@ -249,8 +258,8 @@ workflow artifacts; they do not open a second UART reader.
 
 No SSH private key or password is embedded in the image, stored as a GitHub
 secret, or retained on the bench. The operator generates one Ed25519 key in a
-temporary directory. Before `rkdeveloptool rd`, `uart-provision-ssh.sh` interrupts
-U-Boot and supplies the volatile kernel arguments
+temporary directory. As the board boots following `rkdeveloptool rd`,
+`uart-provision-ssh.sh` interrupts U-Boot and supplies the volatile kernel arguments
 `ceralive.ci_uart=1 systemd.mask=serial-getty@ttyFIQ0.service` (the mask targets
 the FIQ-debugger live console `ttyFIQ0`, which is where systemd actually spawns
 the serial getty, so it cannot contend with the one-shot bootstrap's
@@ -317,10 +326,10 @@ identity, or cleanup evidence.
 - **Never re-flash the same candidate twice on one board without a fresh arm.**
   Diagnose the first run, land any repair, rebuild the candidate, and hand-flash
   the new candidate.
-- Always **capture serial + `rauc status` + `journalctl`** on failure as
-  artifacts so the first failure is diagnosable.
-- If a job leaves the board unbootable, return it to Maskrom deliberately before
-  enabling the exact board label for the new proof run.
+- On failure, keep the available UART and verifier logs locally. Collect
+  `rauc status` and `journalctl` only if the board is reachable.
+- If the board is unbootable, return it to Maskrom deliberately before the
+  next separately approved manual bench run.
 
 ---
 
@@ -328,12 +337,18 @@ identity, or cleanup evidence.
 
 The bench flash-and-verify tool (`verify-and-flash-candidate.sh`) is run by an
 operator against the exact immutable candidate artifact downloaded from a
-`release.yml` build. It takes the immutable artifact digest, raw SHA-256, bundle,
-keyring, loader filename/SHA-256, and candidate commit as inputs. The artifact
-also carries a SHA-256 sidecar for the compressed `.raw.xz`; the tool verifies it
-before decompression and records both transport and raw identities. There is no
-automated hardware-flashing job — nightly, manual-current-image, or
-pull-request-triggered.
+`release.yml` build. For candidate identity, the verifier takes the extracted
+`--image`, its raw digest (`--image-sha256`), `--bundle`, `--keyring`, `--loader`,
+`--loader-sha256`, `--board`, and `--candidate-commit`. It verifies the adjacent
+SHA-256 sidecar for the compressed `.raw.xz` before decompression and records
+both transport and raw identities. It does not take the GitHub candidate ZIP
+digest.
+
+The [manual immutable-pair recipe](../docs/RELEASE-PROCESS.md#operator-steps-today-until-this-is-automated)
+verifies the candidate ZIP against GitHub's artifact digest before unpacking it.
+The [signed-channel workflow](../.github/workflows/publish-release.yml)
+separately checks the downloaded bundle and compressed image against their
+member checksum files. Neither is an automated hardware-flashing job.
 
 Set these operator inputs only after the host checks below pass:
 
@@ -347,8 +362,12 @@ Set these operator inputs only after the host checks below pass:
 | `--board` | a `manifests/boards/<board>.yaml` stem; every identity fact is derived from it |
 | `--confirm-physical-write` | `I-AM-AT-THE-BENCH:<local block device>`, typed by the operator standing at the board |
 
-SSH is fixed to `root`. The loader is candidate-bound, and there are no board
-SSH-key, password, loader-override, or power-helper inputs.
+SSH is fixed to `root`. Each release matrix artifact carries the loader pinned
+for its board by `ci/fetch-rk3588-loader.sh`. The verifier requires both the
+supplied loader SHA-256 and the actual loader bytes to match that board's pin.
+A matching checksum from an artifact containing the other board's loader does
+not authorize its use. There are no board SSH-key, password, loader-override,
+or power-helper inputs.
 
 ### Board parameterization and the cross-board gate
 

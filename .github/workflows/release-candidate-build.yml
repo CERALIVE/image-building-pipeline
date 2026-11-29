@@ -282,7 +282,7 @@ jobs:
             BUNDLE_OUT_DIR="${RUNNER_TEMP}/rollback-bundle" BUNDLE_TS=bad \
             ./lib/build-bundle.sh "${CERALIVE_RELEASE_BOARD}" "${RUNNER_TEMP}/rollback-root"
       - name: Fetch hash-pinned RK3588 Maskrom loader
-        run: ./ci/fetch-rk3588-loader.sh "${RUNNER_TEMP}/rk3588_spl_loader_v1.15.113.bin"
+        run: ./ci/fetch-rk3588-loader.sh --board "${CERALIVE_RELEASE_BOARD}" "${RUNNER_TEMP}/release-candidate-loader.bin"
       - id: meta
         name: Seal candidate metadata
         run: |
@@ -292,18 +292,24 @@ jobs:
           mapfile -t dev_debs < <(find "mkosi/.staging/${CERALIVE_RELEASE_BOARD}/debs" -maxdepth 1 -type f -name 'srtla_*.deb')
           mapfile -t locks < <(find "images/${CERALIVE_RELEASE_BOARD}" -maxdepth 1 -type f -name '*.packages.lock.json')
           (( ${#raws[@]} == 1 && ${#bundles[@]} == 1 && ${#dev_debs[@]} == 1 && ${#locks[@]} == 1 ))
+          loader_entry="$(./ci/fetch-rk3588-loader.sh --print-identity "${CERALIVE_RELEASE_BOARD}")"
+          IFS=$'\t' read -r loader_name pinned_loader_sha _ <<<"${loader_entry}"
           mkdir -p candidate/dev-debs
           ./ci/seal-raw-candidate.sh --raw "${raws[0]}" --candidate-dir candidate
           cp "${RUNNER_TEMP}/release-pki/root-ca.pem" candidate/
           cp "${bundles[0]}" candidate/good.raucb
           cp "${RUNNER_TEMP}/rollback-bundle/bad.raucb" candidate/bad.raucb
-          cp "${RUNNER_TEMP}/rk3588_spl_loader_v1.15.113.bin" candidate/
+          cp "${RUNNER_TEMP}/release-candidate-loader.bin" "candidate/${loader_name}"
+          loader_sha="$(sha256sum "candidate/${loader_name}" | cut -d' ' -f1)"
+          [[ "${loader_sha}" == "${pinned_loader_sha}" ]] || {
+            echo "::error::Sealed loader bytes do not match the approved pin for ${CERALIVE_RELEASE_BOARD}"
+            exit 1
+          }
           cp "${dev_debs[0]}" candidate/dev-debs/
           cp "${locks[0]}" candidate/packages.lock.json
           cp "mkosi/.staging/${CERALIVE_RELEASE_BOARD}/kernel-build/kernel-artifact.json" candidate/
           printf '%s\n' "${CERALIVE_OS_RELEASE_VERSION}" > candidate/os-release-version
           raw_name="$(basename "${raws[0]}").xz"; bundle_name=good.raucb
-          loader_name=rk3588_spl_loader_v1.15.113.bin
           bundle_release_name="$(basename "${bundles[0]}")"
           [[ "${bundle_release_name}" =~ ^[0-9]{8}T[0-9]{6}Z\.raucb$ ]]
           ( cd candidate && sha256sum good.raucb > good.raucb.sha256 )
@@ -316,7 +322,7 @@ jobs:
             echo "bundle_filename=${bundle_name}"
             echo "keyring_filename=root-ca.pem"
             echo "loader_filename=${loader_name}"
-            echo "loader_sha256=$(sha256sum "candidate/${loader_name}" | cut -d' ' -f1)"
+            echo "loader_sha256=${loader_sha}"
           } >> "${GITHUB_OUTPUT}"
       - id: upload
         uses: actions/upload-artifact@v7
@@ -397,4 +403,4 @@ jobs:
         run: |
           rm -rf "${RUNNER_TEMP}/release-pki" "${RUNNER_TEMP}/armbian-keyring.gpg" \
             "${RUNNER_TEMP}/rollback-root" "${RUNNER_TEMP}/rollback-bundle"
-          rm -f "${RUNNER_TEMP}/rk3588_spl_loader_v1.15.113.bin"
+          rm -f "${RUNNER_TEMP}/release-candidate-loader.bin"

@@ -4,8 +4,8 @@
 #
 # `ci/verify-and-flash-candidate.sh` used to be hardcoded to rock-5b-plus, which
 # means it could not tell a Rock candidate from an Orange Pi one. This suite
-# proves the parameterized tool now derives every identity axis from the board
-# manifest and REFUSES a candidate built for the other board — in both
+# proves the parameterized tool derives the board identity from the manifest
+# and REFUSES a candidate built for the other board — in both
 # directions, and per axis, with REAL fixtures: a genuine FAT boot partition
 # carrying a real `cera_board.env` and a signed verity RAUC bundle.
 #
@@ -20,6 +20,8 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PIPELINE_DIR="$(cd "${HERE}/.." && pwd)"
 # shellcheck source=tests/lib/assertions.sh
 source "${HERE}/lib/assertions.sh"
+# shellcheck source=tests/lib/loader-pin-fixture.sh
+source "${HERE}/lib/loader-pin-fixture.sh"
 
 assert_contains_str() {
   if grep -qF -- "$3" <<<"$2"; then ok "$1"; else bad "$1: '$3' not in output"; fi
@@ -46,7 +48,9 @@ done
 
 TMP="$(mktemp -d)"
 trap 'rm -rf "${TMP}"' EXIT
-"${PIPELINE_DIR}/tests/generate-dev-rauc-pki.sh" >/dev/null
+mkdir -p "${TMP}/fixture/tests"
+cp "${PIPELINE_DIR}/tests/generate-dev-rauc-pki.sh" "${TMP}/fixture/tests/"
+"${TMP}/fixture/tests/generate-dev-rauc-pki.sh" >/dev/null || exit 2
 
 GAP_BYTES=$((16 * 1024 * 1024))
 
@@ -70,30 +74,34 @@ make_candidate() {
     "${compatible}" >"${dir}/bundle/manifest.raucm"
   truncate -s 64M "${dir}/bundle/rootfs.ext4"
   mkfs.ext4 -q -F "${dir}/bundle/rootfs.ext4"
-  rauc bundle --cert="${PIPELINE_DIR}/.dev-keys/leaf-signing.pem" \
-    --key="${PIPELINE_DIR}/.dev-keys/leaf-signing.key" \
-    --intermediate="${PIPELINE_DIR}/.dev-keys/chain.pem" \
+  rauc bundle --cert="${TMP}/fixture/.dev-keys/leaf-signing.pem" \
+    --key="${TMP}/fixture/.dev-keys/leaf-signing.key" \
+    --intermediate="${TMP}/fixture/.dev-keys/chain.pem" \
     --mksquashfs-args="-noD -noF" \
     "${dir}/bundle" "${dir}/candidate.raucb" >/dev/null
 
-  printf 'rk3588-loader-%s\n' "${name}" >"${dir}/loader.bin"
+  printf 'rk3588-loader-%s\n' "${board_id}" >"${dir}/loader.bin"
 }
 
 check_identity() {
-  local dir="$1" board="$2" out="$3"
+  local dir="$1" board="$2" out="$3" loader="${4:-$1/loader.bin}"
   "${VERIFY}" --check-identity-only \
     --board "${board}" \
     --image "${dir}/candidate.raw" \
     --bundle "${dir}/candidate.raucb" \
-    --loader "${dir}/loader.bin" \
+    --loader "${loader}" \
     --image-sha256 "$(sha256sum "${dir}/candidate.raw" | cut -d' ' -f1)" \
-    --loader-sha256 "$(sha256sum "${dir}/loader.bin" | cut -d' ' -f1)" \
+    --loader-sha256 "$(sha256sum "${loader}" | cut -d' ' -f1)" \
     --identity-out "${out}" 2>&1
 }
 
 echo "### 1. real fixtures are readable and self-describing"
 make_candidate rock   rock-5b-plus   rk3588-rock-5b-plus.dtb     ceralive-rock-5b-plus
 make_candidate orange orangepi5-plus rk3588-orangepi-5-plus.dtb  ceralive-orangepi5-plus
+rock_sha="$(sha256sum "${TMP}/rock/loader.bin" | cut -d' ' -f1)"
+orange_sha="$(sha256sum "${TMP}/orange/loader.bin" | cut -d' ' -f1)"
+fixture_loader_verifier "${TMP}/fixture" "${rock_sha}" "${orange_sha}" || exit 2
+VERIFY="${TMP}/fixture/ci/verify-and-flash-candidate.sh"
 xz -T1 -1 -c "${TMP}/rock/candidate.raw" >"${TMP}/rock/candidate.raw.xz"
 
 rock_read="$("${READER}" --image "${TMP}/rock/candidate.raw" \
@@ -229,7 +237,52 @@ assert_contains_str "the loader swap is named on the loader_sha256 axis" "${out}
   'cross-board candidate REJECTED: loader_sha256'
 
 echo
-echo "### 6. an unknown board is refused, never defaulted to rock-5b-plus"
+echo "### 6. a matching caller digest cannot approve another board's loader"
+rm -- "${TMP}/bin/xz"
+cat >"${TMP}/bin/rkdeveloptool" <<'EOF'
+#!/usr/bin/env bash
+touch "${USB_SENTINEL}"
+exit 99
+EOF
+chmod +x "${TMP}/bin/rkdeveloptool"
+export USB_SENTINEL="${TMP}/usb-invoked"
+export CERALIVE_RKDEVELOPTOOL_BIN="${TMP}/bin/rkdeveloptool"
+export PATH="${TMP}/bin:${PATH}"
+for spec in 'rock rock-5b-plus orange' 'orange orange-pi-5-plus rock'; do
+  read -r target board other <<<"${spec}"
+  evidence="${TMP}/${target}-cross-loader.txt"
+  out="$(check_identity "${TMP}/${target}" "${board}" "${evidence}" "${TMP}/${other}/loader.bin")"
+  rc=$?
+  assert_ne "${board} rejects the other board's loader with its matching caller digest" 0 "${rc}"
+  assert_contains_str "the refusal identifies ${board}'s loader pin" "${out}" \
+    "RK3588 loader does not match the approved pin for ${board}"
+  assert_absent "a cross-board loader for ${board} produces no evidence" "${evidence}"
+done
+
+# The optional reader may report identity, but it cannot vouch for loader bytes.
+cat >"${TMP}/bin/claim-pinned-loader" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+"${REAL_READER}" "$@" | sed "s/^candidate_loader_sha256=.*/candidate_loader_sha256=${CLAIMED_LOADER_SHA}/"
+EOF
+chmod +x "${TMP}/bin/claim-pinned-loader"
+evidence="${TMP}/reader-claim.txt"
+out="$(REAL_READER="${READER}" CLAIMED_LOADER_SHA="${rock_sha}" \
+  CERALIVE_CANDIDATE_IDENTITY_BIN="${TMP}/bin/claim-pinned-loader" \
+  "${VERIFY}" --check-identity-only --board rock-5b-plus \
+    --image "${TMP}/rock/candidate.raw" --bundle "${TMP}/rock/candidate.raucb" \
+    --loader "${TMP}/orange/loader.bin" --loader-sha256 "${rock_sha}" \
+    --image-sha256 "$(sha256sum "${TMP}/rock/candidate.raw" | cut -d' ' -f1)" \
+    --identity-out "${evidence}" 2>&1)"
+rc=$?
+assert_ne "a reader reporting the approved digest cannot approve different bytes" 0 "${rc}"
+assert_contains_str "the verifier reports the digest of the actual loader bytes" "${out}" \
+  "expected ${rock_sha}, got ${orange_sha}"
+assert_absent "the incorrect reader claim produces no evidence" "${evidence}"
+assert_absent "offline loader refusals do not invoke USB transport" "${USB_SENTINEL}"
+
+echo
+echo "### 7. an unknown board is refused, never defaulted to rock-5b-plus"
 rm -f "${TMP}/axis4.txt"
 out="$(check_identity "${TMP}/rock" definitely-not-a-board "${TMP}/axis4.txt")"
 rc=$?
@@ -238,7 +291,7 @@ assert_contains_str "the refusal lists the boards that do exist" "${out}" \
   "unknown board 'definitely-not-a-board'"
 
 echo
-echo "### 7. a family with no whole-media Maskrom transport is refused"
+echo "### 8. a family with no whole-media Maskrom transport is refused"
 rm -f "${TMP}/axis5.txt"
 out="$(check_identity "${TMP}/rock" x86-minipc "${TMP}/axis5.txt")"
 rc=$?

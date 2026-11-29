@@ -20,8 +20,7 @@
 #   fetch-rk3588-loader.sh --print-identity <board-id>   # name<TAB>sha256<TAB>url
 #   fetch-rk3588-loader.sh --print-sha256   <board-id>
 #
-# --board defaults to rock-5b-plus so every existing caller (release.yml, the
-# bench flash gate) keeps its exact previous behaviour.
+# A standalone download without --board retains the legacy Rock default.
 set -euo pipefail
 
 readonly DEFAULT_BOARD="rock-5b-plus"
