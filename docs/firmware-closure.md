@@ -19,6 +19,8 @@ The gate calls `firmware_sweep_module_refs` from the existing build sweep.
 Installed `.ko*` files go through host `modinfo -F firmware`; built-in
 `modules.builtin.modinfo` uses that collector's producer-format and inventory
 correspondence checks. The released device stager and kernel inputs stay frozen.
+Built-in firmware values must not contain control separators before prefix
+normalization; multiline non-firmware metadata is unchanged.
 A partial walk, failed module read, unusable metadata or missing kernel inventory
 is fatal. An explicit empty inventory with no drivers is also fatal here.
 Distinct `/lib/modules` and `/usr/lib/modules` trees and unterminated built-in
@@ -27,17 +29,41 @@ Built-in-only kernels with usable driver metadata remain valid.
 Development `build`/`source` links are outside the driver inventory.
 
 Every rootfs `var/lib/dpkg/info/*.list` contributes to the shipped set, whatever
-its package name. A metapackage with no payload cannot hide another package's
-firmware. A shipped static reference must resolve to a regular rootfs file;
-the same name with `.zst` or `.xz` is accepted. Missing objects report both
-driver and path. Never-shipped references are counted and printed, then allowed.
-The gate checks static package closure, not physical hardware compatibility.
+its package name. The gate reads LF-delimited `usr/lib/firmware/` and
+`lib/firmware/` subpaths with at most one optional leading slash. It accepts the
+legacy prefix only when `/lib` and `/usr/lib` resolve to the same artifact
+directory; absent, dangling or split aliases cannot establish closure. Both
+prefixes then name the same ownership set, checked under `/usr/lib/firmware/`.
+A metapackage with no payload cannot hide another package's firmware.
+Record framing applies to every row, but firmware filename rules apply only
+to those firmware subpaths.
+
+Module declarations may use `*` in the basename, including a bare `*` for
+direct children. Directory components are literal; `**`, other glob syntax,
+escaping and spaces in wildcard declarations are not supported. Ordinary
+ASCII spaces in owned or exact reference basenames are literal. Tabs,
+control characters and non-LF record separators cannot name ownership.
+Patterns match exact package-owned names after removing compression suffixes,
+not filenames that happen to survive in the artifact. Because dpkg lists are
+untyped, a row with listed descendants is a structural directory for wildcard
+matching. A leaf row is not discarded merely because a directory occupies that
+name in the final rootfs.
+
+Each concrete match, like a shipped exact reference, must resolve to a regular
+rootfs file; the same name with `.zst` or `.xz` is accepted. Missing objects report
+both driver and path. `checked` counts declarations; a declaration with no owned
+match is counted and printed as never shipped, then allowed. Patterns do not
+rebase ownership through directory aliases: links are resolved only when
+checking the concrete target's presence. The gate checks static package closure,
+not physical hardware compatibility.
 
 `manifests/firmware-closure-exceptions.txt` is empty except for its header.
-Each approved exception must be an exact relative reference followed by one tab
-and a nonempty reason. Patterns, traversal and duplicate entries fail.
-An exception applies only to that missing shipped reference; it cannot waive
-an incomplete inventory. The log prints its reason.
+Each approved exception must be an exact relative target followed by one tab
+and a nonempty reason. Exception records accept LF or CRLF; dpkg records
+accept only LF. ASCII spaces in the target basename stay literal.
+Patterns, traversal and duplicate entries fail.
+An exception applies only to that missing shipped target; it cannot waive
+sibling matches or an incomplete inventory. The log prints its reason.
 
 Runtime absolute symlinks resolve relative to the supplied rootfs. Relative
 links may use parent components within that root; escaping it, cycles and

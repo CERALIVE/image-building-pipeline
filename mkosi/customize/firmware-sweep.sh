@@ -57,6 +57,10 @@ firmware_sweep_module_refs() (
       records+=1
       case "${key}" in
         firmware)
+          # The collector emits TSV. Reject raw separators before stripping the prefix.
+          case "${value}" in
+            *[[:cntrl:]]*|*$'\xc2\x85'*|*$'\xe2\x80\xa8'*|*$'\xe2\x80\xa9'*) return 1 ;;
+          esac
           value="${value#"${value%%[!/]*}"}"
           [[ -n "${value}" ]] || continue
           refs+="${value}"$'\t'"${name} (built-in)"$'\n'
