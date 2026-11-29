@@ -41,11 +41,13 @@ run_case() {
   bash "${CLI}" "${input}" "${EXCEPTIONS}" >"${WORK}/${name}.log" 2>&1 || rc=$?
   if [[ "${expected}" == pass ]]; then
     assert_eq "${name}: exits successfully" 0 "${rc}"
+    if (( rc != 0 )); then tail -n 8 "${WORK}/${name}.log"; fi
   elif (( rc != 0 )); then
     ok "${name}: fails closed (${rc})"
     assert_contains "${name}: gate reports the refusal" "${WORK}/${name}.log" 'firmware closure: FATAL'
   else
     bad "${name}: accepted invalid closure"
+    tail -n 8 "${WORK}/${name}.log"
   fi
 }
 
@@ -203,6 +205,9 @@ else
   bad "kernel-less parity stage inspects nonexistent artifact"
 fi
 assert_contains "parity skip explains itself" "${WORK}/stage-skip.log" 'INSTALL_BOOT_BSP=0'
+
+# shellcheck source=lib/firmware-closure-patterns.sh
+source "${HERE}/lib/firmware-closure-patterns.sh"
 
 # A plan must reach the same pre-artifact exit on EFI/GRUB without DTB/U-Boot.
 # Resolve the real x86 manifest, replacing only the adapter for boundary cases.

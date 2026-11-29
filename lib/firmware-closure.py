@@ -17,9 +17,7 @@ import sys
 import tarfile
 import tempfile
 
-
-class ClosureError(RuntimeError):
-    """The supplied rootfs cannot establish firmware closure."""
+from firmware_closure_paths import ClosureError, FirmwareOwnership, dpkg_list_records, read_exceptions
 
 
 @dataclass(frozen=True, slots=True)
@@ -28,22 +26,6 @@ class Entry:
     regular: bool = False
     link: str | None = None
     hardlink: bool = False
-
-
-def relative_path(value: str) -> str:
-    """Require an exact relative object name, without patterns or traversal."""
-    if (
-        not value or value.startswith("/") or
-        any(part in {"", ".", ".."} for part in value.split("/")) or
-        any(c.isspace() or c in "*?[]\0" for c in value)
-    ):
-        raise ClosureError(f"invalid object path: {value!r}")
-    return value
-
-
-def firmware_name(value: str) -> str:
-    """Package manifests may own the compressed spelling of a static reference."""
-    return relative_path(value.removesuffix(".zst").removesuffix(".xz"))
 
 
 class Rootfs:
@@ -177,20 +159,19 @@ class Rootfs:
         except FileNotFoundError:
             return False
 
+    def require_merged_lib(self) -> None:
+        try:
+            lib = self.resolve("lib")
+            if lib == self.resolve("usr/lib") and self.entries[lib].directory:
+                return
+        except FileNotFoundError as error:
+            raise ClosureError("legacy firmware ownership requires a merged /lib alias") from error
+        raise ClosureError("legacy firmware ownership requires a merged /lib alias")
+
 
 def check(artifact: Path, exceptions_file: Path) -> None:
     """Check every static reference against all dpkg-owned firmware paths."""
-    exceptions: dict[str, str] = {}
-    for line in exceptions_file.read_text().splitlines():
-        if not line or line.startswith("#"):
-            continue
-        fields = line.split("\t")
-        if len(fields) != 2 or not fields[1].strip():
-            raise ClosureError("exceptions require path<TAB>reason")
-        path = relative_path(fields[0])
-        if path in exceptions:
-            raise ClosureError(f"duplicate exception: {path}")
-        exceptions[path] = fields[1]
+    exceptions = read_exceptions(exceptions_file.read_bytes())
     with ExitStack() as stack:
         tree = Rootfs(artifact, stack)
         work = Path(stack.enter_context(tempfile.TemporaryDirectory()))
@@ -227,40 +208,49 @@ def check(artifact: Path, exceptions_file: Path) -> None:
         refs = subprocess.run(
             ["bash", "-euo", "pipefail", "-c",
              'source "$1"; firmware_sweep_module_refs "$2"', "_", str(collector), str(work)],
-            capture_output=True, text=True, check=False,
+            capture_output=True, check=False,
         )
         if refs.returncode:
-            raise ClosureError(f"incomplete or unreadable module inventory: {refs.stderr.strip()}")
+            raise ClosureError(f"incomplete or unreadable module inventory: {refs.stderr.decode().strip()}")
         lists = [name for name in tree.files("var/lib/dpkg/info") if name.endswith(".list")]
         if not lists:
             raise ClosureError("no dpkg *.list inventory")
-        shipped: set[str] = set()
+        owned: set[str] = set()
+        legacy: set[str] = set()
         for name in lists:
-            tree.copy(name, work / "package.list")
-            data = (work / "package.list").read_text()
-            if "\0" in data or (data and not data.endswith("\n")):
-                raise ClosureError(f"truncated or malformed dpkg list: {name}")
-            for path in data.splitlines():
+            inventory = work / "package.list"
+            tree.copy(name, inventory)
+            for path in dpkg_list_records(inventory.read_bytes(), name):
                 path = path.removeprefix("/")
                 if path.startswith("usr/lib/firmware/"):
-                    shipped.add(firmware_name(path.removeprefix("usr/lib/firmware/")))
+                    owned.add(path.removeprefix("usr/lib/firmware/"))
+                elif path.startswith("lib/firmware/"):
+                    legacy.add(path.removeprefix("lib/firmware/"))
+        if legacy:
+            tree.require_merged_lib()
+        firmware = FirmwareOwnership.from_package_paths(owned | legacy)
         checked = never_shipped = missing = 0
-        for row in refs.stdout.splitlines():
+        records = refs.stdout.decode().split("\n")
+        if records[-1]:
+            raise ClosureError("unterminated firmware reference record")
+        for row in records[:-1]:
             fields = row.split("\t", 1)
-            if len(fields) != 2:
+            if len(fields) != 2 or not fields[1].isprintable():
                 raise ClosureError(f"malformed firmware reference record: {row!r}")
             ref, module = fields
-            relative_path(ref)
+            targets = firmware.targets(ref)
             checked += 1
-            if firmware_name(ref) not in shipped:
+            if not targets:
                 never_shipped += 1
                 print(f"firmware closure: never-shipped {module}: {ref}")
-            elif not any(tree.present(f"usr/lib/firmware/{ref}{suffix}") for suffix in ("", ".zst", ".xz")):
-                if ref in exceptions:
-                    print(f"firmware closure: exception {module}: {ref}: {exceptions[ref]}")
+            for target in targets:
+                if any(tree.present(f"usr/lib/firmware/{target}{suffix}") for suffix in ("", ".zst", ".xz")):
+                    continue
+                if target in exceptions:
+                    print(f"firmware closure: exception {module}: {target}: {exceptions[target]}")
                 else:
                     missing += 1
-                    print(f"firmware closure: MISSING {module}: {ref}", file=sys.stderr)
+                    print(f"firmware closure: MISSING {module}: {target}", file=sys.stderr)
         print(f"firmware closure: checked={checked} never-shipped={never_shipped} missing={missing}")
         if missing:
             raise ClosureError(f"{missing} shipped driver firmware reference(s) absent")
