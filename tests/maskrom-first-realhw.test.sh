@@ -67,7 +67,7 @@ uart_arm_line="$(line_of "\"\${uart_helper}\" --serial-dev" "${VERIFY}")"
 # The raw write is now issued through the single destructive-write chokepoint,
 # so the ordering subject is the CALL SITE, not the `wl` inside that function.
 write_line="$(line_of '^perform_local_destructive_write ' "${VERIFY}")"
-identity_gate_line="$(line_of '^run_candidate_identity_gate$' "${VERIFY}")"
+identity_gate_line="$(line_of '^run_candidate_identity_gate[[:space:]]' "${VERIFY}")"
 local_device_guard_line="$(line_of 'guard_assert_local_block_device .flash device' "${VERIFY}")"
 local_writer_guard_line="$(line_of 'guard_assert_local_command .rkdeveloptool' "${VERIFY}")"
 confirmation_guard_line="$(line_of 'guard_require_physical_confirmation .whole-media flash' "${VERIFY}")"

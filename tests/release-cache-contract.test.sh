@@ -245,7 +245,12 @@ PY
 
 python3 - "${WORKFLOW}" <<'PY'
 from pathlib import Path
+from hashlib import sha256
+import os
+from shutil import copy2
+import subprocess
 import sys
+import tempfile
 
 import yaml
 
@@ -444,8 +449,98 @@ assert '( cd candidate && sha256sum good.raucb > good.raucb.sha256 )' in meta_ru
 assert 'candidate/release-bundle-name.txt' in meta_run, (
     "BUG: manual publication cannot recover the hardware-tested bundle's release name"
 )
-assert 'rk3588_spl_loader_v1.15.113.bin' in meta_run
-assert 'loader_sha256=' in meta_run
+fetch_step = next(step for step in steps if step.get("name") == "Fetch hash-pinned RK3588 Maskrom loader")
+cleanup_step = next(step for step in steps if step.get("name") == "Remove release secrets and temporary roots")
+repo = workflow_path.resolve().parents[2]
+fetch = repo / "ci/fetch-rk3588-loader.sh"
+boards = candidate["strategy"]["matrix"]["board"]
+identities = {
+    board: subprocess.check_output([fetch, "--print-identity", board], text=True, timeout=10).strip().split("\t")
+    for board in boards
+}
+with tempfile.TemporaryDirectory() as scratch:
+    root = Path(scratch)
+    local_network = root / "payloads"
+    local_network.mkdir()
+    fake_bin = root / "bin"
+    fake_bin.mkdir()
+    curl = fake_bin / "curl"
+    curl.write_text("""#!/usr/bin/env bash
+set -euo pipefail
+while [[ "$1" != https://* ]]; do shift; done
+[[ "$2" == --output ]]
+cp -- "${LOADER_FIXTURES}/${1##*/}" "$3"
+""")
+    curl.chmod(0o755)
+    payloads = {}
+    for board, (name, _, url) in identities.items():
+        payloads[board] = f"{board} synthetic loader\n".encode()
+        (local_network / url.rsplit("/", 1)[1]).write_bytes(payloads[board])
+    assert len({name for name, _, _ in identities.values()}) == len(boards)
+    for board, replacement in [(board, None) for board in boards] + [("orange-pi-5-plus", "rock-5b-plus")]:
+        job = root / (board if replacement is None else f"{board}-staged-swap")
+        runner_temp = job / "runner"
+        fixtures = {
+            f"images/{board}/candidate.raw": b"synthetic raw\n",
+            f"images/{board}/20261129T000000Z.raucb": b"good bundle\n",
+            f"images/{board}/image.packages.lock.json": b"{}",
+            f"mkosi/.staging/{board}/debs/srtla_fixture.deb": b"dev deb\n",
+            f"mkosi/.staging/{board}/kernel-build/kernel-artifact.json": b"{}",
+            "runner/release-pki/root-ca.pem": b"keyring\n",
+            "runner/rollback-bundle/bad.raucb": b"rollback probe\n",
+        }
+        for path, content in fixtures.items():
+            item = job / path
+            item.parent.mkdir(parents=True, exist_ok=True)
+            item.write_bytes(content)
+        ci = job / "ci"
+        ci.mkdir()
+        copy2(repo / "ci/seal-raw-candidate.sh", ci)
+        rock_sha = sha256(payloads["rock-5b-plus"]).hexdigest()
+        orange_sha = sha256(payloads["orange-pi-5-plus"]).hexdigest()
+        subprocess.run(
+            ["bash", "-ec", 'source "$PIPELINE_DIR/tests/lib/loader-pin-fixture.sh"; fixture_loader_pins "$@"',
+             "fixture", ci, rock_sha, orange_sha],
+            env={**os.environ, "PIPELINE_DIR": str(repo)}, check=True, timeout=10,
+        )
+        env = {
+            **os.environ, "PATH": f"{fake_bin}:{os.environ['PATH']}", "LOADER_FIXTURES": str(local_network),
+            "CERALIVE_RELEASE_BOARD": board, "RUNNER_TEMP": str(runner_temp),
+            "GITHUB_OUTPUT": str(job / "step-outputs"), "GITHUB_SHA": "1" * 40,
+            "CERALIVE_OS_RELEASE_VERSION": "2026.11.1",
+        }
+        subprocess.run(["bash", "-euo", "pipefail", "-c", fetch_step["run"]],
+                       cwd=job, env=env, check=True, timeout=15)
+        if replacement is not None:
+            staged_loader, = runner_temp.glob("*.bin")
+            assert staged_loader.read_bytes() == payloads[board], board
+            staged_loader.unlink()
+            staged_loader.write_bytes(payloads[replacement])
+        sealed = subprocess.run(["bash", "-euo", "pipefail", "-c", meta_run],
+                                cwd=job, env=env, capture_output=True, text=True, timeout=15)
+        subprocess.run(["bash", "-euo", "pipefail", "-c", cleanup_step["run"]],
+                       cwd=job, env=env, check=True, timeout=15)
+        if replacement is not None:
+            assert sealed.returncode == 1, f"{board} seal accepted a staged loader from {replacement}: {sealed}"
+            assert f"Sealed loader bytes do not match the approved pin for {board}" in sealed.stdout, sealed
+            assert not (job / "step-outputs").exists(), f"{board} emitted candidate metadata after loader swap"
+            assert not list(runner_temp.glob("*.bin")), f"{board} left the substituted loader behind"
+            print(f"{board} refused a {replacement} loader substituted after fetch: PASS")
+            continue
+        sealed.check_returncode()
+        outputs = dict(line.split("=", 1) for line in (job / "step-outputs").read_text().splitlines())
+        name = identities[board][0]
+        assert outputs["loader_filename"] == name, f"{board} sealed {outputs['loader_filename']}, expected {name}"
+        assert outputs["loader_sha256"] == sha256(payloads[board]).hexdigest(), board
+        assert {item.name: item.read_bytes() for item in (job / "candidate").glob("*.bin")} == {
+            name: payloads[board],
+        }, board
+        assert not list(runner_temp.glob("*.bin")), f"{board} left a temporary loader behind"
+        print(f"{board} release loader fetch/seal/cleanup contract: PASS")
+    default_loader = root / "default.bin"
+    subprocess.run([root / boards[0] / "ci/fetch-rk3588-loader.sh", default_loader],
+                   env=env, check=True, timeout=10)
+    assert default_loader.read_bytes() == payloads["rock-5b-plus"], "no-board fetch no longer defaults to Rock"
 upload = steps[step_index(lambda step: step.get("id") == "upload")]
 assert upload["with"].get("compression-level") == "0", (
     "BUG: GitHub artifact upload recompresses an already-xz-compressed raw"

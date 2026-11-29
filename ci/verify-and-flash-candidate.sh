@@ -78,9 +78,8 @@ fi
 [[ -f "${image}" && -f "${bundle}" && -f "${loader}" ]]
 [[ "${expected_sha}" =~ ^[0-9a-f]{64}$ && "${loader_sha}" =~ ^[0-9a-f]{64}$ ]]
 
-# Every board-varying fact — board_id, DTB, RAUC compatible, Maskrom USB
-# identity — is READ from the manifest instead of hardcoded, so a candidate built
-# for the other board is rejected rather than written to this one.
+# Resolve image and USB identity for this board; loader pins are owned separately
+# by fetch-rk3588-loader.sh and are keyed by the manifest stem, not board_id.
 board_identity_load "${board}" "${manifests_dir}" "${variant}" || exit 1
 board_identity_require_maskrom || exit 1
 
@@ -203,12 +202,12 @@ verify_compressed_transport() {
 }
 
 # run_candidate_identity_gate — the CROSS-BOARD REJECTION. Reads what the
-# artifact set says it is and compares every axis against what the board manifest
-# says this board is. Runs BEFORE any USB, UART or destructive operation, so a
+# artifact set says it is and compares it against the requested board identity
+# and its reviewed loader pin. Runs BEFORE any USB, UART or destructive operation, so a
 # Rock candidate pointed at Orange Pi identity data (and the reverse) is refused
 # with the media untouched.
 run_candidate_identity_gate() {
-  local line key value mismatches=0
+  local actual_loader_sha="$1" line key value pinned_loader_sha mismatches=0
   while IFS='=' read -r key value; do
     case "${key}" in
       candidate_board_id)      candidate_board_id="${value}" ;;
@@ -246,6 +245,14 @@ run_candidate_identity_gate() {
       "${board}" "${mismatches}" >&2
     exit 1
   }
+  pinned_loader_sha="$("${HERE}/fetch-rk3588-loader.sh" --print-sha256 "${BOARD_IDENTITY_BOARD}")"
+  # The caller and reader can agree on the wrong bytes. Check the actual file
+  # (the private snapshot in flash mode) against the independently reviewed pin.
+  [[ "${actual_loader_sha}" == "${pinned_loader_sha}" && "${loader_sha}" == "${pinned_loader_sha}" ]] || {
+    printf 'RK3588 loader does not match the approved pin for %s: expected %s, got %s (supplied %s)\n' \
+      "${BOARD_IDENTITY_BOARD}" "${pinned_loader_sha}" "${actual_loader_sha}" "${loader_sha}" >&2
+    exit 1
+  }
   printf 'candidate identity matches board %s (board_id=%s dtb=%s compatible=%s)\n' \
     "${board}" "${candidate_board_id}" "${candidate_fdtfile}" "${candidate_compatible}"
 }
@@ -281,7 +288,8 @@ if [[ "${mode}" == check-identity ]]; then
     identity_image="${transport_image}"
   fi
   verify_compressed_transport
-  run_candidate_identity_gate
+  actual_loader_sha="$(sha256sum -- "${loader}" | cut -d' ' -f1)"
+  run_candidate_identity_gate "${actual_loader_sha}"
   identity_tmp="$(mktemp "${identity_dir}/.candidate-identity.XXXXXX")"
   chmod 600 "${identity_tmp}"
   cat >"${identity_tmp}" <<EOF
@@ -808,7 +816,7 @@ actual_loader_sha="$(sha256sum "${flash_loader}" | cut -d' ' -f1)"
   exit 1
 }
 identity_image="${flash_image}"
-run_candidate_identity_gate
+run_candidate_identity_gate "${actual_loader_sha}"
 install -m 600 /dev/null "${ssh_known_hosts}"
 
 ssh_bin="${CERALIVE_SSH_BIN:-ssh}"

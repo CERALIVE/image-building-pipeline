@@ -157,11 +157,17 @@ xz -T1 -1 -c "${TMP}/candidate.raw" >"${TMP}/candidate.raw.xz"
 printf 'bundle\n' >"${TMP}/candidate.raucb"
 printf 'keyring\n' >"${TMP}/keyring.pem"
 printf 'loader\n' >"${TMP}/loader.bin"
+printf 'orange fixture loader\n' >"${TMP}/orange-loader.bin"
 printf 'serial\n' >"${TMP}/serial"
 printf 'private\n' >"${TMP}/id"
 printf 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMockCandidateKey contract\n' >"${TMP}/id.pub"
 sha="$(sha256sum "${TMP}/candidate.raw" | cut -d' ' -f1)"
 loader_sha="$(sha256sum "${TMP}/loader.bin" | cut -d' ' -f1)"
+orange_loader_sha="$(sha256sum "${TMP}/orange-loader.bin" | cut -d' ' -f1)"
+# shellcheck source=tests/lib/loader-pin-fixture.sh
+source "${HERE}/lib/loader-pin-fixture.sh"
+fixture_loader_verifier "${TMP}/fixture" "${loader_sha}" "${orange_loader_sha}"
+VERIFY="${TMP}/fixture/ci/verify-and-flash-candidate.sh"
 
 cat >"${TMP}/preflash" <<'EOF'
 #!/usr/bin/env bash
@@ -1031,6 +1037,23 @@ if env "${base_env[@]}" MOCK_FLASH_LOG="${TMP}/flash-loader-digest.log" \
   exit 1
 fi
 [[ ! -e "${TMP}/flash-loader-digest.log" ]]
+
+if wrong_loader_output="$(timeout 10s env "${base_env[@]}" \
+    MOCK_MEDIA="${TMP}/wrong-board-media.raw" MOCK_SSH_COUNT_FILE="${TMP}/wrong-board-count" \
+    MOCK_DEVICE_STATE_FILE="${TMP}/wrong-board-state" MOCK_FLASH_LOG="${TMP}/wrong-board-flash.log" \
+    "${VERIFY}" "${common[@]}" --loader "${TMP}/orange-loader.bin" \
+    --loader-sha256 "${orange_loader_sha}" --identity-out "${TMP}/wrong-board-identity.txt" 2>&1)"; then
+  printf 'flash entry accepted the Orange fixture loader for Rock with its matching SHA-256\n%s\n' \
+    "${wrong_loader_output}" >&2
+  exit 1
+fi
+if [[ "${wrong_loader_output}" != *"RK3588 loader does not match the approved pin for rock-5b-plus"* ||
+      -e "${TMP}/wrong-board-flash.log" || -e "${TMP}/wrong-board-identity.txt" ]]; then
+  printf 'flash entry did not refuse the unapproved loader at the pin gate before mock I/O\n%s\n' \
+    "${wrong_loader_output}" >&2
+  exit 1
+fi
+printf 'flash entry refused the self-consistent Orange fixture loader for Rock before mock I/O\n'
 
 if ! env "${base_env[@]}" MOCK_REPLACE_LOADER_AFTER_VALIDATION=1 \
     MOCK_LOADER_SOURCE="${TMP}/loader.bin" MOCK_RECONNECT_MODE=success \

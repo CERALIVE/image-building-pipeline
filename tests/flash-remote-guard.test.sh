@@ -69,6 +69,10 @@ printf 'private\n' >"${TMP}/id"
 printf 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMockCandidateKey guard\n' >"${TMP}/id.pub"
 raw_sha="$(sha256sum "${TMP}/candidate.raw" | cut -d' ' -f1)"
 loader_sha="$(sha256sum "${TMP}/loader.bin" | cut -d' ' -f1)"
+# shellcheck source=tests/lib/loader-pin-fixture.sh
+source "${HERE}/lib/loader-pin-fixture.sh"
+fixture_loader_verifier "${TMP}/fixture" "${loader_sha}" || exit 2
+VERIFY="${TMP}/fixture/ci/verify-and-flash-candidate.sh"
 
 mkdir -p "${TMP}/bin"
 
