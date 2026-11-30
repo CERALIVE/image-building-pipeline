@@ -6,36 +6,39 @@
 #
 # The slot model, the CLI, the RAUC semantics and the boot-select algorithm all
 # live in ../boot-state-core.sh, byte-for-byte shared with x86. This file adds
-# ONLY what U-Boot forces to be different: a CRC-guarded text file on the FAT
+# ONLY what U-Boot forces to be different: a checksum-protected record on the FAT
 # boot partition.
 #
 # WHY THAT STORAGE (decision D3): the staged RK3588 vendor U-Boot is built
 # ENV_IS_NOWHERE — `fw_setenv` does not persist, so
 # RAUC's stock `bootloader=uboot` adapter (which drives BOOT_ORDER / bootcount via
 # fw_setenv) CANNOT work. The chosen approach is RAUC `bootloader=custom` with the
-# boot state kept in a plain text file on the FAT `boot` partition (PARTLABEL=boot,
-# mounted /boot). This file is readable BOTH by the in-U-Boot selector script
-# (`boot.scr`, via `env import -t`) AND by userspace (RAUC adapter, this script).
+# boot state kept in a file on the FAT `boot` partition (PARTLABEL=boot, mounted
+# /boot). The same file is read and written by the in-U-Boot selector script
+# (`boot.scr`) and by userspace (RAUC adapter, this script).
 #
-# STATE FILE FORMAT (newline KEY=VALUE; U-Boot `env import -t` compatible):
-#   BOOT_ORDER=A B        # slot bootnames in priority order (head = primary)
-#   BOOT_A_LEFT=3         # remaining boot attempts for slot A (3->2->1->0)
-#   BOOT_B_LEFT=3         # remaining boot attempts for slot B
-#   BOOT_CRC=<cksum>      # POSIX cksum of the three lines above (corruption guard)
-# A slot is "good" while it is in BOOT_ORDER and its *_LEFT > 0; it is "bad" once
-# *_LEFT reaches 0 (or it is removed from BOOT_ORDER). This mirrors RAUC's own
-# u-boot adapter semantics (BOOT_ORDER + BOOT_<name>_LEFT) so the rollback model is
-# identical — only the storage backend differs (text file vs. fw_setenv).
+# RECORD FORMAT, version 2 (boot_state.txt keeps its name; the bytes are binary).
+# It is exactly what U-Boot writes with
+#   env export -c -s 0x1000 <addr> BOOT_A_LEFT BOOT_B_LEFT BOOT_ORDER BOOT_STATE_VERSION
+# and reads back with `env import -c <addr> 1000 <the same four names>`:
+#   bytes 0..3     CRC-32 (zlib/IEEE) of bytes 4..4095, little-endian
+#   bytes 4..      NUL-terminated KEY=VALUE entries, sorted by key:
+#                    BOOT_A_LEFT=3  BOOT_B_LEFT=3  BOOT_ORDER=A B  BOOT_STATE_VERSION=2
+#   then           NUL padding to 4096 bytes in total
+# A slot is ADMITTED while it is listed in BOOT_ORDER; its *_LEFT counter only
+# bounds the retries (3->2->1->0). `get-state` keeps RAUC's u-boot-adapter
+# meaning ("good" = listed with attempts left), so "bad" does NOT prove a slot is
+# excluded — writers prove exclusion with `get-order`.
 #
-# CORRUPTION SAFETY (decision: a bricked boot from a half-written FAT file is the
-# worst outcome). Writes are made durable beside the destination and replaced with
-# a same-filesystem `mv -f`; cross-filesystem `mv` is copy-then-unlink, not atomic.
-# The BOOT_CRC line lets the reader detect a truncated / empty / byte-flipped file
-# even when that write is interrupted by power loss. A present file that cannot be
-# read or validated is a hard error: fabricated defaults are unsafe for dump and
-# recovery decisions. A file WITHOUT a BOOT_CRC line is trusted only when its fields
-# are well-formed: the in-U-Boot selector rewrites boot_state.txt via `env export`,
-# which cannot emit a checksum.
+# THE RECORD IS THE ONLY AUTHORITY. There are no defaults: a missing, unreadable,
+# wrong-size, bad-CRC, wrong-version or malformed record is a hard error for every
+# command except `init`, so no mutation can be built on fabricated state, and
+# boot.scr refuses to load any rootfs from such a record. The guarantee covers
+# detectable corruption; it cannot detect a replay of an earlier authentic record.
+# Writes are made durable beside the destination, replaced with a same-filesystem
+# `mv -f` (cross-filesystem `mv` is copy-then-unlink, not atomic) and read back.
+# The CRC is the gzip trailer CRC-32 — the same algorithm as U-Boot's crc32() —
+# because gzip ships everywhere this runs (`cksum -a crc32b` needs coreutils 9.6).
 #
 # BOOTLOADER ALGORITHM (the `boot-select` subcommand) is a faithful userspace twin
 # of the on-device `boot.scr` selector: pick the first slot in BOOT_ORDER whose
@@ -57,6 +60,9 @@ set -euo pipefail
 # a tmp file); NEVER hardcode a board specific here.
 STATE_FILE="${CERALIVE_BOOT_STATE_FILE:-/boot/boot_state.txt}"
 BOOT_ATTEMPTS="${CERALIVE_BOOT_ATTEMPTS:-3}"
+# The record layout boot.scr imports; capability installers grep this exact line.
+BOOT_STATE_RECORD_VERSION=2
+BOOT_STATE_RECORD_SIZE=4096
 
 BOOT_STATE_TOOL="ceralive-boot-state"
 # A `set-state bad` that would empty BOOT_ORDER keeps the slot as the sole entry:
@@ -80,83 +86,100 @@ fi
 source "${BOOT_STATE_CORE}"
 
 # ---------------------------------------------------------------------------
-# PERSISTENCE — the only thing that is RK3588-specific. The file is the single
+# PERSISTENCE — the only thing that is RK3588-specific. The record is the single
 # source of truth; we read it into BOOT_ORDER / BOOT_A_LEFT / BOOT_B_LEFT, the
-# shared core mutates them in memory, then we rewrite atomically with a CRC line
-# so a corrupt file is detected and healed.
+# shared core mutates them in memory, then we rewrite it atomically and read it
+# back.
 # ---------------------------------------------------------------------------
 
-# The canonical KEY=VALUE body the BOOT_CRC line covers and store_state writes.
-state_payload() {
-  printf 'BOOT_ORDER=%s\n'  "${BOOT_ORDER}"
-  printf 'BOOT_A_LEFT=%s\n' "${BOOT_A_LEFT}"
-  printf 'BOOT_B_LEFT=%s\n' "${BOOT_B_LEFT}"
+# record_entries — the KEY=VALUE entries in U-Boot's export order (sorted by key).
+record_entries() {
+  printf 'BOOT_A_LEFT=%s\0' "${BOOT_A_LEFT}"
+  printf 'BOOT_B_LEFT=%s\0' "${BOOT_B_LEFT}"
+  printf 'BOOT_ORDER=%s\0' "${BOOT_ORDER}"
+  printf 'BOOT_STATE_VERSION=%s\0' "${BOOT_STATE_RECORD_VERSION}"
 }
 
-# POSIX cksum of the in-memory payload; its first field is the checksum we store.
-crc_of_payload() { state_payload | cksum | cut -d' ' -f1; }
+# record_data <entries-producer...> — the 4092 data bytes: entries, then NUL padding.
+record_data() {
+  local entries
+  entries="$("$@" | od -An -v -tx1 | tr -d ' \n')"
+  (( ${#entries} / 2 < BOOT_STATE_RECORD_SIZE - 4 )) || return 1
+  "$@"
+  head -c "$(( BOOT_STATE_RECORD_SIZE - 4 - ${#entries} / 2 ))" /dev/zero
+}
+
+# crc32_le — the zlib CRC-32 of stdin as an unsigned decimal (gzip's trailer field).
+crc32_le() { gzip -c -n | tail -c 8 | head -c 4 | od -An -tu4 --endian=little | tr -d ' '; }
+
+encode_record() {
+  local crc escaped
+  crc="$(record_data record_entries | crc32_le)" || return 1
+  [[ "${crc}" =~ ^[0-9]+$ ]] || return 1
+  printf -v escaped '\\x%02x\\x%02x\\x%02x\\x%02x' \
+    $(( crc & 255 )) $(( (crc >> 8) & 255 )) $(( (crc >> 16) & 255 )) $(( (crc >> 24) & 255 ))
+  printf '%b' "${escaped}"
+  record_data record_entries
+}
 
 # Are the parsed fields well-formed? BOOT_ORDER a sequence of valid slots, counters
-# non-negative integers. Catches a truncated write that mangled a data line.
+# non-negative integers within the budget.
 state_fields_valid() {
-  [[ -n "${BOOT_ORDER}" ]] || return 1
-  [[ "${BOOT_A_LEFT}" =~ ^[0-9]+$ ]] || return 1
-  [[ "${BOOT_B_LEFT}" =~ ^[0-9]+$ ]] || return 1
-  (( BOOT_A_LEFT <= BOOT_ATTEMPTS && BOOT_B_LEFT <= BOOT_ATTEMPTS )) || return 1
-  local s seen_a=0 seen_b=0
-  for s in ${BOOT_ORDER}; do
-    is_valid_slot "${s}" || return 1
-    case "${s}" in
-      A) (( seen_a == 0 )) || return 1; seen_a=1 ;;
-      B) (( seen_b == 0 )) || return 1; seen_b=1 ;;
-    esac
-  done
-  return 0
+  case "${BOOT_ORDER}" in A|B|"A B"|"B A") ;; *) return 1 ;; esac
+  [[ "${BOOT_A_LEFT}" =~ ^[0-3]$ && "${BOOT_B_LEFT}" =~ ^[0-3]$ ]]
 }
 
 load_state() {
   BOOT_ORDER=""; BOOT_A_LEFT=""; BOOT_B_LEFT=""
-  local stored_crc="" state_dir key val
-  state_dir="$(dirname "${STATE_FILE}")"
-  if [[ ! -e "${STATE_FILE}" && ! -L "${STATE_FILE}" ]]; then
-    [[ -d "${state_dir}" && -x "${state_dir}" ]] \
-      || die "cannot inspect state file ${STATE_FILE}: parent directory is inaccessible"
-    BOOT_ORDER="A B"
-    BOOT_A_LEFT="${BOOT_ATTEMPTS}"
-    BOOT_B_LEFT="${BOOT_ATTEMPTS}"
-    return 0
-  fi
+  local size stored actual entry key version="" seen=" "
+  [[ -e "${STATE_FILE}" || -L "${STATE_FILE}" ]] || die "state file ${STATE_FILE} is missing"
   [[ -f "${STATE_FILE}" ]] || die "state file ${STATE_FILE} is not a regular file"
   [[ -r "${STATE_FILE}" ]] || die "state file ${STATE_FILE} is unreadable"
-  [[ -s "${STATE_FILE}" ]] || die "state file ${STATE_FILE} is truncated"
-  if ! while IFS='=' read -r key val; do
-    val="${val%$'\r'}"
+  size="$(stat -c '%s' "${STATE_FILE}")" || die "cannot read state file ${STATE_FILE}"
+  [[ "${size}" == "${BOOT_STATE_RECORD_SIZE}" ]] \
+    || die "state file ${STATE_FILE} is truncated or not a version-${BOOT_STATE_RECORD_VERSION} record (${size} bytes)"
+  stored="$(head -c 4 "${STATE_FILE}" | od -An -tu4 --endian=little | tr -d ' ')" \
+    || die "cannot read state file ${STATE_FILE}"
+  actual="$(tail -c +5 "${STATE_FILE}" | crc32_le)" || die "cannot read state file ${STATE_FILE}"
+  [[ -n "${stored}" && "${stored}" == "${actual}" ]] || die "state file ${STATE_FILE} is corrupt: CRC mismatch"
+  while IFS= read -r entry; do
+    [[ -n "${entry}" ]] || break
+    [[ "${entry}" == *=* ]] || die "state file ${STATE_FILE} is corrupt: malformed entry"
+    key="${entry%%=*}"
+    [[ "${seen}" != *" ${key} "* ]] || die "state file ${STATE_FILE} is corrupt: duplicate ${key}"
+    seen+="${key} "
     case "${key}" in
-      BOOT_ORDER)  BOOT_ORDER="${val}" ;;
-      BOOT_A_LEFT) BOOT_A_LEFT="${val}" ;;
-      BOOT_B_LEFT) BOOT_B_LEFT="${val}" ;;
-      BOOT_CRC)    stored_crc="${val}" ;;
+      BOOT_ORDER)         BOOT_ORDER="${entry#*=}" ;;
+      BOOT_A_LEFT)        BOOT_A_LEFT="${entry#*=}" ;;
+      BOOT_B_LEFT)        BOOT_B_LEFT="${entry#*=}" ;;
+      BOOT_STATE_VERSION) version="${entry#*=}" ;;
+      *) die "state file ${STATE_FILE} is corrupt: unexpected variable" ;;
     esac
-  done <"${STATE_FILE}"; then
-    die "cannot read state file ${STATE_FILE}"
-  fi
+  done < <(tail -c +5 "${STATE_FILE}" | tr '\0' '\n')
+  [[ "${version}" == "${BOOT_STATE_RECORD_VERSION}" ]] \
+    || die "state file ${STATE_FILE} is not a version-${BOOT_STATE_RECORD_VERSION} record"
   state_fields_valid || die "state file ${STATE_FILE} is corrupt: invalid state fields"
-  [[ -z "${stored_crc}" || "${stored_crc}" == "$(crc_of_payload)" ]] \
-    || die "state file ${STATE_FILE} is corrupt: CRC mismatch"
+  cmp -s <(record_data record_entries) <(tail -c +5 "${STATE_FILE}") \
+    || die "state file ${STATE_FILE} is corrupt: noncanonical data or padding"
 }
 
 store_state() {
-  local dir; dir="$(dirname "${STATE_FILE}")"
+  local dir order="${BOOT_ORDER}" a_left="${BOOT_A_LEFT}" b_left="${BOOT_B_LEFT}" tmp
+  state_fields_valid || die "refusing to write invalid state to ${STATE_FILE}"
+  dir="$(dirname "${STATE_FILE}")"
   mkdir -p "${dir}"
-  local tmp; tmp="$(mktemp "${dir}/.boot_state.XXXXXX")" \
+  tmp="$(mktemp "${dir}/.boot_state.XXXXXX")" \
     || die "cannot create staging file beside ${STATE_FILE}"
-  {
-    state_payload
-    printf 'BOOT_CRC=%s\n' "$(crc_of_payload)"
-  } >"${tmp}"
-  sync -f "${tmp}"
-  mv -f "${tmp}" "${STATE_FILE}"
-  sync -f "${STATE_FILE}"
+  encode_record >"${tmp}" || { rm -f -- "${tmp}"; die "cannot encode state for ${STATE_FILE}"; }
+  if ! sync -f "${tmp}" || ! mv -f -T -- "${tmp}" "${STATE_FILE}"; then
+    rm -f -- "${tmp}"
+    die "cannot persist state file ${STATE_FILE}"
+  fi
+  sync -f "${STATE_FILE}" || die "cannot flush state file ${STATE_FILE}"
+  # A write that does not decode to exactly what was meant is a failed write.
+  load_state
+  [[ "${BOOT_ORDER}|${BOOT_A_LEFT}|${BOOT_B_LEFT}" == "${order}|${a_left}|${b_left}" ]] \
+    || die "state file ${STATE_FILE} did not read back as written"
 }
 
 boot_state_dump_backend() { printf 'STATE_FILE=%s\n' "${STATE_FILE}"; }

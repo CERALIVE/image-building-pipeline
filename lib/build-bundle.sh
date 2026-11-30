@@ -55,9 +55,28 @@ format=verity
 filename=rootfs.ext4
 adaptive=block-hash-index
 EOF
-  if ceralive_factory_ab "$BOARD_ID" "${SINGLE_SLOT_FALLBACK:-false}"; then
-    printf '\n[hooks]\nfilename=layout-check\nhooks=install-check\n' >>"${path}"
-  fi
+}
+
+# Stage both directions of the RK3588 boot-generation contract in the signed
+# payload. The board ID passed by the orchestrator differs from the Orange stem.
+stage_rk_boot_admission() {
+  local board="$1" content="$2" boot="${PIPELINE_DIR}/mkosi/platform/boot"
+  case "${board}" in
+    rock-5b-plus|orangepi5-plus|orange-pi-5-plus) ;;
+    *) return 0 ;;
+  esac
+  install -m 0755 "${boot}/rauc-install-check" "${content}/install-check.sh" || return 1
+  install -m 0644 "${boot}/boot-script-abi.sh" "${boot}/ceralive-boot-state.sh" \
+    "${boot}/../boot-state-core.sh" "${content}/" || return 1
+  cat >>"${content}/manifest.raucm" <<'EOF'
+
+[meta.ceralive]
+boot-state-version=2
+
+[hooks]
+filename=install-check.sh
+hooks=install-check
+EOF
 }
 
 # The canonical build already has the builder image; direct/native callers use
@@ -131,7 +150,6 @@ build-bundle() {
   local board="$1" rootfs_tree="$2" compatible version ts out_dir out content
   [[ -n "${board}" && -d "${rootfs_tree}" ]] \
     || die "board and a rootfs directory are required (tar/plain input is not an ext4 slot image)"
-  local BOARD_ID="$board"
   assert_pki
   compatible="${COMPATIBLE_STRING:-}"
   [[ -n "${compatible}" ]] || die "COMPATIBLE_STRING is unset/empty — refusing a bundle the device would reject"
@@ -146,12 +164,10 @@ build-bundle() {
   content="$(mktemp -d "${out_dir}/.bundle-content.XXXXXX")"
   trap 'rm -rf "${content}"' RETURN
   out="${out_dir}/${ts}.raucb"
-  BOARD_ID="${board}" SLOT_IMAGE_LABEL=rootfs make_slot_image "${rootfs_tree}" "${content}/rootfs.ext4" \
-    || die "failed to make ext4 rootfs slot image"
+  SLOT_IMAGE_LABEL=rootfs make_slot_image "${rootfs_tree}" "${content}/rootfs.ext4" \
+    || die "failed to make 4096 MiB ext4 rootfs slot image"
   write_manifest "${content}/manifest.raucm" "${compatible}" "${version}"
-  if ceralive_factory_ab "$BOARD_ID" "${SINGLE_SLOT_FALLBACK:-false}"; then
-    install -m 0755 "${PIPELINE_DIR}/mkosi/runtime/ceralive-layout-install-check.sh" "${content}/layout-check"
-  fi
+  stage_rk_boot_admission "${board}" "${content}" || die "failed to stage RK3588 boot admission"
   bundle_with_rauc "${content}" "${out}"
   ( cd "${out_dir}" && sha256sum "$(basename "${out}")" >"$(basename "${out}").sha256" )
   log_success "verity adaptive bundle: ${out}"

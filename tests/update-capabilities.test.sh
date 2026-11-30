@@ -98,6 +98,8 @@ for file in ceralive-kernel-stage ceralive-kernel-state-lib.sh ceralive-slot-mir
   ceralive-kernel-boot-staging verify-boot-artifacts.sh; do
   install -m 0755 /usr/bin/true "$WORK/root/usr/lib/ceralive/$file"
 done
+helper="$WORK/root/usr/lib/ceralive/ceralive-healthy-state-lib.sh"
+install -m 0644 "$ROOT/mkosi/runtime/ceralive-healthy-state-lib.sh" "$helper"
 install -m 0755 /usr/bin/true "$WORK/root/usr/libexec/ceralive/ceralive-slot-sync"
 capability_has_kernel() {
   jq -e '.features | index("kernel-apt-stage") != null' "$WORK/root/usr/lib/ceralive/update-capabilities.json" >/dev/null
@@ -141,5 +143,61 @@ done
 export CERALIVE_KERNEL_STAGE_PIN_FILE="$WORK/missing-pins"
 check emit
 if capability_has_kernel; then bad 'missing pins enabled staging'; else ok 'missing pins stay OFF'; fi
+
+# kernel-stage-recover: the v2 stager's --recover contract over the version-2 record.
+# A CeraUI that does not know the token refuses the whole file, so it also needs its
+# own minimum, and no released CeraUI knows it yet: unset means OFF.
+export CERALIVE_KERNEL_STAGE_PIN_FILE="$ROOT/manifests/first-party-deb-versions.txt" FIXTURE_ARCH=arm64
+version="$(awk -F= '$1 == "ceralive-device[arm64]" {print $2}' "$CERALIVE_KERNEL_STAGE_PIN_FILE")"
+export KERNEL_STAGE_MIN_CERAUI="$version"
+mkdir -p "$WORK/root/usr/bin"
+printf '#!/bin/bash\nBOOT_STATE_RECORD_VERSION=2\n' >"$WORK/root/usr/bin/ceralive-boot-state"
+printf '#!/bin/bash\nreadonly KERNEL_STAGE_RECOVER_CONTRACT_VERSION=2\n' \
+  >"$WORK/root/usr/lib/ceralive/ceralive-kernel-stage"
+chmod 0755 "$WORK/root/usr/bin/ceralive-boot-state" "$WORK/root/usr/lib/ceralive/ceralive-kernel-stage"
+capability_has_recover() {
+  jq -e '.features | index("kernel-stage-recover") != null' "$WORK/root/usr/lib/ceralive/update-capabilities.json" >/dev/null
+}
+unset KERNEL_STAGE_RECOVER_MIN_CERAUI
+check emit
+check capability_has_kernel
+if capability_has_recover; then bad 'recover advertised without a CeraUI minimum'; else ok 'recover stays OFF by default'; fi
+export KERNEL_STAGE_RECOVER_MIN_CERAUI="$version"
+check emit
+check capability_has_recover
+mv "$helper" "$WORK/healthy-state-lib"
+check emit
+if jq -e '.features | (index("kernel-apt-stage") == null) and (index("kernel-stage-recover") == null)' \
+  "$WORK/root/usr/lib/ceralive/update-capabilities.json" >/dev/null; then
+  ok 'missing healthy-state helper keeps staging and recovery OFF'
+else
+  bad 'missing healthy-state helper did not suppress staging and recovery'
+fi
+mv "$WORK/healthy-state-lib" "$helper"
+check emit
+check capability_has_recover
+check python3 - "$ROOT/mkosi/runtime/rauc/update-capabilities.schema.json" "$WORK/root/usr/lib/ceralive/update-capabilities.json" <<'PY'
+import json, sys
+from jsonschema import validate
+with open(sys.argv[1]) as schema, open(sys.argv[2]) as data:
+    validate(json.load(data), json.load(schema))
+PY
+export KERNEL_STAGE_RECOVER_MIN_CERAUI="${version}1"
+check emit
+if capability_has_recover; then bad 'recover advertised below its CeraUI minimum'; else ok 'below the recover minimum stays OFF'; fi
+export KERNEL_STAGE_RECOVER_MIN_CERAUI="$version"
+printf '#!/bin/bash\n# legacy text-record adapter\n' >"$WORK/root/usr/bin/ceralive-boot-state"
+check emit
+if capability_has_recover; then bad 'recover advertised over a legacy selector'; else ok 'legacy selector keeps recover OFF'; fi
+printf '#!/bin/bash\nBOOT_STATE_RECORD_VERSION=2\n' >"$WORK/root/usr/bin/ceralive-boot-state"
+printf '#!/bin/bash\n# ceralive-kernel-stage-recover: exit 0 only once the record is settled.\n' \
+  >"$WORK/root/usr/lib/ceralive/ceralive-kernel-stage"
+check emit
+if capability_has_recover; then bad 'recover advertised without the v2 stager'; else ok 'pre-v2 stager keeps recover OFF'; fi
+printf '#!/bin/bash\nreadonly KERNEL_STAGE_RECOVER_CONTRACT_VERSION=2\n' \
+  >"$WORK/root/usr/lib/ceralive/ceralive-kernel-stage"
+export KERNEL_STAGE_MIN_CERAUI=""
+check emit
+if capability_has_recover; then bad 'recover advertised without kernel staging'; else ok 'no kernel staging, no recover'; fi
 trap - ERR
 [[ "$FAIL" -eq 0 ]]

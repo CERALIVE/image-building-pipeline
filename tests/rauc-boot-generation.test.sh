@@ -1,0 +1,188 @@
+#!/usr/bin/env bash
+# Exercise the signed-content producer and installed prewrite entry points with real
+# boot bytes. Signing and kernel mount/block inventory are fakes. The real RAUC
+# contract owns evidence of no slot writes, not this modeled dispatcher.
+set -uo pipefail
+
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+repo="$(cd "${here}/.." && pwd)"
+# shellcheck source=lib/assertions.sh
+source "${here}/lib/assertions.sh"
+work="$(mktemp -d)"
+trap 'rm -rf "${work}"' EXIT
+export CERALIVE_RAUC_PKI_DIR="${work}/pki" SOURCE_DATE_EPOCH=1700000000
+mkdir -p "${work}"/{pki,bin,media,root,x86,out}
+for f in root-ca.pem chain.pem leaf-signing.pem leaf-signing.key; do
+  printf 'not a signing key\n' >"${work}/pki/${f}"
+done
+
+install_boot="${repo}/mkosi/platform/boot/install-boot.sh"
+export BOARD_ID=rock-5b-plus COMPATIBLE_STRING=ceralive-rock-5b-plus \
+  DTB_NAME=rockchip/rk3588-rock-5b-plus.dtb SERIAL_CONSOLE=ttyS2:1500000
+for layout in ab single; do
+  single=false
+  [[ "${layout}" == ab ]] || single=true
+  ROOT="${work}/${layout}/root" SINGLE_SLOT_FALLBACK="${single}" \
+    bash "${install_boot}" rootfs >"${work}/${layout}.log" 2>&1 &&
+    SINGLE_SLOT_FALLBACK="${single}" bash "${install_boot}" boot-partition "${work}/${layout}/fat" \
+      >>"${work}/${layout}.log" 2>&1 || { cat "${work}/${layout}.log"; exit 1; }
+done
+
+capture_bundle() (
+  # shellcheck source=../lib/build-bundle.sh
+  source "${repo}/lib/build-bundle.sh"
+  make_slot_image() { printf 'unwritten ext4 fixture\n' >"$2"; }
+  bundle_with_rauc() { cp -a -- "$1" "${work}/${BUNDLE_TS}.content" && : >"$2"; }
+  export BUNDLE_TS="$1" BUNDLE_OUT_DIR="${work}/out"
+  build-bundle "$2" "$3" >"${work}/$1.build.log" 2>&1
+)
+capture_bundle rk "${BOARD_ID}" "${work}/ab/root" || { cat "${work}/rk.build.log"; exit 1; }
+COMPATIBLE_STRING=ceralive-x86-minipc capture_bundle x86 x86-minipc "${work}/x86" \
+  || { cat "${work}/x86.build.log"; exit 1; }
+
+cat >"${work}/bin/findmnt" <<'EOF'
+#!/usr/bin/env bash
+case "${*: -1}" in
+  /) printf '%s ext4 /\n' "$TEST_ROOT" ;;
+  "$CERALIVE_BOOT_DIR") printf '%s\n' "$TEST_FAT" ;;
+  *) exit 1 ;;
+esac
+EOF
+cat >"${work}/bin/lsblk" <<'EOF'
+#!/usr/bin/env bash
+[[ "${TEST_NO_PARTN:-0}" != 1 ]] || exit 1
+cat "$TEST_INVENTORY"
+EOF
+chmod +x "${work}/bin/"*
+export PATH="${work}/bin:${PATH}" TEST_INVENTORY="${work}/disk"
+export CERALIVE_BOOT_DIR="${work}/media"
+
+inventory() {
+  printf '179:1 part mmcblk0 1 boot\n179:2 part mmcblk0 2 rootfs_a\n' >"${TEST_INVENTORY}"
+  [[ "$1" != ab ]] || printf '179:3 part mmcblk0 3 rootfs_b\n' >>"${TEST_INVENTORY}"
+}
+field() {
+  awk -v section="[$2]" -v key="$3" '
+    /^\[/ { inside = $0 == section }
+    inside && index($0,key "=") == 1 { print substr($0,length(key)+2) }
+  ' "$1"
+}
+snapshot() {
+  ( cd "${work}/media" && find . -type f -print0 | sort -z | xargs -0 sha256sum )
+}
+
+# This models RAUC 1.15.2 dispatch: configured pre-install, then install-check
+# OR builtin-compatible. The three writes below are model sentinels, not RAUC I/O.
+dispatch() {
+  local root="$1" content="$2" sys="$3" pre hook rc mf
+  mf="$(field "${content}/manifest.raucm" update compatible)"
+  pre="$(field "${root}/etc/rauc/system.conf" handlers pre-install)"
+  export RAUC_META_CERALIVE_BOOT_STATE_VERSION
+  RAUC_META_CERALIVE_BOOT_STATE_VERSION="$(field "${content}/manifest.raucm" meta.ceralive boot-state-version)"
+  export RAUC_TARGET_SLOTS='1 2'
+  export RAUC_IMAGE_CLASS_1='' RAUC_IMAGE_CLASS_2=''
+  if [[ -n "$(field "${content}/manifest.raucm" image.rootfs filename)" ]]; then RAUC_IMAGE_CLASS_1=rootfs; fi
+  if [[ -n "$(field "${content}/manifest.raucm" image.certs filename)" ]]; then RAUC_IMAGE_CLASS_2=certs; fi
+  if [[ -n "${pre}" ]]; then
+    "${root}${pre}" || return $?
+  fi
+  if [[ "$(field "${content}/manifest.raucm" hooks hooks)" == install-check ]]; then
+    hook="$(field "${content}/manifest.raucm" hooks filename)"
+    RAUC_SYSTEM_COMPATIBLE="${sys}" RAUC_MF_COMPATIBLE="${mf}" \
+      "${content}/${hook}" install-check || { rc=$?; return "${rc}"; }
+  elif [[ "${sys}" != "${mf}" ]]; then
+    return 1
+  fi
+  printf 'slot wrote\n' >"${CERALIVE_BOOT_DIR}/slot"
+  printf 'status wrote\n' >"${CERALIVE_BOOT_DIR}/slot-status"
+  printf 'record wrote\n' >"${CERALIVE_BOOT_DIR}/boot_state.txt"
+}
+
+mkdir -p "${work}/old/etc/rauc" "${work}/old.content" "${work}/cert.content" "${work}/mixed.content"
+printf '[system]\ncompatible=ceralive-rock-5b-plus\n' >"${work}/old/etc/rauc/system.conf"
+printf '[update]\ncompatible=ceralive-rock-5b-plus\n[image.rootfs]\nfilename=rootfs.ext4\n' \
+  >"${work}/old.content/manifest.raucm"
+printf '[update]\ncompatible=ceralive-rock-5b-plus\n[image.certs]\nfilename=certs.tar\n' \
+  >"${work}/cert.content/manifest.raucm"
+cp "${work}/old.content/manifest.raucm" "${work}/mixed.content/manifest.raucm"
+printf '[image.certs]\nfilename=certs.tar\n' >>"${work}/mixed.content/manifest.raucm"
+printf 'echo legacy selector\n' >"${work}/legacy.cmd"
+mkimage -A arm64 -O linux -T script -C none -n 'Legacy fixture' \
+  -d "${work}/legacy.cmd" "${work}/legacy.scr" >/dev/null || exit 1
+
+run_case() {
+  local name="$1" layout="$2" expected="$3" root="${work}/old" content="${work}/rk.content"
+  local before after rc sys="${COMPATIBLE_STRING}"
+  rm -f -- "${CERALIVE_BOOT_DIR}/"*
+  cp -a -- "${work}/${layout}/fat/." "${CERALIVE_BOOT_DIR}/"
+  export TEST_FAT='179:1 vfat /' TEST_ROOT='179:2'
+  unset TEST_NO_PARTN
+  inventory "${layout}"
+  case "${name}" in
+    legacy-record) printf 'BOOT_ORDER=A B\nBOOT_A_LEFT=3\nBOOT_B_LEFT=3\n' >"${CERALIVE_BOOT_DIR}/boot_state.txt" ;;
+    legacy-selector) cp "${work}/legacy.scr" "${CERALIVE_BOOT_DIR}/boot.scr" ;;
+    missing-record) rm "${CERALIVE_BOOT_DIR}/boot_state.txt" ;;
+    bad-record-crc) printf 2 | dd of="${CERALIVE_BOOT_DIR}/boot_state.txt" bs=1 seek=16 conv=notrunc status=none ;;
+    bad-script-crc) printf X | dd of="${CERALIVE_BOOT_DIR}/boot.scr" bs=1 seek=75 conv=notrunc status=none ;;
+    no-mount) TEST_FAT='' ;;
+    bind-subdir) TEST_FAT='179:1 vfat /subdir' ;;
+    other-disk) TEST_FAT='179:9 vfat /'; printf '179:9 part mmcblk1 1 boot\n' >>"${TEST_INVENTORY}" ;;
+    ambiguous-slot) printf '179:10 part mmcblk1 2 rootfs_a\n' >>"${TEST_INVENTORY}" ;;
+    partn-unavailable) export TEST_NO_PARTN=1 ;;
+    unlisted-a|unlisted-b|listed-b|bench-b)
+      local order=B unlisted=A
+      case "${name}" in
+        unlisted-b) TEST_ROOT='179:3'; order=A; unlisted=B ;;
+        listed-b) TEST_ROOT='179:3' ;;
+        bench-b) TEST_ROOT='179:3'; sed -i -E 's/(boot|rootfs_[ab])$/x\1/' "${TEST_INVENTORY}" ;;
+      esac
+      CERALIVE_BOOT_STATE_FILE="${CERALIVE_BOOT_DIR}/boot_state.txt" \
+        bash "${repo}/mkosi/platform/boot/ceralive-boot-state.sh" set-primary "${order}" >/dev/null &&
+      CERALIVE_BOOT_STATE_FILE="${CERALIVE_BOOT_DIR}/boot_state.txt" \
+        bash "${repo}/mkosi/platform/boot/ceralive-boot-state.sh" set-state "${unlisted}" bad >/dev/null || exit 1 ;;
+    wrong-board) sys=ceralive-orangepi5-plus ;;
+    old-bundle) root="${work}/${layout}/root"; content="${work}/old.content" ;;
+    cert-rotation) root="${work}/${layout}/root"; content="${work}/cert.content" ;;
+    mixed-bundle) root="${work}/${layout}/root"; content="${work}/mixed.content" ;;
+    fresh) root="${work}/${layout}/root" ;;
+  esac
+  before="$(snapshot)"
+  dispatch "${root}" "${content}" "${sys}" >"${work}/verdict" 2>&1; rc=$?
+  unset TEST_NO_PARTN
+  after="$(snapshot)"
+  if [[ -z "${expected}" ]]; then
+    [[ "${rc}" == 0 && "${before}" != "${after}" && -f "${CERALIVE_BOOT_DIR}/slot" ]] \
+      && ok "${name}/${layout}: passes admission" || bad "${name}/${layout}: rc=${rc} $(cat "${work}/verdict")"
+  else
+    [[ "${rc}" != 0 && "${before}" == "${after}" ]] && grep -Fq "${expected}" "${work}/verdict" \
+      && ok "${name}/${layout}: ${expected}, modeled write path not reached" \
+      || bad "${name}/${layout}: wanted ${expected} before modeled writes, rc=${rc} $(cat "${work}/verdict")"
+  fi
+}
+
+run_case legacy-record ab is13_boot_record_requires_reflash
+run_case legacy-selector ab is13_boot_selector_requires_reflash
+run_case missing-record ab is13_boot_record_requires_reflash
+run_case bad-record-crc ab is13_boot_record_requires_reflash
+run_case bad-script-crc ab is13_boot_selector_requires_reflash
+for name in no-mount bind-subdir other-disk ambiguous-slot partn-unavailable; do
+  run_case "${name}" ab is13_boot_media_unverified
+done
+run_case wrong-board ab is13_bundle_incompatible
+run_case old-bundle ab is13_bundle_generation_refused
+run_case old-bundle single is13_bundle_generation_refused
+run_case mixed-bundle ab is13_bundle_generation_refused
+run_case cert-rotation ab ''
+run_case fresh ab ''
+run_case fresh single ''
+run_case unlisted-a ab is13_booted_slot_not_admitted
+run_case unlisted-b ab is13_booted_slot_not_admitted
+run_case listed-b ab ''
+run_case bench-b ab ''
+
+manifest="${work}/x86.content/manifest.raucm"
+[[ -z "$(field "${manifest}" hooks hooks)" &&
+   -z "$(field "${manifest}" meta.ceralive boot-state-version)" ]] \
+  && ok 'x86 has no RK3588 admission hook or generation metadata' || bad 'x86 entered the RK3588 lane'
+printf 'RESULT: %d passed, %d failed\n' "${PASS}" "${FAIL}"
+[[ "${FAIL}" == 0 ]]

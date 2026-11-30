@@ -62,6 +62,41 @@ No image containing this work has been built or booted yet. The RAUC 1.15.2
 source pin resolves the former kernel compatibility decision; this test is not
 a hardware shutdown receipt.
 
+## RK3588 boot-generation admission [PARTIAL]
+
+IS-13 v2 is fresh flash only. There is no legacy migration. The signed RK3588 OS
+bundle carries a read-only `install-check` hook and the v2 record reader. The
+hook checks the board compatible string itself because RAUC 1.15.2 uses it
+instead of its built-in compatible check. It checks that the mounted boot FAT
+belongs to the running rootfs disk and contains both a valid v2 selector and a
+valid v2 record. It also requires that record to list the running rootfs.
+Mixed, corrupt, missing or ambiguous media are refused before RAUC marks a
+slot bad or writes it.
+
+- `is13_booted_slot_not_admitted`: after a manual recovery boot, boot from a
+  slot already listed by the selector before retrying. If no admitted slot
+  boots, back up settings and reflash. Do not manually mark a slot good.
+- `is13_boot_media_unverified`: another attached CeraLive or Armbian disk
+  with the same `boot` or `rootfs_*` partition labels can make the inventory
+  ambiguous. Power down, remove the extra media, and retry from the intended
+  boot disk. The running root also needs `lsblk` with `PARTN` support (expected
+  on the Trixie images); missing support refuses rather than guessing. Check
+  the column on both fresh board images during qualification.
+
+The v2 root's pre-install handler refuses pre-v2 OS bundles before RAUC writes,
+even when the board matches. Certificate-only rotation remains independent.
+x86 retains its native GRUB path and has neither RK3588 fence. Fresh single-slot
+media pass admission but have no inactive rootfs to receive an OS update.
+
+RAUC's service log carries the refusal reason. The bundle hook also returns its
+reason through RAUC's `LastError`; a configured pre-install handler instead
+reports a generic handler error there. CeraUI can still show its generic
+`rauc_install_failed`; this change adds no UI mapping. English and
+es-419 release docs must tell users to back up settings and fresh-flash the
+board-matched image instead of retrying OTA, downgrading or reinitializing the
+boot record. They must explain the damaged-record boot stop and that single-slot
+OS replacement requires a reflash.
+
 ## Local kernel activation and recovery [PARTIAL]
 
 The kernel lane uses the same arm, disarm, immediate and shutdown interfaces.
@@ -99,6 +134,9 @@ does not write the target filesystem or change its selector counters.
 
 ## Durable identity records [EXISTS: host contract]
 
+Slot-sync and the healthcheck fast path read their boot-health receipt from one
+snapshot. Nested or duplicate fields do not certify the current boot.
+
 All kernel JSON writes share `ceralive-kernel-state-lib.sh`: create a mode-0600
 temporary file beside the destination, fsync it, rename it, then fsync the
 directory. The records live in `/data/ceralive/update-state`:
@@ -115,6 +153,9 @@ directory. The records live in `/data/ceralive/update-state`:
   `reason`. The base identity retains RAUC's `slot`, `bundleHash`, `checksum`,
   `installedAt` and `installedCount`. A write-ahead invalid record contains only
   `status: "invalid"`, `attempt` and `reason`.
+
+The stager also keeps the private `kernel-stage-intent.json` (`attempt`,
+`target_write`), which no consumer reads; see [staging](kernel-staging.md).
 
 CeraUI acknowledgement adds only `acknowledged: true`; it must not remove the
 state, timestamps, identity or slot fields. Terminal reconciliation is
@@ -145,6 +186,16 @@ feature only if its pinned `ceralive-device` payload reaches that minimum; an
 explicitly empty `KERNEL_STAGE_MIN_CERAUI` turns it OFF. Devices already deployed
 receive the capability only with a RAUC OS update that carries the stager. The base eight capabilities remain
 unchanged.
+
+`kernel-stage-recover` advertises the stager's `--recover` contract (exit 0 only once
+the record is settled) over the version-2 boot-state record. It is emitted only with
+`kernel-apt-stage`, the version-2 `ceralive-boot-state` and that stager installed, and
+the pinned payload at or above `KERNEL_STAGE_RECOVER_MIN_CERAUI`. CeraUI's capability
+reader rejects the whole file on an unknown feature, so the minimum has no default:
+the feature stays OFF until a CeraUI release that knows the token is pinned.
+The current pin (`3c400b3d320d99749f795a704c06a9c7120dbe2c`) does not call
+`--recover`. Pin the separate CeraUI recovery change only after a paired
+update-path conformance run; the host producer contract is not that receipt.
 
 `tests/kernel-state-machine.bats` drives the real activation and healthcheck
 CLIs against real state files and the real selector core, with only device

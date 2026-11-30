@@ -11,8 +11,8 @@ and the platform layer is the only arch-specific layer (see `../../LAYER-MAP.md`
 > `fw_setenv` does **not** persist across reboot. RAUC's
 > standard uboot adapter drives `BOOT_ORDER` + per-slot `BOOT_<name>_LEFT` bootcount
 > via `fw_setenv`, so it **cannot work** on this branch. We keep RAUC's exact A/B +
-> bootcount *model* but change the *storage*: the state is a plain text file on the
-> FAT `boot` partition, read+written by both a U-Boot script and userspace.
+> bootcount *model* but change the *storage*: the state is a checksummed record file on
+> the FAT `boot` partition, read+written by both a U-Boot script and userspace.
 
 ## The two halves
 
@@ -33,49 +33,64 @@ automatic XBOOTLDR mount. `install-boot.sh rootfs` writes an explicit writable
 `nodev,nosuid,noexec` limit the shared FAT surface. Linux mounts it only after U-Boot
 has already loaded the selected slot's kernel.
 
-## State file format (`boot_state.txt`)
+## State record format (`boot_state.txt`, version 2) [PARTIAL: host-verified, board gate open]
 
-Newline `KEY=VALUE`, importable by U-Boot `env import -t` **and** trivially parsed by
-shell — the whole point of the format:
+The file keeps its name but holds a binary block: exactly what U-Boot writes with
+`env export -c -s 0x1000 <addr> BOOT_A_LEFT BOOT_B_LEFT BOOT_ORDER BOOT_STATE_VERSION`
+and reads with `env import -c <addr> 1000 BOOT_STATE_VERSION BOOT_ORDER BOOT_A_LEFT BOOT_B_LEFT`:
 
-```
-BOOT_ORDER=A B      # slot bootnames, priority order; head = primary
-BOOT_A_LEFT=3       # remaining boot attempts for slot A (3->2->1->0)
-BOOT_B_LEFT=3       # remaining boot attempts for slot B
-BOOT_CRC=697809624  # POSIX cksum of the three lines above (corruption guard)
-```
+| Bytes | Content |
+|---|---|
+| 0-3 | CRC-32 (zlib/IEEE, U-Boot's `crc32()`) of bytes 4-4095, little-endian |
+| 4- | NUL-terminated entries sorted by key: `BOOT_A_LEFT=3`, `BOOT_B_LEFT=3`, `BOOT_ORDER=A B`, `BOOT_STATE_VERSION=2` |
+| rest | NUL padding to 4096 bytes |
 
-A slot is **good** while it is in `BOOT_ORDER` and its `*_LEFT > 0`; **bad** once the
-counter hits 0 (or it is dropped from `BOOT_ORDER`). This is exactly RAUC's u-boot
-adapter semantics — only the backend storage differs.
+The record is the **only** automatic admission authority. **Membership admits:** a slot
+the selector may boot is listed in `BOOT_ORDER`, and an unlisted slot is never tried.
+The `*_LEFT` counter only bounds retries. `get-state` keeps RAUC's u-boot-adapter
+meaning (`good` = listed with attempts left), so `bad` can also mean an exhausted slot
+that is still the last-resort head; writers prove exclusion with `get-order`.
+
+The layout was checked offline against upstream U-Boot v2026.01 and v2026.04
+(`cmd/nvedit.c`, `lib/hashtable.c`) and both shipped edge configs (`ENV_REDUNDANT`
+unset, so the header is 4 bytes; `CMD_IMPORTENV`, `CMD_EXPORTENV`, `CMD_CRC32`,
+`FAT_WRITE`). After `env export -c`, `${filesize}` is the whole env size, never the
+`-s` size, so `fatwrite` uses `${cera_state_size}`. A listed name the record lacks
+keeps its old value on import, so every name is deleted first. **Board-qualification
+gate:** byte interop with the exact Armbian-patched loaders, FAT write durability and
+block-cache read-back are unproven until a board run.
 
 ### Atomic write + corruption safety
 
-A power-loss mid-rewrite of this FAT file is the one failure that could brick the
-device, so `ceralive-boot-state` writes it defensively:
-
-- **Atomic replacement** — the full file is created beside `boot_state.txt`, flushed,
-  and moved over the destination on the same filesystem. A tmpfs staging file is not
-  used because cross-filesystem `mv` degrades into copy-then-unlink and is not atomic.
-- **CRC guard** — `BOOT_CRC` is the POSIX `cksum` of the three data lines. On read,
-  a present file that is truncated, empty, unreadable, or byte-flipped (bad-CRC) is
-  refused loudly. The helper never substitutes a plausible recovery state. Only an
-  accessible absent file uses fresh-device defaults (`BOOT_ORDER=A B`, both budgets
-  full).
-- **U-Boot interop** — the in-U-Boot selector rewrites `boot_state.txt` via
-  `env export`, which cannot emit a checksum. A well-formed file **without** a
-  `BOOT_CRC` line is therefore trusted (not reset) so the bootcount the bootloader
-  just decremented survives the next userspace read. `env import -t` ignores the
-  extra `BOOT_CRC` var, so the file stays readable by both halves.
+- **Atomic replacement** — the full record is created beside `boot_state.txt`, flushed,
+   moved over the destination on the same filesystem, flushed again, and **read back**.
+   Each operation must succeed; a rename visible after a failed flush does not prove
+   durability. A tmpfs staging
+  file is not used because cross-filesystem `mv` degrades into copy-then-unlink.
+- **No defaults** — a missing, unreadable, wrong-size, bad-CRC, wrong-version or
+  malformed record (including the legacy text format, extra variables or data after
+  the entries) is refused by every command except `init`. `init` seeds factory media:
+  **do not run it as recovery on an installed device**. It can re-admit unverified slots.
+- **One codec, both halves** — Linux computes the CRC from the gzip trailer (the same
+  CRC-32; `cksum -a crc32b` needs coreutils 9.6, newer than the CI runners). The
+  guarantee covers detectable corruption; an exact replay of an earlier authentic
+  record is not detectable. Both readers require the canonical bytes: the selector
+  re-exports to separate scratch RAM and runs `cmp.b`, before boot and after read-back.
+  Linux compares the same sorted entries and padding. Both require exact orders
+  `A`, `B`, `A B`, `B A` and one-digit counters `0` through `3`.
 
 ## How rollback happens
 
 1. U-Boot runs `boot.scr` (compiled from `boot.scr.cmd`).
-2. It imports `cera_board.env` (console, fdtfile) and `boot_state.txt`.
-3. It rejects unreadable, unknown, duplicate, non-numeric, or out-of-budget state;
-   only an accessible missing file receives factory-safe `A B` / `3,3` defaults.
+2. It imports `cera_board.env` (console, fdtfile), deletes the four record names and
+   imports `boot_state.txt` with `env import -c`.
+3. A missing, short, bad-CRC, wrong-version or invalid record loads **no** rootfs and
+   writes nothing: automatic selection stops (`exit`, back to the bootflow scan) and
+   `recovery.scr` is the manual way out. There is no default and no backup copy.
 4. It picks the first slot in `BOOT_ORDER` with `*_LEFT > 0` (the primary),
-   **decrements** that slot's counter, and persists the file (`fatwrite`).
+   **decrements** that slot's counter, persists the record (`env export -c` +
+   `fatwrite`) and reads it back. If the write fails or reads back different, that
+   unspent attempt is **not** booted.
 5. It boots the kernel/DTB/initrd from that slot's `/boot` with
    `root=PARTLABEL=rootfs_a|b rauc.slot=A|B`, so RAUC identifies the booted slot
    explicitly rather than inferring it from the root device.
@@ -139,9 +154,27 @@ the rollback is unattended and bounded to at most six resets. When every budget 
 spent it keeps the old behaviour (`exit`, bootflow scan to the next boot device), never
 a hot reset loop.
 
-An existing board only gets this with a new `boot.scr`: RAUC's slot list covers just the
-two rootfs slots and `certs`, so an OTA bundle does not replace `boot.scr`; it ships
-with a new image or a manual `boot.scr` update.
+An existing board only gets the v2 selector and record together by fresh-flashing
+the board-matched image. Do not copy either boot artifact onto legacy media by hand.
+
+### Same-medium boot paths besides `boot.scr` [PARTIAL: source inventory only]
+
+Both edge configs boot with `bootflow scan -lb` (script, extlinux, EFI, EFI boot manager,
+VBE, PXE). `-b` scans only partitions flagged bootable, and the assembled GPT flags none
+of `rootfs_a`/`rootfs_b`. The FAT p1 carries only `boot.scr`, `recovery.scr`,
+`cera_board.env` and `boot_state.txt`: no `boot.scr.uimg`, `extlinux/`, `EFI/` or
+`ubootefi.var`, and no bootmeth loads `recovery.scr` by name. When `boot.scr` stops,
+the scan moves to other media, and on the Rock 5B+ a saved SPI-flash environment
+could override `bootcmd`. None of this is board-proven.
+
+### Legacy media and rollback [PARTIAL]
+
+The version-2 guarantee is **fresh flash only**, with no legacy migration. The
+signed bundle refuses unless the actual boot FAT on the running rootfs disk carries
+both a v2 selector and a valid v2 record. A fresh v2 root refuses pre-v2 OS bundles
+before RAUC writes. `ceralive-boot-script-sync` cannot cross the generation boundary
+in either direction. See [OTA admission](../../../docs/ota-activation.md#rk3588-boot-generation-admission)
+for refusal reasons and the single-slot limit.
 
 The **initrd load stays optional**: the Armbian vendor package ships only the
 versioned `/boot/initrd.img-<release>`, so the bare-name load legitimately fails on
@@ -223,12 +256,11 @@ last-resort boots A.
 | File | Role |
 |---|---|
 | `../boot-state-core.sh` | the SHARED A/B slot-state core (model, CLI, `boot-select`), identical on x86 (ships as `/usr/lib/ceralive/boot-state-core.sh`) |
-| `ceralive-boot-state.sh` | the RK3588 persistence adapter over that core — CRC-guarded `boot_state.txt`; the userspace twin of `boot.scr` (ships as `/usr/bin/ceralive-boot-state`) |
+| `ceralive-boot-state.sh` | the RK3588 persistence adapter over that core — the version-2 `boot_state.txt` record codec (the factory seed is its `init`); the userspace twin of `boot.scr` (ships as `/usr/bin/ceralive-boot-state`) |
 | `ceralive-rauc-boot-adapter.sh` | RAUC custom backend (`/usr/lib/rauc/ceralive-rauc-boot-adapter`) |
 | `boot.scr.cmd` | U-Boot selector source (compiled to `boot.scr`) |
 | `cera_board.env.tmpl` | board specifics template (`@CONSOLE@`/`@DTB_NAME@`/`@BOARD_ID@`) |
 | `recovery.scr.cmd` | manual A/B recovery source; explicitly loads Image, DTB, and initrd from p2 or p3 |
-| `boot_state.txt` | fresh-flash A/B state seed |
 | `install-boot.sh` | build-time installer (`rootfs`, `boot-partition` and `boot-payload` targets) |
 | `test-fallback.sh` | offline proof of decrement→rollback + backend + render (no HW/root) |
 | `tests/boot-script-sanitize.test.sh` | faithful execution of the actual selector source with malformed imported state |
@@ -250,9 +282,9 @@ specifics differ per board (not hardcoded); `system.conf` shape; that
 `boot.scr.cmd` matches the tested engine (decrement + fatwrite + manifest
   console/fdtfile + PARTLABEL slot select); the actual script is also executed through
   U-Boot command stubs against missing and malformed imported state. Corruption resilience —
-  accessible missing files use fresh defaults, while unreadable, truncated, empty,
-  bad-CRC, duplicate and out-of-budget files fail loudly rather than fabricating state;
-  a well-formed no-CRC file is trusted. It also rejects
+  missing, unreadable, truncated, empty, bad-CRC, legacy-text, duplicate and
+  out-of-budget records fail loudly rather than fabricating state, and `init` writes
+  the record U-Boot's `env import -c` accepts. It also rejects
 duplicate/out-of-budget stale state, preserves a deterministic all-bad last resort,
 and proves userspace state replacement stays on one filesystem.
 The offline health cases execute the unchanged production healthcheck with a
@@ -269,6 +301,12 @@ unloadable kernel or DTB abandons the device rather than reaching `booti`. It st
 the board default environment the same way: a run with **no `loadaddr` defined** must
 still complete the selector, and a vanished address argument is modelled as the
 terminal `SERROR` the Orange Pi really produced, never as a silent no-op.
+It runs the selector over a stand-in FAT directory holding real record bytes
+(`tests/lib/boot-scr-sim.sh`, with `env -c` modelled by `tests/lib/uboot-env-c.py`). It
+proves that every missing, short, bad-CRC, wrong-version, legacy or malformed record,
+and a stale valid copy beside a damaged one, loads no rootfs and writes nothing. It also
+proves that a failed, lost or torn decrement write boots nothing, and that the factory
+seed and Linux-written records interoperate both ways.
 
 `boot-artifacts.bats` proves the `/boot` contract holds for the Armbian vendor
 layout (`Image`/`dtb` symlinks, versioned initrd) AND the source-built layout (real
