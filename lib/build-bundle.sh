@@ -57,6 +57,28 @@ adaptive=block-hash-index
 EOF
 }
 
+# Stage both directions of the RK3588 boot-generation contract in the signed
+# payload. The board ID passed by the orchestrator differs from the Orange stem.
+stage_rk_boot_admission() {
+  local board="$1" content="$2" boot="${PIPELINE_DIR}/mkosi/platform/boot"
+  case "${board}" in
+    rock-5b-plus|orangepi5-plus|orange-pi-5-plus) ;;
+    *) return 0 ;;
+  esac
+  install -m 0755 "${boot}/rauc-install-check" "${content}/install-check.sh" || return 1
+  install -m 0644 "${boot}/boot-script-abi.sh" "${boot}/ceralive-boot-state.sh" \
+    "${boot}/../boot-state-core.sh" "${content}/" || return 1
+  cat >>"${content}/manifest.raucm" <<'EOF'
+
+[meta.ceralive]
+boot-state-version=2
+
+[hooks]
+filename=install-check.sh
+hooks=install-check
+EOF
+}
+
 # The canonical build already has the builder image; direct/native callers use
 # their local RAUC. Verification uses the same keyring and purpose on both paths.
 bundle_with_rauc() {
@@ -145,6 +167,7 @@ build-bundle() {
   SLOT_IMAGE_LABEL=rootfs make_slot_image "${rootfs_tree}" "${content}/rootfs.ext4" \
     || die "failed to make 4096 MiB ext4 rootfs slot image"
   write_manifest "${content}/manifest.raucm" "${compatible}" "${version}"
+  stage_rk_boot_admission "${board}" "${content}" || die "failed to stage RK3588 boot admission"
   bundle_with_rauc "${content}" "${out}"
   ( cd "${out_dir}" && sha256sum "$(basename "${out}")" >"$(basename "${out}").sha256" )
   log_success "verity adaptive bundle: ${out}"

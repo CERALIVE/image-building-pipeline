@@ -59,6 +59,9 @@ state_lib="$(dirname "${BASH_SOURCE[0]}")/ceralive-kernel-state-lib.sh"
 [[ -f "${state_lib}" ]] || state_lib=/usr/lib/ceralive/ceralive-kernel-state-lib.sh
 # shellcheck source=mkosi/runtime/ceralive-kernel-state-lib.sh
 source "${CERALIVE_KERNEL_STATE_LIB:-${state_lib}}"
+healthy_state_lib="$(dirname "${state_lib}")/ceralive-healthy-state-lib.sh"
+# shellcheck source=mkosi/runtime/ceralive-healthy-state-lib.sh
+source "${healthy_state_lib}"
 
 # --- config: defaults first, then /data/ceralive/update.conf overrides them ----
 CONF="${CERALIVE_HEALTHCHECK_CONF:-/data/ceralive/update.conf}"
@@ -272,13 +275,13 @@ record_healthy_state() {
 }
 
 healthy_state_matches_boot() {
-  [[ -r "${HEALTHY_STATE_FILE}" ]] || return 1
   local build_id status_sha
+  local -A health=()
+  read_healthy_state "${HEALTHY_STATE_FILE}" health || return 1
   build_id="$(current_build_id)" || return 1
   status_sha="$(sha256sum "${DPKG_STATUS_FILE}" | cut -d' ' -f1)" || return 1
-  grep -Fq '"boot_id":"'"${BOOT_ID}"'"' "${HEALTHY_STATE_FILE}" &&
-    grep -Fq '"build_id":"'"${build_id}"'"' "${HEALTHY_STATE_FILE}" &&
-    grep -Fq '"dpkg_status_sha256":"'"${status_sha}"'"' "${HEALTHY_STATE_FILE}"
+  [[ "${health[boot_id]}" == "${BOOT_ID}" && "${health[build_id]}" == "${build_id}" &&
+     "${health[dpkg_status_sha256]}" == "${status_sha}" ]]
 }
 
 load_conf() {

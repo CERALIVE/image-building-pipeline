@@ -18,7 +18,8 @@
           "reprune-hook",
           "apt-credentials",
           "transport-uidrange",
-          "kernel-apt-stage"
+          "kernel-apt-stage",
+          "kernel-stage-recover"
         ]
       }
     },

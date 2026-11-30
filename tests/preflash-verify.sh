@@ -14,7 +14,8 @@
 #   4. Boot partition — compiled boot.scr, Rock board metadata, boot_state.txt and
 #                       recovery.scr are all present on the FAT boot
 #                       partition (offset GAP_MB * 1 MiB).
-#   5. Boot state     — boot_state.txt starts with BOOT_ORDER=A B and a positive
+#   5. Boot state     — boot_state.txt decodes, with the shipped reader, as a
+#                       version-2 record with BOOT_ORDER=A B and a positive
 #                       attempt budget for both populated factory slots.
 #   6. RAUC bundle    — rauc info verifies to the root, verity/adaptive full slot, compatible matches
 #                       is ceralive-<board>. The dev/prod leaf carries
@@ -490,19 +491,26 @@ check_boot_partition() {
   fi
 }
 
+# The record is the version-2 binary block boot.scr imports; only the shipped
+# reader decides whether it is valid, so it is decoded with that reader.
 check_boot_state() {
-  local img="$1" boot_off="$2" state
-  require_tool mtype || { fail "Boot state: BOOT_ORDER=A B with positive A/B attempts"; return; }
-  state="$(mtype -i "${img}@@${boot_off}" ::/boot_state.txt 2>/dev/null)"
-  if grep -qx 'BOOT_ORDER=A B' <<<"${state}" \
+  local img="$1" boot_off="$2" state tmp
+  require_tool mcopy || { fail "Boot state: BOOT_ORDER=A B with positive A/B attempts"; return; }
+  tmp="$(mktemp -d)"
+  # Inside the condition: a sourced library may have enabled errexit.
+  if state="$(mcopy -i "${img}@@${boot_off}" ::/boot_state.txt "${tmp}/boot_state.txt" >/dev/null 2>&1 &&
+        CERALIVE_BOOT_STATE_FILE="${tmp}/boot_state.txt" CERALIVE_BOOT_ATTEMPTS=3 \
+          bash "${PIPELINE_DIR}/mkosi/platform/boot/ceralive-boot-state.sh" dump 2>&1)" \
+      && grep -qx 'BOOT_ORDER=A B' <<<"${state}" \
       && grep -qE '^BOOT_A_LEFT=[1-3]$' <<<"${state}" \
       && grep -qE '^BOOT_B_LEFT=[1-3]$' <<<"${state}"; then
     pass "Boot state: BOOT_ORDER=A B with positive A/B attempts"
     info "$(grep -E '^BOOT_ORDER=|^BOOT_[AB]_LEFT=' <<<"${state}" | tr '\n' ' ')"
   else
     fail "Boot state: BOOT_ORDER=A B with positive A/B attempts"
-    info "boot_state.txt: $(grep -E '^BOOT_ORDER=|^BOOT_[AB]_LEFT=' <<<"${state}" | tr '\n' ' ' || true)"
+    info "boot_state.txt: $(grep -E '^BOOT_ORDER=|^BOOT_[AB]_LEFT=|^ceralive-boot-state: ' <<<"${state}" | tr '\n' ' ' || true)"
   fi
+  rm -rf -- "${tmp}"
 }
 
 # ---------------------------------------------------------------------------
