@@ -7,7 +7,8 @@ physical hardware access. Each entry records what the item is, why it is
 deferred, where the relevant code or spec lives, and what must happen before
 work can resume.
 
-Items are documentation-only. None are resolved here.
+Items are documentation-only; this index changes no code. An entry marked
+RESOLVED keeps the record of how it was cleared.
 
 ---
 
@@ -40,14 +41,9 @@ the MAINLINE/edge ECAM controller spelling; `link_path_match()` also emits the
 controller-agnostic `platform-*.pcie-pci-<bdf>` glob, so the vendor BSP's
 `fe170000`/`fe180000` spelling matches too.
 
-**Residual, and it is NOT the deferred defect:** `wlan0` is deliberately absent
-from the map rather than filled. That bench unit has no wireless netdev at all —
-no `/sys/class/ieee80211`, no wireless driver loaded, only an empty
-`rfkill-pcie-wlan` stub for an unpopulated M.2 slot — so there is no `ID_PATH` to
-read and none may be invented. The schema makes `wlan0` optional precisely for
-this case, and `install_interface_naming()` emits its generic `Type=wlan → wlan0`
-rule, which is the correct behaviour for a single wireless adapter fitted later.
-Add the key only from a real reading on a board that has one.
+The map is for Ethernet only. The Orange Pi 5+ has an M.2 E-key socket, not
+onboard Wi-Fi. An installed card uses stock naming; do not add a manifest role
+for it. See the [interface naming contract](agents/key-facts.md#wi-fi-interface-names-what-the-image-guarantees-and-who-reads-them-exists).
 
 ---
 
@@ -57,22 +53,23 @@ Add the key only from a real reading on a board that has one.
 **Location:** `docs/agents/known-issues-deferred.md` → *KNOWN ISSUES / DEFERRED* → "Modem `usb0..7` naming is hardware-gated"
 
 **What it is:** Deterministic udev rename rules for USB modem interfaces
-(`usb0`..`usb7`) are not implemented. Only `eth0`, `eth1`, and `wlan0` are
-pinned today. Modem interfaces keep their kernel-assigned names, which can
-shift across reboots or when multiple modems are present.
+(`usb0`..`usb7`) are not implemented. The image naming writer handles only the
+manifest's Ethernet roles, `eth0` and `eth1`. There is no Wi-Fi manifest role or
+image Wi-Fi naming rule. Modem interface names can shift across reboots or when
+multiple modems are present.
 
 **Why deferred:** Deterministic modem renames require reading the `ID_PATH` of
 a physical modem from a live device. The naming uncertainty is distinct from
-the source-routing issue (the NM `dhcp=internal` hook problem — now FIXED in
-software; see `docs/agents/known-issues-deferred.md` → *KNOWN ISSUES / DEFERRED* → "Modem source-routing
-under NM `dhcp=internal` — FIXED"): routing was addressed in software, but the
-rename rules need hardware evidence.
+the retired source-policy routing layer (see
+[`known-issues-deferred.md`](agents/known-issues-deferred.md) → “SRTLA
+source-policy routing is RETIRED”). Rename rules still need hardware evidence.
 
 **Unblock condition:** Attach a supported USB or M.2 modem to a running
 CeraLive device. Read `udevadm info /sys/class/net/<iface> | grep ID_PATH` for
-each modem interface. Add deterministic `.link` rules to
-`manifests/boards/<board>.yaml` (or a shared family manifest) using the
-real `ID_PATH` values. (The SRTLA source-policy routing twin-update this note
+each modem interface. Then add modem rename support, because the board schema's
+`interfaces:` map and the writer accept only `eth0` and `eth1` today. Use the
+measured `ID_PATH` values in the board manifest and update parity for the new
+rules. (The SRTLA source-policy routing twin-update this note
 used to require is GONE — that layer is retired; see `docs/agents/known-issues-deferred.md` → "SRTLA
 source-policy routing is RETIRED".)
 
@@ -121,7 +118,7 @@ after `assemble-disk-x86.sh` (T10 wired, T11 offline-proven).
 
 **What it is:** The Cog + WPEWebKit display add-on packaging is fully
 validated in software (apt index, layer contract, build+sign pipeline). The
-`cog.sysext.conf` descriptor and build wrapper exist as inert scaffolds. They
+`mkosi/app/cog-display.sysext.conf` and the build wrapper exist as scaffolds. They
 are not wired into the build or CI `addon-publish` path until a physical RK3588
 board validates render.
 
@@ -159,94 +156,79 @@ provable without hardware is green and recorded in
 
 **Unblock condition:** Run the full checklist in
 `docs/cog-display-hw-checklist.md` on a physical Radxa Rock 5B+ or Orange
-Pi 5+ with a display attached. Every REQUIRED item in §1 through §4 and §6
-must pass with evidence captured to `test-results/`. On sign-off: flip
+ Pi 5+ with a display attached. Preflight and every applicable REQUIRED item
+ in §0–§4 and §6 must pass with evidence captured to `test-results/`.
+ On sign-off, record the tested pins in workspace `versions.yaml` (item 5), flip
 `cog-display-addon.md` and `kiosk-display.md` Cog status from `[PARTIAL]` to
-`[EXISTS]`; resolve TD-C1/TD-C3/TD-C4; wire `cog-display.sysext.conf` into
-the build and CI `addon-publish` path; pin `cog`/`wpewebkit` versions in
-`versions.yaml` (see item 5 below).
+ `[EXISTS]`, resolve TD-C1/TD-C3/TD-C4, and then wire `cog-display.sysext.conf`
+ into the build and CI `addon-publish` path.
 
 ---
 
 ## 5. versions.yaml Null Pins for cog and wpewebkit
 
 **Status:** Deferred (hardware-gated, same gate as item 4)
-**Location:** `versions.yaml:153-165` (workspace root, consumed by `scripts/fetch-debs.sh`)
+**Location:** `cog` and `wpewebkit` entries in workspace `versions.yaml`.
 
-**What it is:** The `cog` and `wpewebkit` entries in `versions.yaml` carry
-`pin: null`. The comment values recorded beside them are **stale** — they name
-the retired bookworm pins (cog `0.16.1-1`, `libwpewebkit-1.1-0` `2.38.6-1`),
-neither of which resolves on the target suite any more. The apt-index-validated
-trixie versions are **cog `0.18.4-1+b1`** and **`libwpewebkit-2.0-1` `2.48.3-1`**
-(note the package RENAME — `libwpewebkit-1.1-0` no longer exists in the archive).
-They remain unpinned because pinning before render QA passes would lock a version
-that may still need to change.
+**What it is:** Both entries already select `trixie/main` and the current
+package names, `cog` and `libwpewebkit-2.0-1`. Their `pin` values are still
+`null`. The measured closure used `0.18.4-1+b1` and `2.48.3-1`; those
+versions are bench starting points, not pins or hardware approval.
 
-```yaml
-# versions.yaml:153-165
-cog:
-  kind: debian-apt
-  source: bookworm/main
-  package: cog
-  pin: null  # 0.16.1-1 validated from apt index; pin after hardware render QA
-  channel: stable
-
-wpewebkit:
-  kind: debian-apt
-  source: bookworm/main
-  package: libwpewebkit-1.1-0
-  pin: null  # 2.38.6-1 validated from apt index; pin after hardware render QA
-  channel: stable
-```
-
-**Why deferred:** Pinning is intentionally deferred until render QA confirms
-the bookworm versions are sufficient. The technical debt is tracked as TD-C1 in
+**Why deferred:** Pinning waits for render QA of the target-suite closure.
+The technical debt is tracked as TD-C1 in
 `docs/cog-display-addon.md` §9 (*Known technical debt* → TD-C1).
 
-**Unblock condition:** Same gate as item 4. After the Cog render QA checklist
-passes on hardware, fill the real `artifact.sha256` in `cog-display.json`, then
-set `pin: 0.18.4-1+b1` and `pin: 2.48.3-1` in `versions.yaml:157` and
-`versions.yaml:164` — and correct the `package:` field of the `wpewebkit` entry
-to `libwpewebkit-2.0-1` and the `source:` field of both entries to the target
-suite while doing so, because those are wrong today regardless of the pin.
-Re-run `python3 ci/validate-manifests.py` to confirm.
+**Unblock condition:** Same gate as item 4. Before staged activation, record
+the signed artifact (signed with the already-provisioned approved add-on signing
+key, not the builder's default dev key) and both board-variant digests in
+`cog-display.json`, then run `python3 ci/validate-manifests.py` (checklist §1).
+Separately inspect each prepared target for the runtime-compatible baked
+descriptor, URLs for that board's raw and signature, matching top-level raw
+digest, and a baked keyring that verifies the signature (checklist §2).
+The repository manifest is not that descriptor. After QA passes, record
+the tested versions in workspace `versions.yaml` and make sure the package
+names and target suite match the tested closure.
 
 ---
 
 ## 6. DEVICE-BRINGUP.md Hardware-Evidence Placeholders
 
 **Status:** Deferred (hardware-gated)
-**Location:** `docs/DEVICE-BRINGUP.md:478`, `docs/DEVICE-BRINGUP.md:618`, `docs/DEVICE-BRINGUP.md:753`, `docs/DEVICE-BRINGUP.md:1021`
+**Location:** the four “Pending hardware run” notes in
+[`docs/DEVICE-BRINGUP.md`](DEVICE-BRINGUP.md):
+`docs/DEVICE-BRINGUP.md:505`, `docs/DEVICE-BRINGUP.md:670`,
+`docs/DEVICE-BRINGUP.md:806`, `docs/DEVICE-BRINGUP.md:1083`.
 
 **What it is:** Four **Pending hardware run** placeholders in the public device
 bring-up guide await evidence from physical board runs. Each is a literal
 "**Pending hardware run**" note in the guide (not a `[TODO]` marker), and each
 points at `test-results/boot-log-<date>.txt` as its evidence target:
 
-- **Line 296** — maskrom mode entry procedure for Rock 5B+: the general
+- **Maskrom entry** for Rock 5B+: the general
   RK3588 steps are documented but the board-specific button location and
   confirmed `rkdeveloptool ld` / USB detection output are placeholders pending a
   real bring-up run.
-- **Line 328** — first-boot sequence: the expected U-Boot → kernel → health
+- **First boot:** the expected U-Boot → kernel → health
   gate → CeraUI sequence is described, but the boot-log timestamps and exact
   console transcript has not been incorporated into this guide. CeraLive images
   have booted and completed Trixie/v7.2 qualification (item 9); the 2026-09-15
   Rock RGA candidate adds its own artifact-bound result. This is a guide-evidence
   gap, not a claim that board boot or kernel-pin qualification has never run.
-- **Line 413** — `dev-sync --frontend` invocation and behavior: the dev-sync
+- **Sync the frontend:** the `dev-sync --frontend`
   frontend path is specced (`dev-sync`; see `docs/dev-loop.md`) but the
   confirmed invocation and timing are placeholders pending hardware evidence.
-- **Line 669** — first-boot network troubleshooting: the "board does not appear
+- **First-boot network troubleshooting:** the "board does not appear
   on the network" section is a placeholder pending hardware evidence.
 
 **Why deferred:** All four items require a physical RK3588 board running a
 CeraLive image. The build system is functional; the hardware-specific evidence
 (boot logs, maskrom confirmation, network bring-up) cannot be fabricated.
 
-**Unblock condition:** Complete a physical bring-up run on a Radxa Rock 5B+ or
-Orange Pi 5+. Capture boot logs to `test-results/boot-log-<date>.txt` (the
-reference each placeholder already names). Replace each "**Pending hardware
-run**" note with the observed procedure and output.
+**Unblock condition:** Collect the Maskrom evidence on a Radxa Rock 5B+ and the
+other transcripts on either supported board. Capture boot logs to
+`test-results/boot-log-<date>.txt` and replace each "**Pending hardware run**"
+note with the observed procedure and output.
 
 ---
 
@@ -715,12 +697,12 @@ posture table from the released workflow evidence.
 
 | Document | Scope |
 |----------|-------|
-| `docs/hardware-gated-completion.md` | **Consolidated execution runbook** — exact commands, file:line targets, and acceptance criteria for all 6 gated items |
+| `docs/hardware-gated-completion.md` | Execution companion: resolved Orange Pi recheck, deferred QA, and per-candidate bench proof |
 | `docs/cog-display-addon.md` | Cog packaging recipe, libmali strategy, §7 hardware caveats |
 | `docs/cog-display-hw-checklist.md` | Ready-to-run RK3588 render QA runbook (clears item 4) |
 | `docs/kiosk-display.md` | Kiosk chassis, Phase-3 deferral register (e-ink, dual-display, live-video preview, battery telemetry) |
 | `docs/DEVICE-BRINGUP.md` | Public bring-up guide with hardware-evidence TODOs (item 6) |
-| `manifests/boards/orange-pi-5-plus.yaml` | OPi 5+ board manifest with FIXME ID_PATHs (item 1) |
+| `manifests/boards/orange-pi-5-plus.yaml` | OPi 5+ board manifest; Ethernet ID_PATHs read off hardware (item 1, resolved) |
 | `lib/orchestrate.sh` | x86 disk assembly — RESOLVED Task 12 (item 3); efi/grub → `assemble-disk-x86.sh` |
 | `docs/kernel-build-from-source.md` | Opt-in kernel-from-source variants: pins, backend, integration semantics, and items 9 / 9b's gaps |
 | `docs/notes/sharing-kernel-capability.md` | Measured vendor-kernel symbol closure for sharing, the retired out-of-tree `cls_fw` remediation, and §7 on the production-track flip (item 10) |

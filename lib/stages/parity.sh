@@ -16,13 +16,13 @@
 stage_parity() {
   # -------------------------------------------------------------------------
   # 8. Parity verification vs the v2 package manifests. The app layer now
-  #    installs the first-party .debs (Stage 3, app/mkosi.postinst.chroot), so in
-  #    CI mode (debs fetched) the gate clears the first-party check via the
-  #    ceraui→ceralive-device alias in parity-check.sh. An
-  #    offline/dev build stages no debs → installs nothing → the gate WARNs on the
-  #    absent first-party packages, by design. Documented in LAYER-MAP.md §Layer 4.
+  #    installs staged first-party .debs. Parity checks the installed packages
+  #    (including the ceraui alias for ceralive-device) and fails if required
+  #    packages are absent, including on an offline or development build.
   # -------------------------------------------------------------------------
   log_info "[7/9] verifying parity vs v2 package manifests"
-  "${PARITY_CHECK_SH}" "${rootfs_tree}" \
+  local manifest="${PIPELINE_DIR}/manifests/boards/${board}.yaml"
+  [[ -f "${manifest}" ]] || manifest="${manifest%.yaml}.yml"
+  "${PARITY_CHECK_SH}" "${rootfs_tree}" "${manifest}" \
     || die "parity check FAILED for board '${board}' — image does not match the canonical package/service/user/routing set"
 }

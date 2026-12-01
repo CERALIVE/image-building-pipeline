@@ -720,6 +720,8 @@ The portal mark is vendored under `mkosi/runtime/brand/`, pinned by `brand-asset
   2026-07-16; the RTL8852BE `rtw89_8852be` chip enumerates + trains PCIe fine — the
   missing DB is a distinct gap). Guard: `mkosi-image-contract.bats` "wireless-regdb is installed
   so cfg80211 loads regulatory.db".
+- **Setup radio:** no interface name is assumed; see
+  [radio choice, legacy-pin repair and failure recovery](../wifi-provisioning.md#bring-up-bring_up_ap).
 - **Captive portal (Task 14):** while the AP is up, `ceralive-provision` stops the
   CeraUI backend (`ceralive.service`) to free port 80 and starts
   `ceralive-portal.socket` — a systemd socket-activated (`Accept=yes`) **bash** HTTP
@@ -747,8 +749,8 @@ The portal mark is vendored under `mkosi/runtime/brand/`, pinned by `brand-asset
   stopped, port 80 freed); (d) CeraUI reachable on the new IP (`ceralive.service`
   restarted). A successful `connect` runs the teardown **keeping** the freshly-joined
   client link; the out-of-band `ceralive-provision teardown` verb (or a
-  `/data/ceralive/provision/teardown-requested` flag) also releases `wlan0` and clears
-  the portal-active + force flags. The unit's `service-stop` retains the AP profile
+  `/data/ceralive/provision/teardown-requested` flag) also releases the marker's radio
+  and clears the boot-local portal-active marker and the force flag. The unit's `service-stop` retains the AP profile
   and flags in both paths. Only manager output `stopping` selects shutdown,
   regardless of exit status. It requests both portal stops without waiting for
   the jobs and does not request a CeraUI start. Otherwise it waits for the portal

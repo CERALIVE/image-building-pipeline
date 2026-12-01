@@ -22,8 +22,20 @@ The two LIVE acceptance harnesses need to **boot a real board and talk to it**:
 
 | Harness | What LIVE mode needs from the bench |
 |---|---|
-| `realhw-smoke.sh` (LIVE) | `BOARD_IP` reachable over SSH (`root@…`, restricted run-local key auth); asserts login, `ceralive`/`ceraui.service` active, `cerastream`/`srtla_send` present + `--version`, manifest-quirk HW (`/dev/video*`, modem, udev rule), and a full `parity-check.sh` over an rsync of the live rootfs. |
+| `realhw-smoke.sh` (LIVE) | `BOARD_IP` reachable over SSH (`root@…`, restricted run-local key auth); asserts login, `ceralive`/`ceraui.service` active, `cerastream`/`srtla_send` present + `--version`, manifest-quirk HW (`/dev/video*`, modem, udev rule), and runs `parity-check.sh` on the collected inputs, not a full rootfs copy. |
 | `rauc-rollback.sh` (LIVE) | `BOARD_IP` + signed bundles in `BUNDLE_DIR` (`bad.raucb`, `good.raucb`); does `scp`+`rauc install`, `systemctl reboot`, **re-poll SSH after each reboot**, reads booted slot from `/proc/cmdline` (`root=PARTLABEL=rootfs_a\|b`). Proves a bad slot bleeds bootcount 3→2→1→0 and falls back to A; a good slot mark-goods and persists. |
+
+STATIC and LIVE parity use the local `BOARD` manifest and the same rootfs
+requirements. STATIC fails if discovery finds no artifact or the selected
+tree is incomplete, including a platform-only tree. LIVE pulls the required
+tree from [the parity input contract](../lib/shared/parity-inputs.sh). The
+collector preserves links and fetches the backing nodes parity reads, resolving
+absolute targets from the device root. Offline parity resolves those paths from
+the supplied image root, never the host root. Loops and escapes fail closed.
+Dangling required inputs fail; dangling optional inputs are treated as absent
+(retired routing paths, packaged udev tiers, modem ledger assets, and checks for
+an optional service or APT source). LIVE probes every ledger path, including
+non-udev files, and requires the dpkg ownership data to check them.
 
 No cloud VM has USB/serial/board access. Only a machine physically wired to an
 RK3588 can satisfy these, so an operator runs them by hand on this bench.
@@ -36,27 +48,28 @@ the MOCK mode of `rauc-rollback.sh` proves the engine, not the silicon.
 
 ### 1.1 Host machine
 
-- **Linux host**, Ubuntu **22.04 LTS or newer** (24.04 fine). A small always-on
-  box (NUC/mini-PC/spare x86 desktop) is ideal — it must stay powered to service
-  candidate-bound release jobs.
-- **x86_64** strongly preferred (mkosi/docker tooling, `rkdeveloptool` apt
-  package, GH runner are all first-class on amd64).
-- ≥ 4 GB RAM, ≥ 40 GB free disk (build artifacts + image staging + runner work
-  dir). The downloaded candidate is `.raw.xz`. Candidate verification checks its
+- **Linux host**, Ubuntu **22.04 LTS or newer** (24.04 fine). The bench only
+  needs to be running for the operator's hand-test.
+- **x86_64** recommended for the host tooling.
+- ≥ 4 GB RAM, ≥ 40 GB free disk for the downloaded artifact and verification
+  scratch space. The downloaded candidate is `.raw.xz`. Verification checks its
   transport sidecar, materializes one private sparse raw snapshot, and later
   replaces it with the exact media readback. It
   never retains both scratch images simultaneously.
-- Outbound HTTPS to `github.com` / `api.github.com` / `*.actions.githubusercontent.com`
-  (the runner long-polls GitHub; **no inbound** port needs opening).
+- Outbound HTTPS to GitHub for downloading the exact candidate artifact. The
+  bench needs no inbound connection from Actions.
 
 ### 1.2 Attached RK3588 bench fixture
 
 - The release build matrix produces separate artifacts for **Radxa Rock 5B+**
   (`rock-5b-plus`) and **Orange Pi 5 Plus** (`orange-pi-5-plus`), each with its
   own pinned loader. The workflow does not attach, flash, or qualify hardware.
-  On the bench, use the approved physical fixture for the board under test.
-  Matrix membership does not lift a qualification hold. Do not use an older
-  Orange Pi artifact that contains the Rock loader.
+  Use the approved physical fixture and validate each board separately. Before
+  launching the Orange Pi bench run, require a fresh, exact Orange candidate
+  with the approved Orange loader and a verifier that independently checks its
+  bytes against the board pin before transfer (section 8). Do not use an older
+  Orange artifact containing the Rock loader. Source changes alone do not
+  qualify Orange.
 - **USB-OTG / Type-C** cable from the board's OTG port to a host USB port
   (used for maskrom-mode flashing — section 4).
 - **USB-UART (serial)** adapter on the board's debug UART → host
@@ -69,7 +82,7 @@ the MOCK mode of `rauc-rollback.sh` proves the engine, not the silicon.
   reservation by MAC, or static). This is the `BOARD_IP` the LIVE harnesses use.
 - **Starting state**: the operator's bench verifier requires exactly one
   Rockchip target in `Maskrom` at the approved USB fixture location. A relay
-  is optional recovery equipment, not a workflow input.
+  is optional recovery equipment, not a verifier input.
 - **eMMC** is the whole-media flash target. SD boot is not accepted by this gate.
 
 ### 1.3 Host packages
@@ -78,13 +91,16 @@ the MOCK mode of `rauc-rollback.sh` proves the engine, not the silicon.
 sudo apt-get update
 sudo apt-get install -y \
   rkdeveloptool android-tools-adb minicom screen \
-  openssh-client openssl rsync xz-utils gdisk util-linux \
-  device-tree-compiler u-boot-tools
+  openssh-client openssl rsync xz-utils gdisk util-linux gh \
+  device-tree-compiler u-boot-tools python3 python3-yaml python3-jsonschema
 ```
 
 `device-tree-compiler` supplies `fdtget`/`fdtput`, and `u-boot-tools` supplies
 `dumpimage`; the offline preflash gate and its blocking adversarial contract require
 them to bound and hash-check U-Boot FIT payloads before any USB operation.
+The bench host's STATIC and LIVE parity checks use `python3-yaml` and
+`python3-jsonschema` to validate the selected board manifest. LIVE does not
+require these Python packages on the board.
 
 > `rkdeveloptool` ships in Ubuntu 22.04+ `universe`. If your distro lacks it,
 > build that exact tool from source (`github.com/rockchip-linux/rkdeveloptool`).
@@ -158,7 +174,7 @@ timeout.
 After exact write/readback verification, `rkdeveloptool rd` is the required
 reset mechanism. Later A/B checks reboot through the authenticated OS. A relay or
 smart PDU remains useful for lab recovery, but it is deliberately outside the
-release workflow and no power-helper repository variable is defined.
+bench verifier; it takes no power-helper input.
 
 ---
 
@@ -202,8 +218,8 @@ rkdeveloptool ld           # lists loader/maskrom devices; "Maskrom" = ready
   # Rockchip RK3588 maskrom + loader (USB VID 2207)
   SUBSYSTEM=="usb", ATTR{idVendor}=="2207", MODE="0660", GROUP="plugdev"
   ```
-  Then `sudo udevadm control --reload && sudo udevadm trigger`. `ghrunner` is in
-  `plugdev`, so flashing needs no `sudo`.
+  Then `sudo udevadm control --reload && sudo udevadm trigger`. Add the bench
+  operator to `plugdev` so flashing needs no `sudo`.
 
 ### 4.3 No alternate production flasher
 
@@ -235,7 +251,7 @@ minicom -D /dev/ttyUSB0 -b 1500000
 On the bench, run [the verifier](verify-and-flash-candidate.sh) with
 `--serial-dev` set to the stable device path and `--uart-log` set to a local
 evidence path outside the verifier's temporary directory. The
-[UART helper](uart-provision-ssh.sh) opens and locks the
+[UART helper](uart-provision-ssh.sh) exclusively opens and locks the
 serial port before the media write. Its ready file confirms the lock, not that
 capture has started. After the write and verified readback, the verifier
 creates a separate start file just before issuing `rkdeveloptool rd`, so the
@@ -249,8 +265,9 @@ is running. A competing reader can consume the boot nonce or prompt bytes and
 make the signed bootstrap fail nondeterministically. Interactive access from
 section 5.1 is permitted only when no bench process owns the port.
 
-The bench user needs read/write access to the port without `sudo`. Later RAUC
-reboot diagnostics use SSH and the local bench evidence, not a second UART reader.
+The bench operator needs read/write access to the port through `dialout`,
+without `sudo`. Later RAUC reboot diagnostics use SSH and the local bench
+evidence, not a second UART reader.
 
 ---
 
@@ -297,6 +314,12 @@ interrupted, OpenSSH enforces the expiry as a backstop.
 
 ## 7. Recovery from a bricked flash
 
+**Orange Pi 5 Plus: stop before any loader transfer, including recovery.**
+Continue only with a fresh exact candidate carrying the approved Orange loader,
+and require the verifier to independently match the loader bytes to the board
+pin before transfer. A matching fixture or source fix alone is not enough.
+Orange qualification still requires fresh physical and cleanup evidence.
+
 A "brick" here means **the eMMC content won't boot** (bad image, interrupted
 write, broken bootloader). Because **maskrom is ROM**, this is *always*
 recoverable — there is no eMMC state that blocks maskrom entry. Runbook:
@@ -329,7 +352,7 @@ identity, or cleanup evidence.
 - On failure, keep the available UART and verifier logs locally. Collect
   `rauc status` and `journalctl` only if the board is reachable.
 - If the board is unbootable, return it to Maskrom deliberately before the
-  next separately approved manual bench run.
+  next separately approved manual bench run on the matching fixture.
 
 ---
 
@@ -357,23 +380,25 @@ Set these operator inputs only after the host checks below pass:
 | board IP | stable board address used after first boot |
 | SSH port | `22` |
 | serial device | stable `/dev/serial/by-id/...` path, never a transient `ttyUSBN` |
-| approved Maskrom USB id SHA-256 | SHA-256 of `Vid=<vid>,Pid=<pid>,LocationID=<id> Maskrom` from the approved USB port; the VID/PID come from the board's own family manifest |
+| `--expected-maskrom-id-sha256` | Approved hash for the fixture matching `--board`: SHA-256 of `Vid=0x2207,Pid=0x350b,LocationID=<id> Maskrom`. Both boards select the same RK3588 VID/PID via `ci/board-identity.sh`; the approved USB location is part of the hash. |
 | UART signing key | absolute path to the mode-`0600` host-local Ed25519 private key |
-| `--board` | a `manifests/boards/<board>.yaml` stem; every identity fact is derived from it |
+| `--board` | a `manifests/boards/<board>.yaml` stem; its board ID, DTB filename and RAUC compatible string come from it. The Maskrom USB location is operator-supplied, and the shared VID/PID is family-mapped by `ci/board-identity.sh`. |
 | `--confirm-physical-write` | `I-AM-AT-THE-BENCH:<local block device>`, typed by the operator standing at the board |
 
-SSH is fixed to `root`. Each release matrix artifact carries the loader pinned
-for its board by `ci/fetch-rk3588-loader.sh`. The verifier requires both the
-supplied loader SHA-256 and the actual loader bytes to match that board's pin.
-A matching checksum from an artifact containing the other board's loader does
-not authorize its use. There are no board SSH-key, password, loader-override,
-or power-helper inputs.
+The production bench uses `root` on port `22` with the run-local key
+(`--authorized-key` and `--ssh-identity`). Each matrix artifact carries the
+loader pinned for its board by `ci/fetch-rk3588-loader.sh`. Before any USB
+operation, the verifier requires both the supplied loader SHA-256 and the
+actual loader bytes to match that board's pin. A matching checksum from an
+artifact containing the other board's loader does not authorize its use.
+There are no existing board credentials, loader-override, or power-helper
+inputs.
 
 ### Board parameterization and the cross-board gate
 
-Nothing in the tool is hardcoded to one board. `--board` selects the manifest,
-and `ci/board-identity.sh` derives the `board_id`, DTB filename, RAUC
-`compatible=` string and Maskrom USB VID/PID from it. Before any USB operation,
+`--board` selects the manifest. `ci/board-identity.sh` derives the `board_id`,
+DTB filename and RAUC `compatible=` string from the resolved board manifest
+and looks up the Maskrom VID/PID by family. Before any USB operation,
 the tool reads what the candidate artifact set actually carries — `board_id` and
 `fdtfile` from `cera_board.env` on the FAT boot partition, `compatible=` from the
 bundle manifest, plus the artifact digests — and REFUSES a candidate that does not
@@ -428,19 +453,23 @@ operator hand-testing the exact candidate that can ship.
 
 Run these on the host as the operator before declaring the bench ready:
 
-```bash
-# maskrom path works and is the expected launch state
-rkdeveloptool ld            # must print a Maskrom device
+For Orange Pi 5 Plus, confirm the fresh artifact and the independent loader-pin
+check in section 1.2 before launching the verifier.
 
-# stable UART is readable and writable; signing key is private to the operator
-test -r /dev/serial/by-id/<adapter-id> && test -w /dev/serial/by-id/<adapter-id>
+```bash
+# Expect exactly one target in Maskrom at the approved fixture for --board.
+rkdeveloptool ld
+
+# Set serial_dev to the stable /dev/serial/by-id/ path for this bench.
+test -r "$serial_dev" && test -w "$serial_dev"
 test "$(stat -c %a /absolute/path/to/uart-bootstrap-ed25519.pem)" = 600
 cmp \
   <(openssl pkey -in /absolute/path/to/uart-bootstrap-ed25519.pem -pubout -outform DER) \
   <(openssl pkey -pubin -in mkosi/runtime/ceralive-ci-uart-bootstrap-public.pem -pubout -outform DER)
 ```
 
-All green ⇒ the bench is ready to hand-flash and verify a candidate.
+Passing these host checks does not qualify a candidate. Use the verifier on the
+approved fixture with the exact matching artifact.
 
 ---
 
@@ -448,7 +477,7 @@ All green ⇒ the bench is ready to hand-flash and verify a candidate.
 
 | Item | Why | Cost | Required? |
 |---|---|---|---|
-| Rock 5B+ | the DUT | $$ | **yes** |
+| RK3588 board under test (Rock 5B+ or Orange Pi 5 Plus) | the DUT | $$ | **yes** |
 | USB-C/OTG cable | maskrom flashing | $ | **yes** |
 | USB-UART adapter (CP210x/FTDI) | serial console | $ | **yes** |
 | Linux host (NUC/mini-PC) | the operator bench that flashes/tests the board | $$ | **yes** |

@@ -36,12 +36,11 @@ log() { logger -t "${PROG}" -- "$*" 2>/dev/null || true; }
 # --- config / test seams (overridable for the offline proof harness) ----------
 NMCLI="${NMCLI:-nmcli}"
 SYSTEMD_RUN="${SYSTEMD_RUN:-systemd-run}"
-AP_IFACE="${CERALIVE_AP_IFACE:-wlan0}"
 PROVISION_BIN="${CERALIVE_PROVISION_BIN:-/usr/local/sbin/ceralive-provision}"
 USER_CON_NAME="${CERALIVE_USER_CON_NAME:-ceralive-wifi}"
 
 STATE_DIR="${CERALIVE_PROVISION_STATE_DIR:-/data/ceralive/provision}"
-ACTIVE_FLAG="${CERALIVE_PROVISION_ACTIVE_FLAG:-${STATE_DIR}/portal-active}"
+ACTIVE_FLAG="${CERALIVE_PROVISION_ACTIVE_FLAG:-/run/ceralive/provision/portal-active}"
 SCAN_CACHE="${CERALIVE_PROVISION_SCAN_CACHE:-${STATE_DIR}/scan.txt}"
 ERROR_MARKER="${CERALIVE_PROVISION_ERROR_MARKER:-${STATE_DIR}/last-error}"
 HOSTNAME_FILE="${CERALIVE_HOSTNAME_FILE:-/etc/hostname}"
@@ -296,14 +295,18 @@ HTML
 # Persist the user's network as a NM profile (credentials land ONLY in NM storage).
 # Fixed con-name → retries overwrite cleanly; counted by the provision trigger so the
 # portal stays down on the next boot once a profile exists (EC4).
-# stdout is the client socket. Discard stderr too: diagnostics can echo form values.
 write_user_profile() {
+  # No interface pin: the radio's name is not fixed on this image.
   local ssid="$1" psk="$2"
-  local -a add=(connection add type wifi con-name "${USER_CON_NAME}" ifname "${AP_IFACE}"
-                ssid "${ssid}" autoconnect yes)
-  [ -n "${psk}" ] && add+=(wifi-sec.key-mgmt wpa-psk wifi-sec.psk "${psk}")
   "${NMCLI}" connection delete "${USER_CON_NAME}" >/dev/null 2>&1 || true
-  "${NMCLI}" "${add[@]}" >/dev/null 2>&1
+  if [ -n "${psk}" ]; then
+    "${NMCLI}" connection add type wifi con-name "${USER_CON_NAME}" ifname '*' \
+      ssid "${ssid}" autoconnect yes \
+      wifi-sec.key-mgmt wpa-psk wifi-sec.psk "${psk}"
+  else
+    "${NMCLI}" connection add type wifi con-name "${USER_CON_NAME}" ifname '*' \
+      ssid "${ssid}" autoconnect yes
+  fi
 }
 
 # Fire the detached handoff worker in its own transient unit so it survives this
@@ -330,13 +333,13 @@ handle_post() {
     return 0
   fi
 
-  write_user_profile "${ssid}" "${psk}" || {
-    log "nmcli connection add failed (rc=$?)"
+  if ! write_user_profile "${ssid}" "${psk}"; then
+    log "failed to write NM profile for SSID '${ssid}'"
     send_response "200 OK" "$(render_invalid "Could not save the network profile. Please try again.")"
     return 0
-  }
+  fi
 
-  log "stored NM profile '${USER_CON_NAME}'; triggering handoff"
+  log "stored NM profile '${USER_CON_NAME}' for SSID '${ssid}'; triggering handoff"
   send_response "200 OK" "$(render_connecting "${ssid}")"
   # Answer first, hand off second — the worker drops the AP that is carrying this socket.
   trigger_connect

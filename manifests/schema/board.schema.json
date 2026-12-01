@@ -74,13 +74,12 @@
       "default": "sysext"
     },
     "interfaces": {
-      "description": "Per-board network interface identity map. Optional. When present, the platform module emits /etc/systemd/network/10-ceralive-<role>.link files that pin each role to a deterministic name via systemd-udevd Path= matching (keyed on ID_PATH, stable per board model). Required on boards with multiple same-class NICs (e.g. dual r8169 on Orange Pi 5+) where a generic Type= match would race. Each key is the canonical interface role name (eth0, eth1, wlan0); value is the udev ID_PATH string for that physical port (read from `udevadm info /sys/class/net/<iface> | grep ID_PATH`). Roles not listed here fall back to the generic Type= rules in configure_networking().",
+      "description": "Optional per-board Ethernet role map. The runtime image emits /etc/systemd/network/10-ceralive-<role>.link files matching each physical port by udev ID_PATH. Missing, empty and FIXME-prefixed values emit no rule. Wi-Fi uses stock naming.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
         "eth0": { "type": "string", "description": "ID_PATH of the primary wired control port." },
-        "eth1": { "type": "string", "description": "ID_PATH of the secondary wired port (bonded uplink on dual-NIC boards)." },
-        "wlan0": { "type": "string", "description": "ID_PATH of the onboard WiFi adapter (optional; generic Type=wlan fallback is used when absent)." }
+        "eth1": { "type": "string", "description": "ID_PATH of the secondary wired port (bonded uplink on dual-NIC boards)." }
       }
     },
     "modem_ports": {

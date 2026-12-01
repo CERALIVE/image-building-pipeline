@@ -1,124 +1,118 @@
 # Hardware-Gated Completion Runbook
 
-**Status:** `[GREENFIELD]` — preparation only. No item below is executed or
-confirmed complete. This document is a fill-in-the-blank checklist for the person who
-has physical hardware in hand.
+**Status:** `[PARTIAL]`. Item 1 is resolved; its steps are an optional read-only
+recheck. Items 2, 3 and 5 remain open. Items 4 and 6 describe proof to collect
+for each release candidate, not a claim that the current candidate is qualified.
 
 **Scope:** image-building-pipeline (all items), with cross-links to
 `cerastream/docs/notes/hardware-validation.md` for encoder validation.
 
 **Source of truth for the deferred-item index:** `docs/DEFERRED.md`.
-This runbook is the execution companion — it adds exact commands, file:line
-targets, and acceptance criteria. It does not replace DEFERRED.md.
+This runbook adds procedures, evidence targets, and acceptance criteria. It
+does not replace DEFERRED.md or the linked task-specific checklists.
 
-**Honesty rule:** no item below is marked done, confirmed, or complete. Every
-checkbox is open. Do not check a box without running the step on real hardware
-and capturing evidence to `test-results/`.
+Do not mark a new hardware result complete without evidence from real hardware.
+Record which board and candidate produced it.
 
 ---
 
 ## How to use this runbook
 
-1. Work through items in order (1 → 6). Items 1 and 2 share the same board
-   bring-up session; items 3 and 4 share the same RK3588 session.
-2. For each item: run the listed commands, capture output to the named
-   evidence file, fill in the placeholder values, then check the box.
-3. After all boxes in an item are checked, satisfy its **Acceptance** criteria
-   and its **Unblock condition** before moving on.
-4. Cross-link back to DEFERRED.md and update the status label there once an
-   item is fully cleared.
+1. Use the checklist for the work at hand. For release proof, set up the bench
+   in Item 6 before doing the A/B checks in Item 4.
+2. Capture the named evidence. Fill manifest or documentation placeholders only
+   where the open item calls for them; Item 1 has none to fill.
+3. Once an open deferred item meets its acceptance criteria, link the evidence
+   and update its entry in [DEFERRED.md](DEFERRED.md).
 
 ---
 
-## Item 1 — OPi 5+ Interface ID_PATHs
+## Item 1 — OPi 5+ Interface ID_PATHs [RESOLVED]
 
-**DEFERRED.md ref:** §1  
-**File to edit:** `manifests/boards/orange-pi-5-plus.yaml:45-47`  
-**Blocked on:** physical Orange Pi 5+ board
+**DEFERRED.md ref:** §1 (resolved: both wired NICs were read off a physical board)\
+**File:** `manifests/boards/orange-pi-5-plus.yaml` (`interfaces:` block)\
+**Re-verify on:** a physical Orange Pi 5+, after a board revision or kernel change
 
 ### Background
 
 The OPi 5+ has two onboard r8169 NICs on the same driver and bus. A generic
-`Type=ether` udev match races between them. The board manifest ships three
-`FIXME-…` placeholder values:
+`Type=ether` udev match races between them. The historical Ethernet bring-up
+used two `FIXME-…` placeholders:
 
 ```yaml
-# manifests/boards/orange-pi-5-plus.yaml:45-47
+# historical manifests/boards/orange-pi-5-plus.yaml
 interfaces:
   eth0: FIXME-read-from-udevadm-info-on-opi5plus-primary-port
   eth1: FIXME-read-from-udevadm-info-on-opi5plus-secondary-port
-  wlan0: FIXME-read-from-udevadm-info-on-opi5plus-wifi
 ```
 
-Until these are filled, `install_interface_naming()` skips the FIXME entries
-and emits only the generic `Type=wlan → wlan0` rule. The dual NICs stay
-non-deterministic across reboots.
+Both values are now filled from a hardware reading (DEFERRED.md §1), and no
+placeholder remains. Wi-Fi is not part of this map, and there is no image Wi-Fi
+naming fallback. The steps below re-verify the two values; there is nothing
+left to fill in.
 
-### Commands (run on the booted OPi 5+)
+### Read-only board recheck (two commands on the booted OPi 5+)
 
 ```bash
 # For each network interface, read its ID_PATH:
 udevadm info /sys/class/net/eth0  | grep ID_PATH
 udevadm info /sys/class/net/eth1  | grep ID_PATH
-udevadm info /sys/class/net/wlan0 | grep ID_PATH
 ```
 
-Expected output shape (example — actual values are board-specific):
+Expected output on the mainline (`edge`) kernel, as recorded in DEFERRED.md §1:
 
 ```
-E: ID_PATH=platform-fdf80000.pcie-pci-0001:01:00.0
-E: ID_PATH=platform-fdf80000.pcie-pci-0002:01:00.0
-E: ID_PATH=platform-fe1c0000.mmc-mmc-0:0001:1
+E: ID_PATH=platform-a40c00000.pcie-pci-0003:31:00.0
+E: ID_PATH=platform-a41000000.pcie-pci-0004:41:00.0
 ```
 
-### Fill-in targets
+### Compare with the manifest
 
-Replace each FIXME in `manifests/boards/orange-pi-5-plus.yaml:45-47` with
-the real value read above:
+Compare the readings with the Ethernet roles in `manifests/boards/orange-pi-5-plus.yaml`:
 
 ```yaml
 interfaces:
-  eth0:  <paste ID_PATH value for primary NIC here>
-  eth1:  <paste ID_PATH value for secondary NIC here>
-  wlan0: <paste ID_PATH value for wifi adapter here>
+  eth0: platform-a40c00000.pcie-pci-0003:31:00.0
+  eth1: platform-a41000000.pcie-pci-0004:41:00.0
 ```
+
+A reading in the vendor BSP spelling (`fe170000`/`fe180000`) also matches,
+because `link_path_match()` adds a controller-agnostic glob; do not rewrite the
+manifest to that spelling.
 
 ### Checklist
 
 - [ ] Board booted and SSH accessible.
 - [ ] `udevadm info /sys/class/net/eth0  | grep ID_PATH` — value recorded.
 - [ ] `udevadm info /sys/class/net/eth1  | grep ID_PATH` — value recorded.
-- [ ] `udevadm info /sys/class/net/wlan0 | grep ID_PATH` — value recorded.
-- [ ] All three FIXME values replaced in `orange-pi-5-plus.yaml:45-47`.
-- [ ] `run-tests` passes (manifest validates with real ID_PATHs).
+- [ ] Both wired ID_PATHs match the manifest's literal or controller-agnostic paths.
 - [ ] Evidence saved to `test-results/opi5plus-id-paths-<date>.txt`.
 
 ### Acceptance
 
-`run-tests` exits 0 with no FIXME values remaining in
-`manifests/boards/orange-pi-5-plus.yaml`. The `install_interface_naming()`
-function emits three per-role `Path=` `.link` rules (not just the generic wlan
-rule) when the manifest is resolved for the OPi 5+ board.
+Both readings match `manifests/boards/orange-pi-5-plus.yaml`, which carries no
+FIXME value. The writer emits two Ethernet `Path=` rules and no Wi-Fi rule for
+the resolved Orange Pi manifest, as checked by the naming fixture.
 
 ### Unblock condition
 
-Obtain a physical Orange Pi 5+. Run the three `udevadm info` commands above.
-Replace each FIXME in `manifests/boards/orange-pi-5-plus.yaml:45-47` with
-the real value. Re-run `run-tests` to confirm the manifest validates.
+Cleared (DEFERRED.md §1). If a later reading no longer matches, record it and
+investigate separately; do not edit the manifest as part of the recheck.
 
 ---
 
-## Item 2 — Modem Interface Deterministic Naming (usb0..7)
+## Item 2 — Deterministic Modem Interface Naming (usb0..7) [DEFERRED]
 
 **DEFERRED.md ref:** §2  
-**File to edit:** `manifests/boards/<board>.yaml` (or a shared family manifest)  
+**Future change:** board schema, `mkosi/customize/postinst.d/networking.sh`,
+the relevant board manifests and the parity naming contract\
 **Blocked on:** physical USB or M.2 modem attached to a running CeraLive device
 
 ### Background
 
-Only `eth0`, `eth1`, and `wlan0` are pinned today. Modem interfaces (`usb0`..`usb7`
-and `enx*`) keep their kernel-assigned names, which can shift across reboots or
-when multiple modems are present.
+The manifest-based writer assigns only `eth0` and `eth1`. Modem interfaces use
+the existing kernel and udev naming policy; their names can shift across
+reboots or when multiple modems are present.
 
 Note: modem **source-routing** is no longer a concern here at all — the SRTLA
 source-policy routing layer is RETIRED (bonding pins egress per link with
@@ -135,54 +129,45 @@ emitted; the discovery + flip-to-`verified` runbook is in
 and the slot-**UID** mechanism are independent — either can be verified without
 the other.
 
-### Commands (run on the device with modem attached)
+### Discovery (two commands, plus one ID_PATH read per modem interface)
 
 ```bash
+# Confirm ModemManager recognizes the attached modems:
+mmcli -L
+
 # List modem interfaces (names may vary):
 ip link show | grep -E 'usb[0-9]|enx'
 
-# For each modem interface found, read its ID_PATH:
-udevadm info /sys/class/net/<modem-iface> | grep ID_PATH
-
-# Confirm source-routing is working (already fixed in software):
-journalctl -t srtla-routing --no-pager -n 50
-ip rule show
+# Set modem_iface to each interface found, then read its ID_PATH:
+udevadm info "/sys/class/net/${modem_iface}" | grep ID_PATH
 ```
 
-### .link rule template
+### What the rename needs
 
-Once you have the real `ID_PATH`, add a deterministic rename rule to the board
-manifest's `interfaces:` block (or a shared family manifest if the modem is
-board-agnostic):
-
-```yaml
-# In manifests/boards/<board>.yaml (or shared family manifest):
-interfaces:
-  # ... existing eth0/eth1/wlan0 entries ...
-  usb0: <paste ID_PATH value for modem interface here>
-  # Add usb1..usb7 entries if multiple modems are supported.
-```
-
-The `install_interface_naming()` function will then emit a `Path=`-based `.link`
-rule for each modem interface, pinning it to a stable name.
+A board manifest cannot carry a modem rename today. The `interfaces:` map
+accepts only `eth0` and `eth1` (`manifests/schema/board.schema.json` sets
+`additionalProperties: false`), so a `usb0:` key fails schema validation, and
+`install_interface_naming()` writes rules for those two roles only. A
+deterministic modem rename needs roles in the schema and writer, the measured
+`ID_PATH` values in the board manifest, and matching parity expectations.
 
 ### Twin-update requirement — NO LONGER APPLIES
 
 This item used to require twin-updating the drift-gated SRTLA source-policy
 routing payloads whenever the modem interface naming block changed. That layer is
 RETIRED (see [`docs/agents/known-issues-deferred.md`](agents/known-issues-deferred.md) → "SRTLA source-policy routing is
-RETIRED"), so a modem rename now touches the `.link` rules and nothing else.
+RETIRED"). Do not restore or update those payloads for a future rename.
 
 ### Checklist
 
 - [ ] Modem attached and recognized by ModemManager (`mmcli -L`).
 - [ ] Modem interface name(s) identified (`ip link show`).
 - [ ] `udevadm info /sys/class/net/<modem-iface> | grep ID_PATH` — value(s) recorded.
-- [ ] `.link` rule(s) added to the appropriate board or family manifest.
-- [ ] `run-tests` passes.
+- [ ] Schema, writer, board manifests, and parity agree on the new rules for
+      the measured paths; `./run-tests` passes on the maintainer host.
 - [ ] Evidence saved to `test-results/modem-naming-<date>.txt`.
-- [ ] Verified on hardware: after a reboot with the modem attached, the interface
-      resolves to its pinned name (`ip link show`).
+- [ ] Verified on hardware: after a reboot with two modems attached, each
+      interface resolves to its pinned name (one `ip link show`).
 
 ### Acceptance
 
@@ -193,104 +178,63 @@ pinned name (not a kernel-assigned `usb0`/`usb1` that could swap).
 
 Attach a supported USB or M.2 modem to a running CeraLive device. Read
 `udevadm info /sys/class/net/<iface> | grep ID_PATH` for each modem interface.
-Add deterministic `.link` rules to the board manifest using the real `ID_PATH`
-values.
+Then add modem rename support and verify the candidate with two modems attached.
 
 ---
 
-## Item 3 — Cog + WPEWebKit Render QA
+## Item 3 — Cog + WPEWebKit Render QA [DEFERRED]
 
 **DEFERRED.md ref:** §4 (Cog render QA) and §5 (versions.yaml null pins)  
-**Files to edit after QA passes:**
-- `manifests/addons/cog-display.json` — fill `artifact.sha256`
-- `versions.yaml:163` (root repo) — set `pin: 0.16.1-1` (or trixie equivalent)
-- `versions.yaml:170` (root repo) — set `pin: 2.38.6-1` (or trixie equivalent)
-- `docs/cog-display-addon.md` — flip status from `[PARTIAL]` to `[EXISTS]`
-- `docs/kiosk-display.md` — flip Cog status  
 **Blocked on:** physical RK3588 board (Radxa Rock 5B+ or Orange Pi 5+) with display
 
 ### Background
 
 The Cog + WPEWebKit display add-on packaging is fully proven in software
 (apt index, layer contract, build+sign pipeline, descriptor schema). The
-`cog.sysext.conf` descriptor and build wrapper exist as inert scaffolds. They
+`cog-display.sysext.conf` descriptor and build wrapper exist as inert scaffolds. They
 are not wired into the build or CI `addon-publish` path until a physical RK3588
 board validates render.
 
-The full step-by-step checklist lives in `docs/cog-display-hw-checklist.md`.
-This item is a summary with the key file:line targets. Run the full checklist
-there; come back here to record the sign-off.
+### Procedure
 
-### Key commands (abbreviated — see cog-display-hw-checklist.md for full detail)
+Use the [Cog hardware checklist](cog-display-hw-checklist.md) for the commands:
 
-```bash
-# Pre-flight: confirm the MAINLINE GPU stack, and that the vendor blob is GONE
-ls -l /sys/class/drm/renderD*/device/driver   # -> resolves to .../panthor
-ls /usr/lib/aarch64-linux-gnu/libmali* 2>&1   # -> must find NOTHING
-ls /etc/ld.so.conf.d/                          # -> no *-mali.conf
-
-# Build the real Cog sysext (in an emulated-arm64 TRIXIE chroot).
-# Do NOT pass a literal --os-version; it defaults from manifests/target-release.env.
-lib/build-feature-sysext.sh \
-  --feature cog-display --board rock-5b-plus \
-  --deb-staging "$staging" --out dist/
-
-# Confirm exclusion contract (no libmali/libEGL/libgbm/rockchip inside the .raw):
-unsquashfs -l dist/cog-display-rock-5b-plus-13.raw \
-  | grep -Ei 'libmali|libEGL\.|libgbm\.|rockchip'
-# -> must be empty
-
-# ... and the INVERSE: the Panthor/Mesa GPU half MUST be inside it
-unsquashfs -l dist/cog-display-rock-5b-plus-13.raw \
-  | grep -E 'panthor_dri|libgallium-|libLLVM|libz3'
-# -> must list all four; empty here means the add-on merges and renders nothing
-
-# Activate on the board:
-# (copy .raw + .sig to /data/extensions/cog-display.raw, then drive via CeraUI add-on manager)
-systemd-sysext status   # -> cog-display listed as merged
-command -v cog cage     # -> both resolve
-cog --version           # -> 0.18.x
-
-# Render test (choose platform per cog-display-addon.md §8):
-cog --platform=drm http://127.0.0.1/
-# OR: cage -- cog http://127.0.0.1/
-
-# Capture screenshots as render evidence:
-# -> save to test-results/cog-render-<date>-*.png
-```
-
-### versions.yaml pin procedure (root repo, after QA passes)
-
-```yaml
-# versions.yaml:159-164 — replace null with confirmed version:
-cog:
-  kind: debian-apt
-  source: bookworm/main
-  package: cog
-  pin: 0.16.1-1   # <-- fill after render QA; use trixie/backport version if 2.38.6 proved insufficient
-  channel: stable
-
-# versions.yaml:166-171 — replace null with confirmed version:
-wpewebkit:
-  kind: debian-apt
-  source: bookworm/main
-  package: libwpewebkit-1.1-0
-  pin: 2.38.6-1   # <-- fill after render QA; use trixie/backport version if 2.38.6 proved insufficient
-  channel: stable
-```
-
-After editing, run `python3 ci/validate-manifests.py` to confirm.
+1. **Before activation:** run preflight (§0), then build and sign both board
+   variants with the already-provisioned approved add-on signing home (§1).
+   Record `artifact.sha256` and both board entries'
+   `sha256` values under `boardVariants` in `manifests/addons/cog-display.json`
+   from the signed outputs. Run `python3 ci/validate-manifests.py` before
+   staging the matching variant. This is for verified bench activation, not
+   publication. The starting trixie closure is `cog` `0.18.4-1+b1` and
+   `libwpewebkit-2.0-1` `2.48.3-1`.
+2. **Bench QA:** use the reviewed bench input in §2 to verify and activate
+   the matching signed artifact, then render and remove it (§2–§6). Leave
+   QA open if the bench input is unavailable; do not bypass verification.
+   Run the input checks only if a touch panel is fitted.
+3. **After QA passes:** save the evidence, pin the versions actually tested
+   (package names and suite in workspace `versions.yaml`, per DEFERRED.md §5),
+   update the Cog status docs and close the tracked debt. Only then wire the
+   scaffold into the build and CI `addon-publish` path (§7).
 
 ### Checklist
 
 - [ ] Pre-flight complete (cog-display-hw-checklist.md §0).
-- [ ] Real Cog sysext built and signed for each board variant (§1).
-- [ ] Exclusion contract confirmed — no `libmali*`/`libEGL*`/`libgbm*`/`rockchip*`
-      inside the `.raw` (§1).
-- [ ] Measured `.raw` size recorded; `manifests/size-budget.json` updated if needed.
-- [ ] Real `artifact.sha256` filled in `cog-display.json` (§1).
+- [ ] `libmali` absent and `panthor` bound (§0), before activation.
+- [ ] Real Cog sysext built and signed with the already-provisioned approved
+      add-on signing home for each board variant (§1).
+- [ ] All eight scaffold exclusion basenames confirmed absent after a successful
+      `unsquashfs` listing; the generic builder does not apply the scaffold lists
+      (§1).
+- [ ] Measured `.raw` size and `/data` impact recorded in the add-on QA record;
+      `manifests/size-budget.json` is the factory rootfs ceiling and stays
+      unchanged.
+- [ ] Descriptor digests filled from the signed outputs and
+      `python3 ci/validate-manifests.py` passes (§1), before activation.
+- [ ] Activation blocked unless the image bakes a `cog-display` descriptor whose
+      `.artifact.sha256` matches the tested artifact and whose baked keyring
+      trusts its signer. A side-loaded descriptor or a `/data/extensions` copy is
+      not activation proof (§2).
 - [ ] Add-on activated on the board; `systemd-sysext status` shows merged (§2).
-- [ ] `libmali` absent and `panthor` bound (§0) — a prerequisite, not hygiene.
 - [ ] Panthor/Mesa GPU half present inside the `.raw` (§1) and resolving on the
       merged `/usr` (§2).
 - [ ] Cog renders via **Panthor + Mesa** EGL/GBM — **NOT llvmpipe fallback** (§3).
@@ -301,35 +245,29 @@ After editing, run `python3 ci/validate-manifests.py` to confirm.
 - [ ] Screenshots captured to `test-results/` (§3).
 - [ ] Touch input confirmed if panel fitted (§4).
 - [ ] Disable + cleanup confirmed (§6).
-- [ ] `versions.yaml:163` set to confirmed `cog` pin (root repo).
-- [ ] `versions.yaml:170` set to confirmed `wpewebkit` pin (root repo).
-- [ ] `python3 ci/validate-manifests.py` passes.
+- [ ] Evidence saved to `test-results/cog-render-<date>-*.{txt,png}`.
+- [ ] `cog` and `wpewebkit` entries updated to the tested trixie packages.
 - [ ] `cog-display-addon.md` and `kiosk-display.md` status flipped to `[EXISTS]`.
 - [ ] TD-C1/TD-C3/TD-C4 resolved.
 - [ ] `cog-display.sysext.conf` wired into build and CI `addon-publish` path.
-- [ ] Evidence saved to `test-results/cog-render-<date>-*.{txt,png}`.
 
 ### Acceptance
 
-Every REQUIRED item in `docs/cog-display-hw-checklist.md` §1 through §4 and §6
-is checked on a real RK3588 with evidence captured. `cog --version` prints `0.16.x`.
-The EGL init log confirms Mali GBM platform (not llvmpipe). Screenshots show correct
-OKLCH colors and Tailwind v4 layout. `python3 ci/validate-manifests.py` exits 0
-with real `artifact.sha256` and pinned versions.
+Every applicable required item in the hardware checklist passes with evidence.
+`cog --version` prints `0.18.x` for the trixie closure. Graphics diagnostics
+confirm Panthor + Mesa EGL/GBM, not the retired vendor Mali blob or llvmpipe.
+Screenshots show correct OKLCH colors and Tailwind v4 layout.
 
 ### Unblock condition
 
-Run the full checklist in `docs/cog-display-hw-checklist.md` on a physical
-Radxa Rock 5B+ or Orange Pi 5+ with a display attached. Every REQUIRED item in
-§1 through §4 and §6 must pass with evidence captured to `test-results/`. On
-sign-off: fill the real `artifact.sha256` in `cog-display.json`, set
-`pin: 0.16.1-1` and `pin: 2.38.6-1` (or trixie/backport equivalents if the
-bookworm versions proved insufficient) in `versions.yaml:163` and
-`versions.yaml:170`. Re-run `python3 ci/validate-manifests.py` to confirm.
+Run the full checklist on a physical Radxa Rock 5B+ or Orange Pi 5+ with a
+display attached, save evidence under `test-results/`, and follow the
+checklist's §7 for sign-off. The image must also bake the tested descriptor and
+trust its signer; a repository-only descriptor edit does not reach the device.
 
 ---
 
-## Item 4 — Rock 5B+ A/B Hardware Validation
+## Item 4 — Rock 5B+ A/B Hardware Validation [PER CANDIDATE]
 
 **DEFERRED.md ref:** not a separate DEFERRED.md item — this is a build-system
 gate tracked in `docs/agents/kiosk-stack.md` (KIOSK STACK / hardware-blocked) and in the OTA
@@ -337,8 +275,10 @@ validation path.
 **Software prerequisite:** `[EXISTS]` — the Rock manifest enables A/B, the factory
 image populates both slots, and the custom backend/bootcount contract is covered
 offline.
-**Physical proof:** required for every release candidate through the release-only,
-Maskrom-first workflow
+**Physical proof:** required for the exact candidate on the operator bench.
+See [Item 6](#item-6--rk3588-bench-workstation-per-candidate) for the bench
+procedure, and [Release process §3](RELEASE-PROCESS.md#3-manual-hand-test-on-real-hardware)
+for both supported boards.
 
 ### Background
 
@@ -358,73 +298,57 @@ silicon. There is no automated CI job that flashes or tests real hardware.
 > offline/mock result substitutes for the physical cycle. Do not ship the board
 > as hardware-validated until every acceptance item below passes.
 
-### Launch procedure
+### Procedure
 
-```bash
-# 1. Put the approved Rock 5B+ fixture in Maskrom and verify exactly one device.
-rkdeveloptool ld
-
-# 2. Verify the dedicated runner's board variables and labels per runner-setup.md.
-# 3. Push a newly named release/** branch at the exact approved commit.
-#    Do not rerun an old workflow run or manually flash a retained artifact.
-```
-
-The workflow verifies fixture identity and runs the pinned loader under a pinned
-leader in an owned process group with a monotonic 15-second command budget and
-bounded one-second TERM→KILL cleanup. It then allows up to 10 seconds for exactly
-the same
-VID/PID/`LocationID` to appear in `Loader` mode before querying capacity. A
-command timeout, stale or missing transition, malformed or multiple listing,
-changed fixture, or wrong mode fails without retry and before every downstream
-capacity, identity, write, readback, or reset command. The two phases emit
-distinct timeout diagnostics. After Loader proof, the workflow checks target
-capacity, writes and reads back the freshly built immutable candidate, observes the
-signed UART bootstrap, provisions temporary SSH access, and runs
-`tests/realhw-suite.sh`. It removes the temporary key and records cleanup even
-when the gate fails.
+Use the Rock artifact from a successful first-attempt release candidate build.
+The operator runs the bench sequence in Item 6 once for that artifact. The
+live suite performs the slot switch and provokes boot-attempt exhaustion;
+the board must fall back without an operator editing slot state.
 
 ### Checklist
 
 - [ ] Approved fixture starts in Maskrom; exactly one matching USB device is present.
-- [ ] Required runner variables and dedicated board labels are verified.
-- [ ] Newly named `release/**` branch points at the exact approved commit.
-- [ ] Candidate build succeeds on its first attempt and remains immutable.
+- [ ] The downloaded Rock artifact is from the successful first build attempt
+      at the approved commit.
 - [ ] Loader `db` and same-fixture Loader re-enumeration complete inside their
       separate budgets with no retry.
-- [ ] Workflow-owned capacity preflight, flash, and full readback pass.
-- [ ] Signed UART identity matches the candidate commit and approved SoC.
-- [ ] Ephemeral SSH access is provisioned and removed by the workflow.
+- [ ] Bench verifier capacity preflight, flash, and full readback pass.
+- [ ] Signed UART identity matches the candidate commit and the per-run boot
+      nonce. The signed envelope carries no SoC or board-model field.
+- [ ] Bench verifier provisions temporary SSH; operator runs revocation after
+      the suite and records the receipt.
 - [ ] `rauc status` shows both A and B slots.
 - [ ] `/boot` is the shared `PARTLABEL=boot` vfat mounted read-write.
 - [ ] Both slots contain the factory baseline before the first OTA.
 - [ ] RAUC bundle installed into inactive slot without error.
 - [ ] Board rebooted into the new slot (slot-switch confirmed).
-- [ ] Workflow-owned bootcount exhaustion leaves the unconfirmed slot and rolls
+- [ ] Suite-driven bootcount exhaustion leaves the unconfirmed slot and rolls
       back to the previously confirmed slot without an attended state mutation.
 - [ ] `tests/realhw-suite.sh` reports exactly `4 PASS / 0 FAIL / 0 SKIP`.
 - [ ] Candidate, UART, readback, hardware-suite, and cleanup evidence is retained
-      as workflow artifacts.
+      in the operator's bench record.
 
 ### Acceptance
 
-The first-attempt release workflow is green, `rauc status` proves a successful
-slot-switch and rollback on the physical board, and `tests/realhw-suite.sh`
-reports exactly `4 PASS / 0 FAIL / 0 SKIP`. No attended command or retained image
-may substitute for candidate-bound workflow evidence.
+The first-attempt build succeeded, the live suite records a successful slot
+switch and rollback on the physical board with `4 PASS / 0 FAIL / 0 SKIP`,
+and the bench evidence identifies the same raw SHA-256 as the candidate.
+An unrelated image or offline suite cannot substitute.
 
 ### Unblock condition
 
-Complete the Maskrom-first release workflow on a Radxa Rock 5B+. Only its
-candidate-bound evidence can confirm A/B on this board for a release. Do not
+Complete the operator-run Maskrom-first bench validation on a Radxa Rock 5B+.
+Only evidence tied to the candidate confirms A/B for that release. Do not
 change the manifest back to single-slot; that would make the required test
 impossible and would not provide a migration path for existing disks.
 
 ---
 
-## Item 5 — DEVICE-BRINGUP.md Evidence Placeholders
+## Item 5 — DEVICE-BRINGUP.md Evidence Placeholders [DEFERRED]
 
 **DEFERRED.md ref:** §6  
-**File to edit:** `docs/DEVICE-BRINGUP.md` (lines 296, 328, 413, 669)  
+**File to edit:** [`docs/DEVICE-BRINGUP.md`](DEVICE-BRINGUP.md) (four
+“Pending hardware run” notes)\
 **Blocked on:** incorporating topic-specific bring-up evidence into the guide
 
 ### Background
@@ -437,48 +361,26 @@ RGA candidate have separate passed receipts in
 [`kernel-build-from-source.md`](kernel-build-from-source.md). Those receipts
 do not supply every console excerpt or dev-sync timing this guide requests.
 
-| Line | Placeholder topic |
-|------|-------------------|
-| 296 | Maskrom mode entry for Rock 5B+: button location + `rkdeveloptool ld` output |
-| 328 | First-boot sequence: U-Boot → kernel → health gate → CeraUI timestamps |
-| 413 | `dev-sync --frontend` invocation and timing |
-| 669 | First-boot network troubleshooting: board not appearing on network |
+| Bring-up guide section | Evidence needed |
+|------------------------|-----------------|
+| Option B: rkdeveloptool to eMMC (maskrom mode) | Rock 5B+ button location and `rkdeveloptool ld` output |
+| First boot | U-Boot, kernel, health gate, and CeraUI timestamps |
+| Sync the frontend | `dev-sync --frontend` invocation and timing |
+| First boot: board does not appear on the network | Observed troubleshooting steps and timing |
 
 ### Commands (run during the first bring-up session)
 
 ```bash
-# uart-provision-ssh.sh owns UART from U-Boot through signed bootstrap.
-# Do not start screen, minicom, or a second reader during the gate. Afterward,
-# promote the workflow-owned log into the bring-up evidence location:
-test -s artifacts/first-boot-uart.log
-cp -- artifacts/first-boot-uart.log test-results/boot-log-$(date +%Y%m%d).txt
+# After entering Maskrom, record this output and the button location.
+rkdeveloptool ld
 
-# Line 296 — maskrom mode:
-# 1. Power off the board.
-# 2. Hold the maskrom button (record exact button location from the board's hardware manual).
-# 3. Apply power while holding the button; release after 2-3 s.
-sudo rkdeveloptool ld
-# -> record the exact output (device ID, USB path)
+# After the approved flash, save the operator's verifier log (its --uart-log
+# path). Do not open a second UART reader while the verifier owns the port.
+test -s "$uart_log" &&
+  cp -- "$uart_log" "test-results/boot-log-$(date +%Y%m%d).txt"
 
-# Line 328 — first boot:
-# Flash the image, power on, and capture the serial log.
-# Record the timestamps for each first-boot service:
-#   ceralive-hostname.service
-#   ceralive-ssh-firstboot.service
-#   ceralive-tls-firstboot.service
-#   ceralive-provision.service (if no WiFi profile)
-#   ceralive.service (CeraUI)
-# Record the exact console output for each stage.
-
-# Line 413 — dev-sync --frontend:
-BOARD_IP=<ip> ./dev-sync --frontend
-# -> record the invocation, timing, and any output
-
-# Line 669 — network troubleshooting:
-# If the board does not appear on the network after first boot:
-# 1. Check HDMI output for U-Boot and kernel messages.
-# 2. Look for CeraLive-Setup-<short-id> hotspot (WiFi provisioning portal).
-# 3. Record the exact console output and timing.
+# On the configured development bench, record one frontend sync and its timing.
+./dev-sync --frontend
 ```
 
 ### Fill-in targets
@@ -486,24 +388,25 @@ BOARD_IP=<ip> ./dev-sync --frontend
 After the bring-up session, replace each "**Pending hardware run**" note in
 `docs/DEVICE-BRINGUP.md` with the observed procedure and output:
 
-- **Line 296:** Replace with the exact maskrom button location, the
+- **Maskrom:** Replace with the exact Maskrom button location, the
   `rkdeveloptool ld` output, and any board-specific quirks observed.
-- **Line 328:** Replace with the actual boot-log timestamps and exact console
+- **First boot:** Replace with the actual boot-log timestamps and exact console
   output for each first-boot service.
-- **Line 413:** Replace with the confirmed `dev-sync --frontend` invocation,
+- **Frontend sync:** Replace with the confirmed `dev-sync --frontend` invocation,
   timing, and output.
-- **Line 669:** Replace with the observed network troubleshooting steps and
+- **Network troubleshooting:** Replace with the observed troubleshooting steps and
   timing for the specific failure mode.
 
 ### Checklist
 
-- [ ] Serial capture running before power-on; output saved to
+- [ ] Maskrom mode entered; `rkdeveloptool ld` output recorded.
+- [ ] Verifier owned UART before the first boot and its output was saved to
       `test-results/boot-log-<date>.txt`.
-- [ ] Maskrom mode entered; `rkdeveloptool ld` output recorded (line 296).
 - [ ] Image flashed successfully.
-- [ ] First-boot sequence observed; timestamps and console output recorded (line 328).
-- [ ] `dev-sync --frontend` invoked and timing confirmed (line 413).
-- [ ] Network troubleshooting scenario observed (or confirmed not triggered) (line 669).
+- [ ] First-boot sequence observed; timestamps and console output recorded.
+- [ ] `dev-sync --frontend` invoked and timing confirmed.
+- [ ] Network troubleshooting observed and recorded. If not triggered, leave
+      its note open rather than substituting a successful boot.
 - [ ] All four "**Pending hardware run**" notes in `docs/DEVICE-BRINGUP.md`
       replaced with real observed output.
 - [ ] Evidence saved to `test-results/boot-log-<date>.txt`.
@@ -517,21 +420,23 @@ exists and is referenced from the updated sections.
 
 ### Unblock condition
 
-Complete a physical bring-up run on a Radxa Rock 5B+ or Orange Pi 5+. Capture
-boot logs to `test-results/boot-log-<date>.txt` (the reference each placeholder
-already names). Replace each "**Pending hardware run**" note with the observed
-procedure and output.
+Use a Rock 5B+ for the Rock-specific Maskrom note. Use either supported board
+for the other notes, identifying the board in the evidence. Save logs to
+`test-results/boot-log-<date>.txt` and replace each note only after observing
+its procedure and output.
 
 ---
 
-## Item 6 — RK3588 Bench Workstation for Manual Hand-Testing
+## Item 6 — RK3588 Bench Workstation [PER CANDIDATE]
 
 **DEFERRED.md ref:** not a separate DEFERRED.md item — this is the bench
 workstation an operator uses to hand-test a release candidate on real hardware.  
 **Tooling:** `ci/verify-and-flash-candidate.sh` + `tests/realhw-suite.sh`
 (there is no automated hardware-flashing workflow)  
 **Blocked on:** a Linux host with a physical RK3588 board attached (see
-[`ci/runner-setup.md`](../ci/runner-setup.md))
+[`ci/runner-setup.md`](../ci/runner-setup.md)). For Orange Pi 5 Plus, the
+[board-specific loader blocker](RELEASE-PROCESS.md#3-manual-hand-test-on-real-hardware)
+must also be resolved before flashing.
 
 ### Background
 
@@ -541,19 +446,35 @@ builds and uploads the exact raw image, signed good and rollback probe bundles,
 keyring, and digests; an operator downloads that immutable candidate and flashes
 it with the bench flash-and-verify tool.
 
-The bench flash-and-verify tool takes these operator inputs:
+In addition to the sealed artifact and per-run access inputs, the bench needs
+the following operator inputs:
 
 | Input | Purpose |
 |----------|---------|
 | board IP | IP address of the attached RK3588 board |
-| SSH port | SSH port (default: `22`) |
+| SSH port | The live suite and revoker use port `22` for the production bench |
 | serial device | Stable `/dev/serial/by-id/...` path for the debug UART |
-| approved Maskrom USB id SHA-256 | Approved canonical Maskrom USB identity hash required before loader transfer |
+| `--expected-maskrom-id-sha256` | Approved canonical hash for the fixture matching `--board`, not a hash from the other board's fixture |
 | UART signing key | Absolute mode-`0600` path to the host-local request-signing key |
+| Board and local flash target | Matching `--board` manifest and `--flash-device`; require the physical confirmation described in runner setup §8 |
 
-The board must already be in Maskrom before flashing. The loader is hash-pinned
-inside the candidate artifact. SSH is fixed to root; its access key is generated,
-UART-provisioned, and revoked per run. The long-lived host key is preflight-matched
+**Orange Pi 5 Plus: stop before any loader transfer, including recovery.**
+An older Orange artifact with Rock loader bytes is ineligible even if its
+checksum matches. Continue only with a fresh exact Orange candidate and an
+independent verifier check of the approved Orange pin before transfer. A
+matching USB fixture does not identify the board model or qualify the image.
+
+The board must already be in Maskrom. Use the approved Rock 5B+ fixture for
+`rock-5b-plus`; use the approved Orange Pi 5 Plus fixture for
+`orange-pi-5-plus` only once its loader prerequisite above is met.
+The verifier accepts exactly one target at the shared RK3588 VID/PID
+(`0x2207`/`0x350b`) and hashes `Vid=0x2207,Pid=0x350b,LocationID=<id> Maskrom`
+before loader transfer. The hash checks the approved USB location, not the
+board model; the verifier checks the artifact's board ID, DTB and RAUC
+compatible string separately against the selected manifest. The loader bytes
+must independently match the approved board pin. The production bench uses SSH as
+root on port `22`; the access key is generated, UART-provisioned, and revoked
+per run. The long-lived host key is preflight-matched
 to the candidate's baked public verifier before USB access. The device contributes
 a fresh signed-request nonce and persists consumed nonces plus a non-decreasing
 epoch floor, so a captured envelope cannot restore expired SSH access. That
@@ -562,29 +483,24 @@ long-lived key is only an envelope signer and cannot log in to the board.
 ### Bench steps
 
 ```bash
-# 1. Install required tools on the bench host:
-sudo apt-get install -y rkdeveloptool openssh-client rsync
+# After installing the host packages and connecting USB-C, UART and network,
+# put the approved board in Maskrom and verify its starting state.
+rkdeveloptool ld # require exactly one device in Maskrom
 
-# 2. Attach the RK3588 board via USB-C, stable USB-UART, and network. Put it in
-#    Maskrom and require exactly one line ending in Maskrom from rkdeveloptool ld.
-
-# 3. Configure the bench inputs (see table above) for verify-and-flash-candidate.sh.
-
-# 4. Push a release branch or tag; the release.yml build produces the immutable
-#    candidate artifact.
+# Identify the successful first-attempt build at the exact approved commit.
 gh run list --workflow=release.yml --limit 5
 
-# 5. Download the candidate artifact, then hand-flash and verify it:
-#    ci/verify-and-flash-candidate.sh ... (see ci/runner-setup.md section 8)
-#    followed by the acceptance suite tests/realhw-suite.sh.
+# Download only the selected board and commit from that run.
+gh run download "$run_id" -n "${board}-${candidate_commit}" -D "$candidate_dir"
 ```
 
 ### Verifying the hand-test end-to-end
 
-The bench flash-and-verify tool runs these steps in order:
+The operator runs these steps in order:
 
 1. **Candidate preflash** — verify the exact raw digest, A/B media, production
-   bundle/keyring contract, loader digest, and loader-mode destination capacity.
+   bundle/keyring contract and independently pinned board loader before
+   transfer. After admission into Loader mode, verify destination capacity.
 2. **Required flash** — digest a private candidate snapshot, use that same file
    for preflight and the maskrom write, then read and SHA-256 the exact candidate
    sector range before reset. The tool requires one Maskrom Rockchip target,
@@ -608,25 +524,31 @@ The bench flash-and-verify tool runs these steps in order:
 3. **realhw-suite.sh** — the consolidated acceptance suite: boot+service smoke,
    encode-path init, required candidate-bound dev-loop sanity, RAUC A/B rollback.
    Acceptance requires `RESULT: 4 PASS / 0 FAIL / 0 SKIP`.
-4. **Revoke and clean up** — removes and proves absence of the exact temporary key
-   and marker, deletes the local private key, and records identity, UART, cleanup,
-   and suite evidence.
+4. **Revoke and clean up** — run `ci/revoke-ephemeral-ssh.sh` after the suite
+   even if it fails, using the same access ID, authorized line and connection
+   inputs. Record its proof that the key and markers are absent, then delete
+   the run-local private key. If revocation cannot reach the board, record the
+   failure; key expiry is a fallback, not a cleanup pass.
 
 ### Checklist
 
-- [ ] Bench host provisioned (Linux, `rkdeveloptool` + `openssh-client` installed).
+- [ ] Bench host provisioned with the tools in [runner setup](../ci/runner-setup.md#13-host-packages).
 - [ ] RK3588 board attached (USB-C Maskrom, stable USB-UART, network) and left in Maskrom.
 - [ ] Bench inputs configured for `verify-and-flash-candidate.sh` (see table above).
 - [ ] A release branch or tag produced the immutable candidate artifact.
+- [ ] For Orange Pi 5 Plus, a fresh exact Orange artifact carried the approved
+      Orange loader, and the verifier independently matched its bytes before
+      any loader transfer. An earlier run with a Rock loader cannot count.
 - [ ] Operator flashed the candidate with `verify-and-flash-candidate.sh` (exit 0).
-- [ ] `realhw-suite.sh` exits 0 on the flashed board.
+- [ ] Live `realhw-suite.sh` exits 0 and reports `4 PASS / 0 FAIL / 0 SKIP`.
+- [ ] Temporary access revoked and its cleanup receipt saved.
 - [ ] Evidence saved to `test-results/ceralive-rk3588-runner-<date>.txt`.
 
 ### Acceptance
 
-`gh run list --workflow=release.yml` shows at least one successful candidate build
-(conclusion: `success`). The operator's hand-test records a passing
-`realhw-suite.sh` run against the exact candidate, named by its raw SHA-256.
+The named build run succeeded on its first attempt. The bench record ties the
+live suite and revocation receipt to the verifier's matching raw SHA-256,
+candidate commit, and access ID.
 
 ### Unblock condition
 
@@ -634,7 +556,11 @@ Provision a Linux host with a physical RK3588 board attached (see
 [`ci/runner-setup.md`](../ci/runner-setup.md)). Build a release candidate,
 download the immutable artifact, hand-flash it with
 `ci/verify-and-flash-candidate.sh`, and confirm `tests/realhw-suite.sh`
-passes end-to-end on the flashed board.
+passes end-to-end on the flashed board. Revoke the temporary access and
+retain the receipt.
+For Orange Pi 5 Plus, the loader hold above applies first. A repaired source
+tree does not release the hold for an old artifact, and only fresh physical
+qualification with matching cleanup proof completes the board gate.
 
 ---
 
@@ -642,12 +568,14 @@ passes end-to-end on the flashed board.
 
 | Document | Scope |
 |----------|-------|
-| `docs/DEFERRED.md` | Authoritative deferred-item index with file:line anchors |
+| `docs/DEFERRED.md` | Authoritative deferred-item index |
 | `docs/cog-display-hw-checklist.md` | Full step-by-step Cog render QA runbook (Item 3) |
-| `docs/cog-display-addon.md` | Cog packaging recipe, libmali strategy, §7 hardware caveats |
+| `docs/cog-display-addon.md` | Cog packaging, Panthor/Mesa strategy, §7 hardware caveats |
 | `docs/DEVICE-BRINGUP.md` | Public bring-up guide with hardware-evidence placeholders (Item 5) |
-| `manifests/boards/orange-pi-5-plus.yaml` | OPi 5+ board manifest with FIXME ID_PATHs (Item 1) |
+| `manifests/boards/orange-pi-5-plus.yaml` | OPi 5+ board manifest; Ethernet ID_PATHs read off hardware (Item 1, resolved) |
 | `ci/verify-and-flash-candidate.sh` | Bench flash-and-verify tool (Item 6) |
+| [Release process §3](RELEASE-PROCESS.md#3-manual-hand-test-on-real-hardware) | Operator hand-test and release proof (Items 4 and 6) |
+| [Candidate build](../.github/workflows/release.yml) | Builds and uploads candidate artifacts; does not flash or run the live suite |
 | `tests/realhw-suite.sh` | Consolidated real-HW acceptance suite |
 | `cerastream/docs/notes/hardware-validation.md` | cerastream per-platform encoder validation matrix |
 
@@ -668,9 +596,9 @@ physical board.
 | 1 — OPi 5+ ID_PATHs | `test-results/opi5plus-id-paths-<date>.txt` |
 | 2 — Modem naming | `test-results/modem-naming-<date>.txt` |
 | 3 — Cog render QA | `test-results/cog-render-<date>-*.{txt,png}` |
-| 4 — Rock 5B+ A/B | `test-results/rock5b-ab-rollback-<date>.txt` + `test-results/task-38-smoke/` |
+| 4 — Rock 5B+ A/B | `test-results/rock5b-ab-rollback-<date>.txt` and the operator's Item 6 suite logs |
 | 5 — DEVICE-BRINGUP | `test-results/boot-log-<date>.txt` |
-| 6 — Runner provisioning | `test-results/ceralive-rk3588-runner-<date>.txt` |
+| 6 — Bench validation | `test-results/ceralive-rk3588-runner-<date>.txt`, identity record, readback digest, UART and suite logs, and cleanup receipt |
 
 All evidence files go to `test-results/` inside the `image-building-pipeline`
 repo (Rule D — never a `../`-escaping path, never a root-repo path).

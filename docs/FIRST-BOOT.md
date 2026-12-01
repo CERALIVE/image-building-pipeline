@@ -166,7 +166,7 @@ After you submit, the portal page says "Connecting…". The device then:
 1. Answers your browser with the connecting page.
 2. Drops the setup hotspot (the `CeraLive-Setup-*` network disappears from
    your WiFi list).
-3. Switches `wlan0` to client mode and joins your network.
+3. Switches the Wi-Fi radio to client mode and joins your network.
 4. Restarts CeraUI so it re-binds port 80 on the new IP.
 
 Source: `ceralive-provision.sh` `connect_target()` and `teardown_ap()`.
