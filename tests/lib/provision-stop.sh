@@ -21,6 +21,8 @@ stub_provision_jobs() {
     '      echo stopping; exit 1' \
     '    fi' \
     '    printf "%s\n" "${STUB_SYSTEM_STATE-running}"; exit "${STUB_SYSTEM_RC:-0}" ;;' \
+    '  daemon-reload) echo daemon-reload >>"$CALL_LOG" ;;' \
+    '  is-active) exit "${STUB_SOCKET_ACTIVE_RC:-0}" ;;' \
     '  start|stop)' \
     '    for target in "${targets[@]}"; do' \
     '      if [[ "$verb:$target" == "${STUB_REJECT_REQUEST:-}" ]]; then' \
@@ -62,8 +64,9 @@ no_start_requested() {
 }
 
 seed_stop_cleanup() {
-  mkdir -p "${DNSDIR}"
+  mkdir -p "${DNSDIR}" "$(dirname "${DROPIN}")"
   touch "${DNSDIR}"/{ceralive-portal,unrelated}.conf
+  printf '[Socket]\nBindToDevice=wlp1s0\n' >"${DROPIN}"
   printf 'portal-active\n' >"$(state_file portal-active)"
   printf 'force-portal\n' >"$(state_file force-portal)"
 }
@@ -199,6 +202,7 @@ check_provision_stop() {
   [[ "${manual_jobs}" == $'job async stop ceralive-portal.socket\njob async stop ceralive-portal@*.service\njob async start ceralive.service' ]] &&
     pass "manual unit stop requests both portal stops before CeraUI start" || fail "manual unit stop requests both portal stops before CeraUI start"
   check_stop_dns "manual unit stop"
+  [ ! -e "${DROPIN}" ] && pass "manual unit stop removes the socket binding" || fail "manual unit stop removes the socket binding"
   manual_cleanup_precedes_start &&
     pass "manual DNS cleanup and AP request precede CeraUI start" || fail "manual DNS cleanup and AP request precede CeraUI start"
   check_stop_nm_ledger "manual unit stop"
@@ -227,6 +231,7 @@ check_provision_stop() {
   ! called 'job blocking stop ' && pass "unit shutdown does not request blocking stops" || fail "unit shutdown does not request blocking stops"
   check_stop_nm_ledger "unit shutdown after AP timeout" timed-out
   check_stop_dns "unit shutdown"
+  [ ! -e "${DROPIN}" ] && pass "unit shutdown removes the socket binding" || fail "unit shutdown removes the socket binding"
   stop_markers_retained &&
     pass "unit shutdown retains provisioning flags" || fail "unit shutdown retains provisioning flags"
 

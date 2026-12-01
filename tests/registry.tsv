@@ -40,6 +40,7 @@ tests/generate-dev-rauc-pki.sh	tool	support	default-fixture	materializes the ign
 # --- bats suites (run order) ---------------------------------------------
 tests/image-route.bats	bats	unit	default-bats	offline image profile, bounded transport, sealed authentication and measurement-purpose contracts
 tests/image_route_test.py	tool	unit	invoked-by-suite	artifact framing and capsule contracts driven by image-route.bats
+tests/kernel_slot_parity_test.py	tool	unit	invoked-by-suite	unprivileged real parity admission of both kernel return slots driven by image-route.bats
 tests/image_profile_test.py	tool	unit	invoked-by-suite	Python-child launcher and resource admission contracts driven by image-route.bats
 tests/qemu_launch_test.py	tool	unit	invoked-by-suite	headless VM launch and terminal isolation contracts driven by image-route.bats
 tests/container_engine_test.py	tool	unit	invoked-by-suite	system container socket and host isolation contracts driven by image-route.bats
@@ -140,6 +141,14 @@ tests/data-persistence-public-symlink.test.sh	shell	unit	default-shell	the /data
 tests/resolv-conf-symlink.test.sh	shell	unit	default-shell	/etc/resolv.conf ends up the systemd-resolved stub symlink
 tests/resolv-conf-bind-mount.test.sh	shell	unit	default-shell	the resolv.conf bind-mount variant of the same contract
 tests/interface-naming-path-match.test.sh	shell	unit	default-shell	.link Path= matches on both the retired-vendor and mainline ID_PATH spellings
+tests/wifi-select.test.sh	shell	unit	default-shell	offline physical Wi-Fi roster, AP ordering, and PHY identity and activity checks
+tests/lib/wifi-select-cli.sh	helper	support	invoked-by-suite	NetworkManager and udev command fixtures for wifi-select.test.sh
+tests/lib/wifi-select-fixture.sh	helper	support	invoked-by-suite	synthetic netdev and NM object builders for wifi-select.test.sh
+tests/lib/wifi-select-sampling-cases.sh	helper	support	invoked-by-suite	activation and kernel sampling cases for wifi-select.test.sh
+tests/parity-wlan-rule.test.sh	shell	unit	default-shell	rootfs parity rejects image Wi-Fi naming and checks the board Ethernet and USB73 bytes
+tests/parity-smoke.test.sh	shell	unit	default-shell	STATIC and stubbed LIVE parity bind the selected board and reject incomplete ownership input
+tests/parity-input-links.test.sh	shell	unit	default-shell	rootfs parity input resolution and stubbed transport preserve image-rooted link behavior
+tests/lib/parity-fixture.bash	helper	support	invoked-by-suite	private rootfs and stubbed SSH transport for parity suites
 tests/board-quirk-udev-rules.test.sh	shell	unit	default-shell	the board-manifest-gated M.2 SIM quirk rows reach the LIVE ./build writer via the QUIRKS_* -> CERALIVE_BOARD_QUIRKS -> PassEnvironment plumbing, and reach ONLY boards that declare the quirk
 mkosi/customize/test-quirks.sh	shell	unit	default-shell	hermetic dispatch_quirks unit test: usb_power_optimization + m2_modem_sim_workaround handlers invoked, hdmi_input_emi_shield logged-deferred with no handler, unknown quirk warns-and-continues (exit 0)
 tests/apt-preferences-baked.test.sh	shell	unit	default-shell	the origin-990 apt pin is baked identically on both tracks

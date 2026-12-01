@@ -258,6 +258,15 @@ reject_hardware_fixture() {
   [[ "$output" == *"interfaces"* ]]
 }
 
+@test "invalid: board cannot assign a Wi-Fi naming role" {
+  local legacy="$BATS_TEST_TMPDIR/legacy-naming.yaml"
+  cp "$FIXTURES/valid-board-interfaces.yaml" "$legacy"
+  printf '  wlan0: platform-fe170000.pcie-pci-0002:21:00.0\n' >>"$legacy"
+  run validate_manifest "$legacy" "$BOARD_SCHEMA"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"interfaces"* && "$output" == *"wlan0"* ]]
+}
+
 # ===========================================================================
 # 4. Resolver merge-precedence — family defaults survive, board fields apply.
 # ===========================================================================
@@ -319,7 +328,7 @@ YAML
   mkdir -p "$stub/manifests/boards" "$stub/manifests/families" \
            "$stub/manifests/schema" "$stub/lib/shared"
   cp "$COMMON_SH" "$RESOLVE_SH" "$RESOLVE_PY" "$stub/lib/"
-  cp "$VERSIONS_LIB_SH" "$LOG_LIB_SH" "$stub/lib/shared/"
+  cp "$VERSIONS_LIB_SH" "$LOG_LIB_SH" "$LIB_DIR/shared/manifest-param-lib.sh" "$stub/lib/shared/"
   # Permissive schemas isolate the defer mechanism from field-shape rules.
   echo '{"type":"object"}' > "$stub/manifests/schema/board.schema.json"
   echo '{"type":"object"}' > "$stub/manifests/schema/family.schema.json"
@@ -344,7 +353,7 @@ YAML
   mkdir -p "$stub/manifests/boards" "$stub/manifests/families" \
            "$stub/manifests/schema" "$stub/lib/shared"
   cp "$COMMON_SH" "$RESOLVE_SH" "$RESOLVE_PY" "$stub/lib/"
-  cp "$VERSIONS_LIB_SH" "$LOG_LIB_SH" "$stub/lib/shared/"
+  cp "$VERSIONS_LIB_SH" "$LOG_LIB_SH" "$LIB_DIR/shared/manifest-param-lib.sh" "$stub/lib/shared/"
   echo '{"type":"object"}' > "$stub/manifests/schema/board.schema.json"
   echo '{"type":"object"}' > "$stub/manifests/schema/family.schema.json"
   cat > "$stub/manifests/families/pinfam.yaml" <<'YAML'

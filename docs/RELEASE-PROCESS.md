@@ -167,7 +167,7 @@ verify each uncompressed raw, then seal + upload one immutable artifact per boar
         ▼  (MANUAL from here down — no automated hardware gate)
 operator flashes the compressed candidate with verify-and-flash-candidate.sh and
 hand-tests it on a REAL RK3588 (realhw-suite.sh: boot/service,
-encode-path init, dev-loop sanity, RAUC A/B rollback)
+encode-path init, dev-loop sanity, RAUC A/B rollback), then revokes bench access
         │
         ▼  (once the operator confirms the hand-test is green)
 owner approves publish-release.yml for the hand-tested candidate run
@@ -199,12 +199,17 @@ update path; `rauc-hawkbit-updater` is disabled and masked on the new image.
 Use `YYYY.M.P`, where `YYYY.M` is the UTC month of the candidate build and `P`
 is one above the highest patch ever used in that month on **any channel and
 either board**, including private drill releases. If that month has no previous
-release, start at `P = 0`. The October 2026 inventory gives `2026.10.99` as the
-next version; a new month starts at patch zero. Inventory both
-`releases/<board>/` prefixes with
-`bash ci/publish-release.sh prune --board <board> --channel-family --dry-run`,
-or review existing pointer and channel-marker versions. Never reuse a patch
-because its release was pruned.
+release, start at `P = 0`. Establish the high-water mark from the full release
+record for both boards and every channel: list each `releases/<board>/` prefix,
+read every stable, beta and drill pointer and channel marker, and include drill
+versions that were never promoted. The
+`publish-release.sh prune --dry-run` output is only a deletion plan. It omits
+retained versions, currently referenced versions, and anything already pruned,
+and pointers and markers alone are partial. No single service records every
+allocation, so do not treat any one listing as authoritative. If the high-water
+mark cannot be established from the available records, fail closed: do not
+build, tag or assign a version. Never reuse a patch because its release was
+pruned.
 
 For a tag build, `vYYYY.M.P` supplies `CERALIVE_OS_RELEASE_VERSION` after removing
 the leading `v`. For a `release/**` branch push, the repository Actions variable
@@ -330,9 +335,17 @@ Rock 5B+ or Orange Pi 5 Plus before a manual release, using
 the bench flash-and-verify tool (`ci/verify-and-flash-candidate.sh`) plus the
 acceptance suite (`tests/realhw-suite.sh`). The candidate artifact carries the
    xz-compressed raw image, SHA-256 records for both its compressed transport and
-   decompressed bytes, the production bundle, keyring, the hash-pinned Maskrom
-loader, and the candidate commit — everything the operator needs to flash and
-validate the exact bytes that could ship.
+   decompressed bytes, the production and rollback-probe bundles, the keyring,
+   the hash-pinned Maskrom loader, and the candidate-bound `dev-debs/` package.
+   The artifact name ties these bytes to the board and commit. The operator
+   supplies the separate bench and access inputs in [runner setup §8](../ci/runner-setup.md).
+
+**Orange Pi 5 Plus qualification still requires a fresh physical run.** Before
+any loader transfer, including recovery, require a fresh, exact Orange candidate
+carrying the approved Orange loader and a verifier that independently checks the
+loader bytes against the Orange board pin. Do not transfer an older artifact's
+Rock loader, even if its checksum matches the artifact metadata. A source fix
+does not replace physical and cleanup evidence.
 
 Steps, in order:
 
@@ -346,10 +359,16 @@ Steps, in order:
    no pre-flash SSH session, password, or power helper is required. Before reset,
    read the exact candidate sector range into a
    private file, verify its size and SHA-256, and refuse to boot on any mismatch.
-   The board must enumerate as the only RK3588 USB target and its canonical
-   VID/PID/`LocationID` hash must match the approved Rock 5B+ fixture before
-   loader transfer. The initial `rkdeveloptool db` is isolated under a pinned
-   leader in an owned process group and limited by a monotonic 15-second budget.
+   Use the approved fixture for the board under test: the Rock 5B+ fixture for
+   `--board rock-5b-plus`, or the Orange Pi 5 Plus fixture for
+   `--board orange-pi-5-plus`. Both share the RK3588 VID/PID (`0x2207`/`0x350b`),
+   which cannot distinguish the boards. Before loader transfer the verifier
+   requires exactly one Maskrom target and compares the SHA-256 of its canonical
+   `Vid=0x2207,Pid=0x350b,LocationID=<id> Maskrom` identity with the matching
+   fixture's `--expected-maskrom-id-sha256`. This checks the approved USB
+   location; the artifact's board ID, DTB and RAUC compatible string are checked
+   separately against `--board`. The initial `rkdeveloptool db` is isolated
+   under a pinned leader in an owned process group with a monotonic 15-second budget.
    Timeout or interruption sends TERM to the group, waits one second, sends KILL
    to survivors, reaps the leader, and fails unless no group member or zombie
    remains. A clean command exit starts a
@@ -394,16 +413,17 @@ Steps, in order:
    - **RAUC A/B rollback** ([`tests/rauc-rollback.sh`](../tests/rauc-rollback.sh))
      — the same rollback proof described in §8, run live against real
      silicon rather than the mock harness.
-4. **Access cleanup and evidence upload** — an `always()` step removes the exact
-   run-local authorized-key line and marker, proves both absent, deletes the
-   private key, and records a cleanup receipt. If cleanup cannot run, the
+4. **Access cleanup and evidence** — the operator runs
+   `ci/revoke-ephemeral-ssh.sh` even if the suite fails, then deletes the local
+   private key. The script proves the run-local authorized-key line and markers
+   are gone and records a cleanup receipt. If cleanup cannot run, the
    server-enforced key expiry bounds access, and any later boot without a one-use
    marker armed by the authenticated RAUC harness revokes the key before sshd.
-   Evidence includes candidate identity,
-   artifact digest, UART log, suite logs, and the receipt for 14 days.
+   Save the candidate identity, artifact digest, UART log, suite logs, and
+   cleanup receipt with the bench record; the build workflow does not upload them.
 
-A release only proceeds past this job if all four sub-harnesses pass on the
-physical board. There is no bypass.
+A release may proceed only after all four sub-harnesses pass on the physical
+board and cleanup is recorded. A successful build job is not that proof.
 
 ---
 
@@ -424,15 +444,16 @@ owner-confirmed operations; file changes alone do not prove isolation.
 See [CI security](agents/ci-security.md) for the exact registration contract,
 owner admission conditions, probes and sole-admin checklist.
 
-The real build is:
+The production invocation is the protected workflow step, not a local
+`./build`. That step sets `CERALIVE_BUILD_MODE=production` and
+`CERALIVE_REQUIRE_KERNEL_APT=1`, materializes the release PKI and the first-party
+credentials from secrets, and runs `./build "${CERALIVE_RELEASE_BOARD}" --release`
+for each matrix board. The `--release` flag alone does not enable production
+mode; a bare local `./build <board>` is a development build with development PKI
+defaults and is not a release candidate. Do not copy the workflow environment
+into an interactive shell.
 
-```bash
-./build rock-5b-plus
-# The other matrix job runs:
-./build orange-pi-5-plus
-```
-
-which execs [`lib/orchestrate.sh`](../lib/orchestrate.sh) through its
+That command execs [`lib/orchestrate.sh`](../lib/orchestrate.sh) through its
 staged pipeline (resolve manifest → fetch `.deb`s → validate → mkosi → assemble
 disk → write the bootloader gap → emit the signed `.raucb`). See
 [`docs/DEVICE-BRINGUP.md`](DEVICE-BRINGUP.md) §2 for the full stage list and
@@ -542,13 +563,17 @@ cache inside one privilege domain instead (see
 domain"). Image outputs,
 `.staging`, QEMU state, apt credentials, and release artifacts are not cache
 inputs. These steps are guarded to release pushes/tags, and the trust-input
-step remains after cache restore and builder preparation; the production build,
-candidate contents, and required real-HW workflow call are unchanged. Candidate
-sealing uses the post-verification xz step described above.
+step remains after cache restore and builder preparation; the production build
+and candidate contents are unchanged, and neither release workflow runs or calls
+a real-hardware job. Candidate sealing uses the post-verification xz step
+described above.
 
-Fetching the five first-party `.deb`s (`libsrt1.5-ceralive`, `cerastream`,
-`gstreamer1.0-libuvcsrc`, `ceralive-device`, `srtla`) from `apt.ceralive.tv` needs a GPG-verified,
-mTLS-authenticated apt source — the exact credential contract is
+Fetching the first-party `.deb`s from `apt.ceralive.tv` needs a GPG-verified,
+mTLS-authenticated apt source: the five CeraLive runtime packages
+(`libsrt1.5-ceralive`, `cerastream`, `gstreamer1.0-libuvcsrc`,
+`ceralive-device`, `srtla`) plus the ModemManager closure and its support and
+credentials companions, exactly the set in `FIRST_PARTY_APT_PKGS`. The exact
+credential contract is
 `APT_GPG_PUBLIC_B64` / `APT_CLIENT_CRT_B64` / `APT_CLIENT_KEY_B64` in
 [`lib/fetch-debs.sh`](../lib/fetch-debs.sh) `fetch_first_party()`
 (lines ~518-637). **Section 7 below is the full rotation runbook for these
@@ -830,6 +855,10 @@ workflow or candidate-selection authority.
 For an explicitly authorized legacy consumer, publish a bundle pair manually
 from the exact candidate artifact that passed physical hardware. New capable
 devices use the signed image-channel publisher below instead.
+This is the manual immutable-pair recipe. The GitHub ZIP digest check below
+binds the downloaded artifact archive to the candidate run; it is not the
+signed-channel workflow. The signed-channel publisher validates the member
+hashes it downloads.
 Do not select a local build by timestamp or "newest" ordering. The candidate
 contains the production bundle's original release filename and checksum; the
 GitHub artifact API binds that candidate to the successful run and merge SHA.
@@ -966,8 +995,8 @@ unusable command. The advisory is an observation, not approval: review the
 signed pointer before dispatch, and re-observe if the workflow refuses drift.
 
 A release-candidate archive must include `good.raucb`, both transport checksums,
-`raw.sha256`, `packages.lock.json` and `kernel-artifact.json`. Current `.raw.zst` candidates are decoded
-and recompressed to actual xz; earlier `.raw.xz` candidates are copied. In both
+`raw.sha256`, `packages.lock.json` and `kernel-artifact.json`. Current `.raw.xz` candidates are copied as they
+are; earlier `.raw.zst` candidates are decoded and recompressed to actual xz. In both
 cases the bytes after decompression must match the
 original raw SHA. The publisher independently rechecks both file hashes and
 pins `min_ceraui_version` from the repo-local CeraUI version registry. If the
@@ -1266,10 +1295,12 @@ contract held for this specific rollout, not re-deriving it from scratch.
 ## 7. Runbook: rotating the apt.ceralive.tv build credentials
 
 Scope: `APT_GPG_PUBLIC_B64`, `APT_CLIENT_CRT_B64`, `APT_CLIENT_KEY_B64` — the
-three secrets `fetch-debs.sh::fetch_first_party()` needs to pull the five
-first-party `.deb`s (`libsrt1.5-ceralive`, `cerastream`,
-`gstreamer1.0-libuvcsrc`, `ceralive-device`, `srtla`) from
-`apt.ceralive.tv` during a real (non-`DRY_RUN`) build.
+three secrets `fetch-debs.sh::fetch_first_party()` needs to pull the
+first-party `.deb`s from `apt.ceralive.tv` during a real (non-`DRY_RUN`) build:
+the five CeraLive runtime packages (`libsrt1.5-ceralive`, `cerastream`,
+`gstreamer1.0-libuvcsrc`, `ceralive-device`, `srtla`) plus the ModemManager
+closure and its support and credentials companions, exactly the set in
+`FIRST_PARTY_APT_PKGS`.
 The image's APT-source writer is
 [`mkosi/customize/apt-ceralive-repo.sh`](../mkosi/customize/apt-ceralive-repo.sh),
 which configures the image's own authenticated source. The new runtime image
@@ -1287,10 +1318,12 @@ to the `apt.ceralive.tv` package feed. Don't conflate the two.
 
 `v2-ci.yml`'s build-matrix job runs `DRY_RUN=1` specifically so it never needs
 these values (its own header comment says so: "No secrets are referenced"). The
-protected `release.yml` candidate job injects them from GitHub Actions secrets
-for release pushes/tags. The operator's bench flash-and-verify tool
-(`verify-and-flash-candidate.sh`) takes the board address/port, stable UART path,
-approved Maskrom USB identity hash, and absolute path to the mode-`0600`
+protected release candidate workflow (`release.yml` calling
+`release-candidate-build.yml`) reads them from repository Actions secrets for
+release pushes/tags. The operator's bench flash-and-verify tool
+(`verify-and-flash-candidate.sh`) takes the board IP (bench SSH uses port `22`),
+stable UART path, approved Maskrom USB identity hash for that board's fixture,
+and absolute path to the mode-`0600`
 host-local UART signing key as its own inputs. The verifier rejects
 that key before USB access unless its derived public key equals the verifier baked
 into the candidate. SSH is fixed to root. Loader
@@ -1299,12 +1332,14 @@ and revoked per run; it is neither a runner variable nor a stored secret.
 The release workflow keeps the values env-only and materializes them after cache restore; they are never
 part of a cache key or Docker build context.
 
-For any additional authenticated build path, store these three values as
-**GitHub Actions encrypted repository secrets** (`Settings → Secrets and
-variables → Actions → Repository secrets`), scoped to an environment
-(`production`) with required reviewers, exactly the way `fetch-debs.sh`
-expects to consume them (env-only, base64-encoded, never written to disk
-outside the isolated per-run apt state dir).
+The current candidate build reads these three values as repository Actions
+secrets from the reusable `release-candidate-build.yml` job, which has no
+separate approval environment. Publication uses the owner-approved `release`
+environment and kernel release uses `kernel-release`. These are distinct scopes: do not describe
+build credentials as `production` environment secrets, and do not move them into
+an environment without changing the workflow. Any additional authenticated build
+path must keep the contract `fetch-debs.sh` expects: env-only, base64-encoded,
+never written to disk outside the isolated per-run apt state dir.
 
 ### Half-supplied-pair-is-fatal behavior
 
@@ -1324,9 +1359,9 @@ build loudly** — never a silent skip, never a fallback to an unauthenticated
 fetch. Setting **neither** is a valid, supported state (the build proceeds
 without mTLS, GPG-only — e.g. for a package feed that doesn't require client
 certs); setting **exactly one** is always a hard error. `APT_GPG_PUBLIC_B64` is
-independent of the mTLS pair: without it, `fetch-debs.sh` auto-enables
-`DRY_RUN` (no credential to do a GPG-verified fetch with) rather than
-attempting an unverified download — see `main()` line ~671-676.
+independent of the mTLS pair. Without it, a normal fetch defaults to plan-only.
+A production fetch or one that requires the APT kernel fails on missing
+credentials instead. Neither attempts an unverified download.
 
 ### Rotation procedure
 
@@ -1352,21 +1387,49 @@ attempting an unverified download — see `main()` line ~671-676.
    `gpg` or `file` for this conversion.
 3. **Update wherever the current values are stored** — today, that means every
    place a human or private CI job keeps them (local `.env`, a secrets
-   manager, or GitHub repository secrets once §5's future CI job lands). Set
-   all three (or leave the mTLS pair both-unset) — never touch only one of
+   manager, or GitHub repository secrets, which the protected release workflow's
+   candidate job already reads). Set all three, or leave the mTLS pair both
+   unset; never touch only one of
    `APT_CLIENT_CRT_B64`/`APT_CLIENT_KEY_B64` in isolation, or the next build
    fails the half-supplied-pair guard.
 4. **Verify with a real (non-`DRY_RUN`) fetch** before relying on the new
-   credentials for a release build:
+   credentials for a release build. An owner-approved standalone fetch is not a
+   release gate. If one is needed, set `family_manifest` to the selected family
+   manifest and `verification_root` to an approved scratch directory with room
+   for the downloads. Use a private destination and scope its cleanup to that run:
    ```bash
-   DEST=/tmp/fetch-verify \
-   APT_GPG_PUBLIC_B64="${APT_GPG_PUBLIC_B64}" \
-   APT_CLIENT_CRT_B64="${APT_CLIENT_CRT_B64}" \
-   APT_CLIENT_KEY_B64="${APT_CLIENT_KEY_B64}" \
-   ./lib/fetch-debs.sh --family manifests/families/<family>.yaml
+   (
+     set +x
+     umask 077
+     : "${APT_GPG_PUBLIC_B64:?load the current repository keyring}" \
+       "${family_manifest:?select a family manifest}" \
+       "${verification_root:?select an approved scratch directory}"
+     dest="$(mktemp -d -- "$verification_root/apt-check.XXXXXXXX")" || exit 1
+     trap 'status=$?; if ! rm -rf -- "$dest"; then
+       printf "Could not remove private APT scratch: %s\n" "$dest" >&2
+       exit 1
+     fi; exit "$status"' EXIT
+     DRY_RUN= CERALIVE_SEALED_INPUTS= CERALIVE_FIRST_PARTY_LOCAL_DEBS_DIR= \
+     APT_GPG_PUBLIC_B64="$APT_GPG_PUBLIC_B64" \
+     APT_CLIENT_CRT_B64="${APT_CLIENT_CRT_B64:-}" \
+     APT_CLIENT_KEY_B64="${APT_CLIENT_KEY_B64:-}" \
+     ./lib/fetch-debs.sh --family "$family_manifest" --dest "$dest"
+   )
    ```
-   A successful run logs `first-party: staged 4 .deb(s) from
-   https://apt.ceralive.tv/...`. Any GPG/mTLS mismatch fails loudly at
+   Require a successful authenticated fetch against the intended first-party
+   origin. A `dry_run=1` run or a sealed/local package replay is not evidence.
+   When verifying a new mTLS pair, load both values before running the check.
+   `mktemp -d` creates a mode-0700 directory. The fetch decodes the credentials
+   under `<DEST>/debs/.apt-state-firstparty/`: `certs/client.crt` (0644),
+   `certs/client.key` (0600, or 0400 when the apt sandbox user takes it),
+   `ceralive-archive-keyring.gpg` (0644), `ceralive-archive-keyring.raw`,
+   `ceralive.sources`, plus its `lists/` and `cache/`. Treat that tree as secret,
+   never print or copy those files, and remove it with the scoped trap.
+   If cleanup fails, restrict access to the reported scratch path and
+   resolve the cleanup failure before treating the check as complete.
+   A successful run logs `first-party: staged <count> .deb(s) from
+   https://apt.ceralive.tv/...`, where `<count>` is the number of entries in
+   `FIRST_PARTY_APT_PKGS` (16 today). Any GPG/mTLS mismatch fails loudly at
    `apt-get update`/`download`, not silently.
 5. **Revoke the old credential set** at the source of truth once every build
    host/CI job that used it has confirmed the new one works — there is no

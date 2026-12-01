@@ -2,11 +2,11 @@
 #
 # realhw-suite.sh — Stage 6 CONSOLIDATED real-HW RK3588 smoke suite.
 #
-# THE single CI-invokable acceptance gate. It does NOT reimplement any check; it
+# The consolidated acceptance gate. It does NOT reimplement any check; it
 # ORCHESTRATES the harnesses Stages 1–4 already built, runs them in sequence with
 # clear section headers, aggregates PASS/FAIL/SKIP, and emits ONE pass/fail signal
-# plus an evidence bundle. This is what the self-hosted `ceralive-rk3588` runner
-# (task 37) invokes only through the candidate-bound release workflow.
+# plus an evidence bundle. The operator runs LIVE against the exact candidate
+# on the bench; the release candidate workflow only builds the artifact.
 #
 # FOUR SECTIONS (each a thin wrapper over an existing tool — no logic duplicated):
 #
@@ -40,7 +40,7 @@
 #   MOCK  — MOCK=1, or no BOARD_IP. Proves the suite + each sub-harness OFFLINE
 #           path with the SAME structure + exit semantics as LIVE. MUST-NOT: a
 #           MOCK pass is NOT accepted as the RK3588 rollback proof — the on-silicon
-#           run on the self-hosted runner remains required.
+#           run on the operator bench remains required.
 #
 # ---------------------------------------------------------------------------
 # ENV
@@ -197,7 +197,8 @@ build_mock_fixtures() {
   local tmp; tmp="$(mktemp -d)"; CLEANUP_DIRS+=("${tmp}")
   local root="${tmp}/rootfs" b svc g
   mkdir -p \
-    "${root}/usr/bin" "${root}/var/lib/dpkg" "${root}/etc/systemd/system" \
+    "${root}/usr/bin" "${root}/var/lib/dpkg/info" "${root}/etc/systemd/system" \
+    "${root}/usr/lib/systemd/system" \
     "${root}/etc/systemd/system/multi-user.target.wants" "${root}/etc/systemd/network" \
     "${root}/etc/iproute2" "${root}/etc/udev/rules.d" "${root}/etc/apt/sources.list.d" \
     "${root}/etc/dhcp/dhclient-exit-hooks.d" "${root}/etc/NetworkManager/dispatcher.d"
@@ -220,8 +221,9 @@ build_mock_fixtures() {
   ln -s ../ceralive.service "${root}/etc/systemd/system/multi-user.target.wants/ceralive.service"
   # D. the retired SRTLA source-policy routing assets stay absent
   printf '255\tlocal\n254\tmain\n253\tdefault\n' > "${root}/etc/iproute2/rt_tables"
-  printf '[Match]\nType=wlan\n[Link]\nName=wlan0\n' \
-    >"${root}/etc/systemd/network/10-ceralive-wlan0.link"
+  # shellcheck source=tests/manifest-helpers.bash
+  source "${HERE}/manifest-helpers.bash"
+  make_naming_tree "${root}" "${BOARD}"
   # E. udev (video4linux satisfies the hdmi quirk) + apt sources
   printf 'SUBSYSTEM=="video4linux", GROUP="video"\nSUBSYSTEM=="usb", TAG+="ceralive"\n# QUIRK m2_modem_sim_workaround — force ModemManager probe for M.2 modems\nSUBSYSTEM=="usb", ATTRS{idVendor}=="2c7c", ENV{ID_MM_DEVICE_PROCESS}="1"\n' \
     > "${root}/etc/udev/rules.d/99-ceralive-hardware.rules"

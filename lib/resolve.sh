@@ -48,6 +48,8 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${HERE}/common.sh"
 # shellcheck source=lib/shared/versions-lib.sh
 source "${HERE}/shared/versions-lib.sh"
+# shellcheck source=lib/shared/manifest-param-lib.sh
+source "${HERE}/shared/manifest-param-lib.sh"
 
 # ---------------------------------------------------------------------------
 # Locations (HERE = lib).
@@ -77,7 +79,7 @@ DEFAULT_KERNEL_VARIANT="default"
 # ---------------------------------------------------------------------------
 resolve_pins() {
   local val="$1" key pin
-  while [[ "$val" =~ @versions:([A-Za-z0-9._-]+) ]]; do
+  while manifest_param_has_pin "$val"; do
     key="${BASH_REMATCH[1]}"
     pin="$(get_pin "$key")"
     [[ -n "$pin" ]] || die "manifest defers to versions.yaml pin '${key}' but it is absent/empty in ${VERSIONS_YAML}"
@@ -208,7 +210,7 @@ resolve() {
   # resolve_pins' die() runs in a command substitution, so its exit cannot abort
   # the parent: the explicit status check below is what propagates the failure.
   local key rest resolved
-  while IFS=$'\t' read -r key rest; do
+  while read_manifest_param key rest; do
     [[ -n "$key" ]] || continue
     if ! resolved="$(resolve_pins "$rest")"; then
       die "failed to resolve versions.yaml defer token in '${key}' for board '${board}'"

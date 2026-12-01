@@ -36,12 +36,11 @@ log() { logger -t "${PROG}" -- "$*" 2>/dev/null || true; }
 # --- config / test seams (overridable for the offline proof harness) ----------
 NMCLI="${NMCLI:-nmcli}"
 SYSTEMD_RUN="${SYSTEMD_RUN:-systemd-run}"
-AP_IFACE="${CERALIVE_AP_IFACE:-wlan0}"
 PROVISION_BIN="${CERALIVE_PROVISION_BIN:-/usr/local/sbin/ceralive-provision}"
 USER_CON_NAME="${CERALIVE_USER_CON_NAME:-ceralive-wifi}"
 
 STATE_DIR="${CERALIVE_PROVISION_STATE_DIR:-/data/ceralive/provision}"
-ACTIVE_FLAG="${CERALIVE_PROVISION_ACTIVE_FLAG:-${STATE_DIR}/portal-active}"
+ACTIVE_FLAG="${CERALIVE_PROVISION_ACTIVE_FLAG:-/run/ceralive/provision/portal-active}"
 SCAN_CACHE="${CERALIVE_PROVISION_SCAN_CACHE:-${STATE_DIR}/scan.txt}"
 ERROR_MARKER="${CERALIVE_PROVISION_ERROR_MARKER:-${STATE_DIR}/last-error}"
 HOSTNAME_FILE="${CERALIVE_HOSTNAME_FILE:-/etc/hostname}"
@@ -297,14 +296,15 @@ HTML
 # Fixed con-name → retries overwrite cleanly; counted by the provision trigger so the
 # portal stays down on the next boot once a profile exists (EC4).
 write_user_profile() {
+  # No interface pin: the radio's name is not fixed on this image.
   local ssid="$1" psk="$2"
   "${NMCLI}" connection delete "${USER_CON_NAME}" >/dev/null 2>&1 || true
   if [ -n "${psk}" ]; then
-    "${NMCLI}" connection add type wifi con-name "${USER_CON_NAME}" ifname "${AP_IFACE}" \
+    "${NMCLI}" connection add type wifi con-name "${USER_CON_NAME}" ifname '*' \
       ssid "${ssid}" autoconnect yes \
       wifi-sec.key-mgmt wpa-psk wifi-sec.psk "${psk}"
   else
-    "${NMCLI}" connection add type wifi con-name "${USER_CON_NAME}" ifname "${AP_IFACE}" \
+    "${NMCLI}" connection add type wifi con-name "${USER_CON_NAME}" ifname '*' \
       ssid "${ssid}" autoconnect yes
   fi
 }

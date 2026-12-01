@@ -20,7 +20,8 @@ debugging the portal on hardware).
 | `ceralive-portal@.service` | `/etc/systemd/system/` | Per-connection handler instance |
 | `brand/ceralive-mark-small-dark.svg` | `/usr/share/ceralive/brand/ceralive-mark-small-dark.svg` | Vendored CeraLive mark for the dark Ground Control page |
 
-All six are installed by `customize/postinst-lib.sh::setup_provisioning` (single
+`ceralive-wifi-select.sh` is installed beside them as `/usr/local/sbin/ceralive-wifi-select`.
+All are installed by `customize/postinst-lib.sh::setup_provisioning` (single
 source of truth — no inline twin in `mkosi.postinst.chroot`). Only
 `ceralive-provision.service` is enabled at boot; the portal socket + template are
 started/stopped imperatively by `ceralive-provision`.
@@ -32,10 +33,14 @@ All under `/data/ceralive/provision/`:
 | File | Meaning |
 |------|---------|
 | `force-portal` | Factory-reset re-trigger flag — start the portal even when profiles exist |
-| `portal-active` | Written while the AP is up; `key=value` (`ssid`, `gateway`, `iface`, `con`, `user_con`) |
 | `teardown-requested` | Out-of-band teardown request honored at next service start |
 | `scan.txt` | Cached visible SSIDs (one per line), scanned **before** the AP came up |
 | `last-error` | After a failed join: `ssid=<name>` + `reason=auth_or_timeout` — shown by the portal |
+
+The `portal-active` marker is boot-local, at `/run/ceralive/provision/portal-active`: it
+names a live radio. It is written while the AP is up, `key=value` (`ssid`, `gateway`,
+`iface`, `boot_id`, `con`, `user_con`), and read by the portal, teardown and hostname
+selection (which excludes only that interface and address pair, for this boot).
 
 The WiFi credentials themselves are **never** written here — they go only into
 NetworkManager's own `system-connections` store (`/etc/NetworkManager/system-connections`,
@@ -56,7 +61,19 @@ static `Condition`):
 
 The device's own `ceralive-ap` profile is excluded from the stored-profile count.
 
+Before this check, `start` repairs one older profile. Images before the naming change
+saved the setup network tied to `wlan0`. A profile matches when it is named `ceralive-wifi`,
+is an infrastructure open or `wpa-psk` network whose SSID differs from that name, is pinned
+to `wlan0`, and has no MAC pin or BSSID restriction. When exactly one profile matches, its
+interface pin is cleared. Nothing else is modified. A network whose SSID is literally
+`ceralive-wifi` is left alone: it cannot be told apart from one CeraUI saved.
+
 ## Bring-up (`bring_up_ap`)
+
+**Radio:** no interface name is assumed. A re-arm keeps the radio in the marker; otherwise
+the first line of `ceralive-wifi-select ap-radios` is used (`CERALIVE_AP_IFACE` overrides it
+in tests). With no eligible radio, nothing starts and CeraUI keeps running. Only that one
+radio is tried.
 
 1. **Scan + cache** visible SSIDs to `scan.txt`. A single radio cannot scan while in AP
    mode, so this must happen *before* the AP is up.
@@ -67,7 +84,16 @@ The device's own `ceralive-ap` profile is excluded from the stored-profile count
 3. **AP up**: NM-native AP (`802-11-wireless.mode ap` + `ipv4.method shared`), SSID
    `CeraLive-Setup-<short-id>`, passphrase `ceralive-setup`, gateway `192.168.42.1/24`.
 4. **Port-80 handoff**: `systemctl stop ceralive.service` (frees `0.0.0.0:80`) →
-   `systemctl start ceralive-portal.socket` (binds `192.168.42.1:80`).
+   write `/run/systemd/system/ceralive-portal.socket.d/10-bind.conf` with
+   `BindToDevice=<radio>`, `daemon-reload`, then `systemctl start ceralive-portal.socket`
+   (binds `192.168.42.1:80` on that radio only). The socket unit has no static device and
+   does not start without the drop-in.
+
+If creating or activating the AP fails, or the socket is not active afterwards, the AP,
+marker, drop-in and DNS capture are removed and CeraUI is started again.
+
+Interrupted or overlapping setup runs get no extra handling: there are no ownership
+receipts, staged profiles or time budgets.
 
 ## The captive page (`ceralive-portal.sh`)
 
@@ -105,12 +131,13 @@ release; source tests do not qualify a built or booted image.
 
 ## Credential handoff (the captive-portal handoff problem)
 
-Joining the target network means switching `wlan0` from AP to client mode, which drops
+Joining the target network means switching the radio from AP to client mode, which drops
 the operator's connection to the portal. So the join must be **detached** from the HTTP
 request:
 
 1. The `POST` handler writes the user's profile: `nmcli connection add … con-name
-   ceralive-wifi … wifi-sec.psk <psk>` (credentials → NM storage only). The PSK is passed
+   ceralive-wifi ifname '*' … wifi-sec.psk <psk>` (no radio-name pin; credentials → NM
+   storage only). The PSK is passed
    as quoted argv, never via a shell string or a file.
 2. It answers the browser, then fires a detached worker in its own transient unit:
    `systemd-run --no-block --collect --unit=ceralive-provision-connect
@@ -137,15 +164,15 @@ request:
 
 Two teardown entry points:
 
-- **`connect` success** → `teardown_ap` with **keep-link** (does *not* `device disconnect
-  wlan0`; it is carrying the freshly-joined client connection).
+- **`connect` success** → `teardown_ap` with **keep-link** (does *not* `device disconnect`
+  the radio; it is carrying the freshly-joined client connection).
 - **`ceralive-provision teardown`** (verb) or a `teardown-requested` flag → `teardown_ap`
-  also releases `wlan0` (no client connection in this path) and clears the
+  also releases the marker's radio (no client connection in this path) and clears the
   portal-active + force flags.
 
 The unit remains active after a successful start, even if boot skipped the
 portal. At stop it runs `ExecStop=/usr/local/sbin/ceralive-provision service-stop`.
-Both paths attempt to remove the portal DNS snippet and deactivate
+Both paths attempt to remove the runtime socket binding and portal DNS snippet and deactivate
 `ceralive-ap` without deleting the AP profile or clearing provisioning flags.
 
 * **Manual unit stop:** queues the listener and handler stops, attempts DNS
