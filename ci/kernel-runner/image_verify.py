@@ -366,6 +366,9 @@ def verify(source: Path, capsule: Capsule, job: dict) -> list[tuple[str, Path]]:
         if digest_file(compiled / name) != digest_file(artifacts[name]):
             raise StreamError("returned boot payload differs from approved source")
         boot["usr/lib/ceralive/boot/" + name] = compiled / name
+    board_manifest = source / "manifests" / "boards" / f"{capsule.board}.yaml"
+    if not board_manifest.is_file():
+        board_manifest = board_manifest.with_suffix(".yml")
     slots = []
     for label in ("rootfs_a", "rootfs_b"):
         image = artifacts[label + ".ext4"]
@@ -396,7 +399,7 @@ def verify(source: Path, capsule: Capsule, job: dict) -> list[tuple[str, Path]]:
                  env=env, timeout=60)
         try:
             compare_slot(mount, artifacts["rootfs.tar"], boot)
-            run_gate(["bash", str(source / "lib/parity-check.sh"), str(mount)],
+            run_gate(["bash", str(source / "lib/parity-check.sh"), str(mount), str(board_manifest)],
                      env=env, timeout=300, stdout=subprocess.DEVNULL)
             locked = checked_lock(
                 json.loads(artifacts["packages.lock.json"].read_text(), object_pairs_hook=unique_object),

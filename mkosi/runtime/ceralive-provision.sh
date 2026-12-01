@@ -61,7 +61,7 @@
 #   the browser with a "connecting…" page, then triggers a DETACHED worker
 #   (`ceralive-provision connect <con>` via `systemd-run`, so it survives the
 #   per-connection portal service being torn down). The worker drops the AP, switches
-#   wlan0 to client mode, and joins the target with a bounded timeout. On success it
+#   the radio to client mode, and joins the target with a bounded timeout. On success it
 #   runs the full teardown; on a wrong passphrase or timeout it deletes the bad
 #   profile, writes an error marker the portal shows, and re-arms the AP for a retry —
 #   the device never ends up headless-dead.
@@ -73,10 +73,10 @@
 #   (c) portal no longer reachable — ceralive-portal.socket stopped, port 80 freed.
 #   (d) CeraUI reachable on new IP — ceralive.service (re)started, re-binds port 80.
 #   Exit paths:
-#     * `connect` success → teardown_ap KEEP_LINK (does NOT disconnect wlan0; it is
+#     * `connect` success → teardown_ap KEEP_LINK (does NOT disconnect the radio; it is
 #       carrying the freshly-joined client connection).
 #     * `ceralive-provision teardown` (out-of-band) / stale marker → teardown_ap drops
-#       wlan0 too (no client connection in that path).
+#       the radio too (no client connection in that path).
 #   Plain `systemctl stop` runs ExecStop=`stop`, a link-down + portal-down clean stop
 #   that RETAINS the AP profile + the factory-reset flags so the next boot re-evaluates
 #   the trigger and does NOT silently disarm a pending factory reset.
@@ -113,10 +113,14 @@ PORTAL_SOCKET="${CERALIVE_PORTAL_SOCKET:-ceralive-portal.socket}"
 PORTAL_SERVICE_GLOB="${CERALIVE_PORTAL_SERVICE_GLOB:-ceralive-portal@*.service}"
 
 # Provisioning state lives on /data: survives reboots AND A/B OTA slot swaps, so the
-# factory-reset re-trigger flag and the portal-active marker persist across updates.
+# factory-reset re-trigger flag persists across updates. The portal-active marker names
+# a live radio, so it is boot-local under /run.
 STATE_DIR="${CERALIVE_PROVISION_STATE_DIR:-/data/ceralive/provision}"
 FORCE_FLAG="${CERALIVE_PROVISION_FORCE_FLAG:-${STATE_DIR}/force-portal}"          # factory-reset re-trigger
-ACTIVE_FLAG="${CERALIVE_PROVISION_ACTIVE_FLAG:-${STATE_DIR}/portal-active}"       # set while AP is up; read by the portal
+ACTIVE_FLAG="${CERALIVE_PROVISION_ACTIVE_FLAG:-/run/ceralive/provision/portal-active}"  # set while AP is up; read by the portal and hostname
+BOOT_ID_FILE="${BOOT_ID_FILE:-/proc/sys/kernel/random/boot_id}"
+SOCKET_DROPIN="${CERALIVE_PORTAL_SOCKET_DROPIN:-/run/systemd/system/ceralive-portal.socket.d/10-bind.conf}"
+WIFI_SELECT="${CERALIVE_WIFI_SELECT:-/usr/local/sbin/ceralive-wifi-select}"
 TEARDOWN_FLAG="${CERALIVE_PROVISION_TEARDOWN_FLAG:-${STATE_DIR}/teardown-requested}"
 SCAN_CACHE="${CERALIVE_PROVISION_SCAN_CACHE:-${STATE_DIR}/scan.txt}"              # SSID list (single-radio: scanned BEFORE AP up)
 ERROR_MARKER="${CERALIVE_PROVISION_ERROR_MARKER:-${STATE_DIR}/last-error}"        # written on a failed join; shown by the portal
@@ -130,7 +134,7 @@ DNS_CAPTURE_FILE="${DNS_CAPTURE_DIR}/ceralive-portal.conf"
 
 # AP identity / addressing.
 AP_CON_NAME="${CERALIVE_AP_CON_NAME:-ceralive-ap}"   # NM profile name — EXCLUDED from the stored-profile count
-AP_IFACE="${CERALIVE_AP_IFACE:-wlan0}"
+AP_IFACE="${CERALIVE_AP_IFACE:-}"   # empty: the marker, else the selector, names the radio
 AP_GW="${CERALIVE_AP_GATEWAY:-192.168.42.1}"
 AP_PREFIX="${CERALIVE_AP_PREFIX:-24}"
 AP_PASSPHRASE="${CERALIVE_AP_PASSPHRASE:-ceralive-setup}"   # WPA2-PSK; documented default (>=8 chars)
@@ -168,10 +172,46 @@ stored_wifi_profile_count() {
         END { print n + 0 }'
 }
 
+# --- legacy portal profile ----------------------------------------------------
+profile_field() { "${NMCLI}" -g "$2" connection show uuid "$1" 2>/dev/null; }
+
+# Matches only what the earlier portal wrote: its name, a wlan0 pin, no MAC pin, an
+# infrastructure open or wpa-psk network whose SSID is not the profile name itself,
+# with no BSSID restriction (the portal never set one).
+legacy_pin_matches() {
+  local ifname mac mode key ssid bssid
+  ifname="$(profile_field "$1" connection.interface-name)" || return 1
+  mac="$(profile_field "$1" 802-11-wireless.mac-address)" || return 1
+  mode="$(profile_field "$1" 802-11-wireless.mode)" || return 1
+  key="$(profile_field "$1" 802-11-wireless-security.key-mgmt)" || return 1
+  ssid="$(profile_field "$1" 802-11-wireless.ssid)" || return 1
+  bssid="$(profile_field "$1" 802-11-wireless.bssid)" || return 1
+  [ "${ifname}" = wlan0 ] && [ -z "${mac}" ] && [ -z "${bssid}" ] \
+    && { [ -z "${mode}" ] || [ "${mode}" = infrastructure ]; } \
+    && { [ -z "${key}" ] || [ "${key}" = wpa-psk ]; } \
+    && [ -n "${ssid}" ] && [ "${ssid}" != "${USER_CON_NAME}" ]
+}
+
+# Images before the naming change tied the portal's saved network to wlan0, which a
+# device updated in place may no longer have.
+normalize_legacy_portal_profile() {
+  local uuid type name matches=()
+  while IFS=: read -r uuid type name; do
+    [ "${type}" = 802-11-wireless ] && [ "${name}" = "${USER_CON_NAME}" ] || continue
+    if legacy_pin_matches "${uuid}"; then matches+=("${uuid}"); fi
+  done < <("${NMCLI}" -t -f UUID,TYPE,NAME connection show 2>/dev/null)
+  [ "${#matches[@]}" -eq 1 ] || return 0
+  if "${NMCLI}" connection modify uuid "${matches[0]}" connection.interface-name ""; then
+    log "removed the wlan0 pin from the saved setup network"
+  else
+    log "WARN: could not remove the wlan0 pin from the saved setup network"
+  fi
+}
+
 # --- connectivity probe --------------------------------------------------------
 # "link-up connectivity" = NM reports a connected state (full/limited/portal) OR a
 # default route exists. Either means an uplink (wired / modem / known WiFi) is
-# carrying IP, so streaming is possible and the AP must not contend for wlan0.
+# carrying IP, so streaming is possible and the AP must not contend for the radio.
 # Errs toward NOT starting the AP (the conservative, conflict-safe choice).
 have_connectivity() {
   local state
@@ -216,7 +256,7 @@ should_start_portal() {
 # --- captive-portal support ----------------------------------------------------
 
 # Single-radio devices cannot scan while in AP mode, so cache the visible SSIDs
-# BEFORE switching wlan0 to AP. The portal renders these as a <datalist> AND still
+# BEFORE switching the radio to AP. The portal renders these as a <datalist> AND still
 # offers free-text entry. Best-effort: an empty cache just means manual entry only.
 cache_scan() {
   mkdir -p "${STATE_DIR}"
@@ -241,19 +281,48 @@ remove_dns_capture() { rm -f "${DNS_CAPTURE_FILE}"; }
 stop_ceraui()  { "${SYSTEMCTL}" stop  "${CERAUI_SERVICE}" >/dev/null 2>&1 || true; }
 start_ceraui() { "${SYSTEMCTL}" start "${CERAUI_SERVICE}" >/dev/null 2>&1 || true; }
 
+# BindToDevice keeps the portal reachable only through the setup radio. A unit whose
+# condition fails still "starts", so only an active socket counts.
 start_portal_socket() {
-  "${SYSTEMCTL}" start "${PORTAL_SOCKET}" >/dev/null 2>&1 \
-    || log "WARN: could not start ${PORTAL_SOCKET} (portal will be unreachable)"
+  mkdir -p "$(dirname "${SOCKET_DROPIN}")" \
+    && printf '[Socket]\nBindToDevice=%s\n' "${AP_IFACE}" >"${SOCKET_DROPIN}" \
+    && "${SYSTEMCTL}" daemon-reload >/dev/null 2>&1 \
+    && "${SYSTEMCTL}" start "${PORTAL_SOCKET}" >/dev/null 2>&1 \
+    && "${SYSTEMCTL}" is-active --quiet "${PORTAL_SOCKET}"
 }
 
 # Stop the listener (frees port 80) AND any in-flight per-connection instances.
 stop_portal_socket() {
   "${SYSTEMCTL}" stop "${PORTAL_SOCKET}" >/dev/null 2>&1 || true
   "${SYSTEMCTL}" stop "${PORTAL_SERVICE_GLOB}" >/dev/null 2>&1 || true
+  rm -f "${SOCKET_DROPIN}"
+}
+
+marker_iface() { sed -n 's/^iface=//p' "${ACTIVE_FLAG}" 2>/dev/null | head -n1; }
+
+# A re-arm keeps the radio this boot already used; otherwise take the first eligible one.
+select_ap_iface() {
+  [ -n "${AP_IFACE}" ] || AP_IFACE="$(marker_iface)"
+  [ -n "${AP_IFACE}" ] || AP_IFACE="$("${WIFI_SELECT}" ap-radios | head -n1 | cut -f1)"
+  [ -n "${AP_IFACE}" ]
+}
+
+# A failed bring-up must never leave neither the portal nor CeraUI.
+abort_ap() {
+  stop_portal_socket
+  remove_dns_capture
+  "${NMCLI}" connection down "${AP_CON_NAME}" >/dev/null 2>&1 || true
+  "${NMCLI}" connection delete "${AP_CON_NAME}" >/dev/null 2>&1 || true
+  rm -f "${ACTIVE_FLAG}"
+  "${SYSTEMCTL}" start "${CERAUI_SERVICE}" >/dev/null 2>&1 || log "WARN: could not start ${CERAUI_SERVICE}"
 }
 
 # --- AP bring-up (NetworkManager native AP mode) + portal -----------------------
 bring_up_ap() {
+  if ! select_ap_iface; then
+    log "no AP-capable Wi-Fi radio; setup hotspot not started"
+    return 0
+  fi
   local ssid; ssid="$(ap_ssid)"
   log "starting provisioning AP '${ssid}' on ${AP_IFACE} (gateway ${AP_GW}/${AP_PREFIX}, WPA2)"
 
@@ -273,19 +342,20 @@ bring_up_ap() {
       802-11-wireless.mode ap 802-11-wireless.band bg \
       ipv4.method shared ipv4.addresses "${AP_GW}/${AP_PREFIX}" \
       wifi-sec.key-mgmt wpa-psk wifi-sec.psk "${AP_PASSPHRASE}" \
-    || die "failed to create AP connection profile '${AP_CON_NAME}'"
+    || { abort_ap; die "failed to create AP connection profile '${AP_CON_NAME}'"; }
 
   "${NMCLI}" connection up "${AP_CON_NAME}" \
-    || die "failed to activate AP connection '${AP_CON_NAME}' on ${AP_IFACE}"
+    || { abort_ap; die "failed to activate AP connection '${AP_CON_NAME}' on ${AP_IFACE}"; }
 
-  mkdir -p "${STATE_DIR}"
-  # Marker consumed by the captive portal and the teardown contract.
-  printf 'ssid=%s\ngateway=%s\niface=%s\ncon=%s\nuser_con=%s\n' \
-      "${ssid}" "${AP_GW}" "${AP_IFACE}" "${AP_CON_NAME}" "${USER_CON_NAME}" >"${ACTIVE_FLAG}"
+  mkdir -p "$(dirname "${ACTIVE_FLAG}")"
+  # Marker consumed by the captive portal, hostname selection and the teardown contract.
+  printf 'ssid=%s\ngateway=%s\niface=%s\nboot_id=%s\ncon=%s\nuser_con=%s\n' \
+      "${ssid}" "${AP_GW}" "${AP_IFACE}" "$(cat "${BOOT_ID_FILE}" 2>/dev/null)" \
+      "${AP_CON_NAME}" "${USER_CON_NAME}" >"${ACTIVE_FLAG}"
 
   # Hand port 80 from CeraUI to the captive portal.
   stop_ceraui
-  start_portal_socket
+  start_portal_socket || { abort_ap; die "portal socket did not start; setup hotspot removed"; }
   log "provisioning AP active — captive portal on ${AP_GW}:80 (marker ${ACTIVE_FLAG})"
 }
 
@@ -322,8 +392,9 @@ teardown_ap() {
   # (a) AP mode disabled — bring the AP down and DELETE the profile.
   "${NMCLI}" connection down "${AP_CON_NAME}" >/dev/null 2>&1 || true
   "${NMCLI}" connection delete "${AP_CON_NAME}" >/dev/null 2>&1 || true
-  if [ "${keep_link}" != "1" ]; then
-    "${NMCLI}" device disconnect "${AP_IFACE}" >/dev/null 2>&1 || true
+  local iface="${AP_IFACE:-$(marker_iface)}"
+  if [ "${keep_link}" != "1" ] && [ -n "${iface}" ]; then
+    "${NMCLI}" device disconnect "${iface}" >/dev/null 2>&1 || true
   fi
 
   rm -f "${ACTIVE_FLAG}" "${FORCE_FLAG}" "${TEARDOWN_FLAG}" "${ERROR_MARKER}"
@@ -413,6 +484,8 @@ main() {
     teardown_ap 0
     exit 0
   fi
+
+  normalize_legacy_portal_profile
 
   if should_start_portal; then
     bring_up_ap

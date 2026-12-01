@@ -16,6 +16,8 @@ stub_provision_jobs() {
     'done' \
     'case "$verb" in' \
     '  is-system-running) printf "%s\n" "${STUB_SYSTEM_STATE-running}"; exit "${STUB_SYSTEM_RC:-0}" ;;' \
+    '  daemon-reload) echo daemon-reload >>"$CALL_LOG" ;;' \
+    '  is-active) exit "${STUB_SOCKET_ACTIVE_RC:-0}" ;;' \
     '  start|stop)' \
     '    for target in "${targets[@]}"; do' \
     '      if [[ "$verb:$target" == start:ceralive.service && ! -e "$CERALIVE_DNSMASQ_SHARED_DIR/ceralive-portal.conf" ]]; then' \

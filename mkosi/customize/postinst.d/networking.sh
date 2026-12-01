@@ -6,8 +6,8 @@
 # about how the board reaches, and is reached over, a network —
 #
 #   * configure_networking      NetworkManager + mDNS + the resolved stub symlink
-#   * install_interface_naming  the eth0/eth1/wlan0 .link units SRTLA bonding globs
-#     (+ link_path_match)       depend on, and the loose rp_filter multi-WAN needs
+#   * install_interface_naming  the eth0/eth1 .link units, USB73 keep override,
+#     (+ link_path_match)       and the loose rp_filter multi-WAN needs
 #   * setup_provisioning        the first-boot WiFi AP + captive portal, i.e. how a
 #                               board with NO network gets one
 #   * setup_ingest_firewall     the WAN-side DROP that keeps the unauthenticated
@@ -21,8 +21,8 @@
 #                               the unit that clears what a board still has
 #
 # The ingest firewall lives here rather than beside setup_rtmp_gateway on purpose:
-# it is an interface-class policy (usb*/enx*/ww*/ppp*, the same classes the SRTLA
-# dispatcher keys on), and reading it next to the interface naming above is what
+# it is an interface-class policy (usb*/enx*/ww*/ppp*, the modem, WWAN and PPP
+# uplink classes), and reading it next to the interface naming above is what
 # makes that overlap checkable.
 #
 # CHROOT-SAFE STANDALONE: like every module under postinst.d/, this file carries
@@ -136,21 +136,19 @@ EOF
   install_interface_naming
 }
 
-# --- 8b. Deterministic interface naming (eth0/eth1/wlan0 .link units) ------
-# RK3588 predictable names (wlP2p33s0, enP4p65s0) never matched SRTLA's wlan*/
-# eth* routing globs, so wifi/wired uplinks were silently dropped from bonding.
-# These .link units rename onboard NICs to stable roles. Per-role Path= rules
-# (keyed on the manifest ID_PATH, stable per board model) are required on OPi 5+
-# where the dual r8169 NICs would otherwise race a generic Type=ether match.
+# --- 8b. Deterministic wired roles (eth0/eth1 .link units) -----------------
+# Path= assigns stable physical roles to each board's wired ports; the Orange
+# Pi 5+'s two r8169 ports would otherwise race under a generic match. Wi-Fi
+# keeps stock names; setup's interface selection is separate from this writer.
+# SRTLA name-glob routing is retired (docs/agents/known-issues-deferred.md).
 #
 # PROPAGATION CONTRACT: this runs in the RUNTIME SUBIMAGE chroot, so the
-# per-role Path= values reach it ONLY via CERALIVE_INTERFACES_eth0/eth1/wlan0
+# per-role Path= values reach it ONLY via CERALIVE_INTERFACES_eth0/eth1
 # in mkosi.conf's PassEnvironment=. orchestrate.sh exporting them to the
 # top-level image is NOT enough — --environment populates the MAIN image only.
 # If a CERALIVE_INTERFACES_* name is ever dropped from PassEnvironment= (it once
-# was), "${!var}" reads EMPTY here and eth0/eth1 get NO .link file (only wlan0
-# has a generic Type=wlan fallback), so ethernet keeps its kernel name and falls
-# out of SRTLA bonding — silently. mkosi.conf's PassEnvironment= MUST stay in
+# was), "${!var}" reads EMPTY here and eth0/eth1 get no .link file, so the
+# expected wired roles are lost. mkosi.conf's PassEnvironment= MUST stay in
 # lockstep with orchestrate.sh:run_mkosi_build()'s env_names; the guard is
 # mkosi-image-contract.bats "mkosi PassEnvironment stays in lockstep with … env_names".
 #
@@ -168,7 +166,7 @@ EOF
 # reported `ID_NET_LINK_FILE=/usr/lib/systemd/network/99-default.link`, and the
 # real ID_PATH read `platform-a41000000.pcie-pci-0004:41:00.0` against a manifest
 # saying `platform-fe190000.pcie-pci-0004:41:00.0`. eth0 therefore fell out of
-# SRTLA's `eth*` bonding glob on every edge image.
+# the since-retired SRTLA `eth*` bonding glob on every edge image.
 #
 # systemd.link(5) Path= takes a WHITESPACE-SEPARATED LIST OF GLOBS, so the fix is
 # to emit the literal value AND a controller-agnostic glob keyed on the part that
@@ -192,45 +190,33 @@ link_path_match() {
   fi
 }
 
-install_interface_naming() {
-  log "installing deterministic interface naming (.link units + loose rp_filter)"
-  mkdir -p /etc/systemd/network
-
-  local role var val match name_policy
-  for role in eth0 eth1 wlan0; do
-    var="CERALIVE_INTERFACES_${role}"
-    val="${!var:-}"
-    [[ -n "${val}" && "${val}" != FIXME* ]] || continue
-    match="$(link_path_match "${val}")"
-    name_policy=""
-    # A virtual Wi-Fi leg inherits its parent's Path; keep its userspace name.
-    if [[ "${role}" == wlan0 ]]; then
-      name_policy=$'NamePolicy=keep\n'
-    fi
-    cat >"/etc/systemd/network/10-ceralive-${role}.link" <<EOF
+# ethernet_link_unit <role> <value> — the .link unit the image installs for one
+# board Ethernet role, or status 1 and no output when the value is not usable:
+# empty, or a FIXME placeholder that still awaits a hardware reading. Both this
+# writer and lib/parity-check.sh call it, so parity expects exactly these bytes.
+ethernet_link_unit() {
+  local role="$1" value="$2" match
+  [[ -n "${value}" && "${value}" != FIXME* ]] || return 1
+  match="$(link_path_match "${value}")"
+  cat <<EOF
 [Match]
 Path=${match}
 
 [Link]
-${name_policy}Name=${role}
+Name=${role}
 EOF
+}
+
+install_interface_naming() {
+  log "installing deterministic interface naming (.link units + loose rp_filter)"
+  mkdir -p /etc/systemd/network
+
+  local role var unit
+  for role in eth0 eth1; do
+    var="CERALIVE_INTERFACES_${role}"
+    unit="$(ethernet_link_unit "${role}" "${!var:-}")" || continue
+    printf '%s\n' "${unit}" >"/etc/systemd/network/10-ceralive-${role}.link"
   done
-
-  # Fallback ONLY when the board manifest has no onboard-wifi Path: match by
-  # Type=wlan. A Path= rule (emitted above) is onboard-scoped and lets USB wifi
-  # dongles keep their kernel names (wlan1+/wlx<mac>); a Type=wlan rule would
-  # instead try to rename EVERY wireless NIC to wlan0 and collide (EEXIST).
-  local wlan0_path="${CERALIVE_INTERFACES_wlan0:-}"
-  if [[ -z "${wlan0_path}" || "${wlan0_path}" == FIXME* ]]; then
-    cat >/etc/systemd/network/10-ceralive-wlan0.link <<'EOF'
-[Match]
-Type=wlan
-
-[Link]
-NamePolicy=keep
-Name=wlan0
-EOF
-  fi
 
   # Keep userspace names without changing the stock USB matches or MAC fallback.
   mkdir -p /etc/systemd/network/73-usb-net-by-mac.link.d
@@ -270,10 +256,13 @@ setup_provisioning() {
     || die "provisioning source not found: ${src}/ceralive-provision.sh (is \$SRCDIR/runtime mounted?)"
   [[ -f "${src}/ceralive-portal.sh" ]] \
     || die "captive-portal source not found: ${src}/ceralive-portal.sh (is \$SRCDIR/runtime mounted?)"
+  [[ -f "${src}/ceralive-wifi-select.sh" ]] \
+    || die "WiFi selector source not found: ${src}/ceralive-wifi-select.sh (is \$SRCDIR/runtime mounted?)"
   [[ -f "${src}/brand/ceralive-mark-small-dark.svg" ]] || die "portal brand mark not found: ${src}/brand/ceralive-mark-small-dark.svg (is \$SRCDIR/runtime mounted?)"
   mkdir -p /usr/local/sbin
   install -m 0755 "${src}/ceralive-provision.sh" /usr/local/sbin/ceralive-provision
   install -m 0755 "${src}/ceralive-portal.sh"    /usr/local/sbin/ceralive-portal
+  install -m 0755 "${src}/ceralive-wifi-select.sh" /usr/local/sbin/ceralive-wifi-select
   install -m 0644 "${src}/ceralive-provision.service"  /etc/systemd/system/ceralive-provision.service
   install -m 0644 "${src}/ceralive-portal.socket"      /etc/systemd/system/ceralive-portal.socket
   install -m 0644 "${src}/ceralive-portal@.service"    /etc/systemd/system/ceralive-portal@.service
@@ -292,8 +281,8 @@ setup_provisioning() {
 # The single MediaMTX gateway accepts an UNAUTHENTICATED publish on BOTH its RTMP
 # (:1935) and SRT (:4001) listeners in v1 (no RTMP password, no SRT passphrase —
 # DEFERRED.md items 7 & 8), which is only safe on the LAN. The ruleset DROPS both
-# ports on the WAN/modem/WWAN/ppp uplink classes (usb*/enx*/ww*/ppp* — the SAME
-# classes the SRTLA dispatcher in §6 uses), so the anonymous ingest is reachable
+# ports on the WAN/modem/WWAN/ppp uplink classes (usb*/enx*/ww*/ppp*), so the
+# anonymous ingest is reachable
 # from LAN/hotspot ONLY. `nft` is provided by the `nftables` package (shared.list);
 # this function only stages + enables. CERALIVE_RUNTIME_SRC must point at the
 # runtime/ source dir.

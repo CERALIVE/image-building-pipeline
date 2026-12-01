@@ -5,14 +5,10 @@
 #
 # Two properties live here, and both are invisible to `dpkg -S`:
 #
-#   1. BASENAME SHADOWING. udev resolves rules by BASENAME across its whole
-#      directory search path, and /etc/udev/rules.d wins over
-#      /usr/lib/udev/rules.d and /lib/udev/rules.d. An image-generated /etc file
-#      that happens to share a basename with a PACKAGED rules file therefore
-#      replaces it completely — while `dpkg -S` on the packaged path keeps naming
-#      the package, and `dpkg --verify` keeps passing, because the packaged file
-#      is still there and still intact. It is simply never read. Nothing in the
-#      package manager can observe this, so it has to be observed here.
+#   1. BASENAME SHADOWING. udev resolves rules by basename; an eligible /etc
+#      rule can hide a packaged rule of the same name without changing the
+#      packaged bytes or dpkg ownership. This guard checks that image-versus-
+#      package collision, not every udev precedence rule.
 #
 #   2. UNIQUE OWNERSHIP. Every modem-support file in the emitted rootfs must be
 #      owned by EXACTLY ONE producer: a packaged path by exactly one .deb, an
@@ -26,8 +22,8 @@
 #
 # shellcheck shell=bash
 
-# udev's directory search path, rootfs-relative. Order is precedence: the FIRST
-# entry is the admin tier that shadows every later one.
+# Guard tiers, rootfs-relative: image rules in /etc versus either package
+# directory. /lib is a legacy package location, not an extra v257 search tier.
 MODEM_SUPPORT_UDEV_ADMIN_DIR="etc/udev/rules.d"
 MODEM_SUPPORT_UDEV_PACKAGED_DIRS=("usr/lib/udev/rules.d" "lib/udev/rules.d")
 
@@ -128,8 +124,7 @@ udev_shadow_scan() {
     base="${admin_file##*/}"
     for packaged_dir in "${packaged_dirs[@]}"; do
       candidate="${packaged_dir}/${base}"
-      # A symlink from the admin tier to the packaged file is the sanctioned way
-      # to pin precedence deliberately; only a real, independent file shadows.
+      # The legacy guard reports independent admin files, not admin symlinks.
       if [[ -f "${candidate}" && ! -L "${admin_file}" ]]; then
         printf '%s\t%s\t%s\n' "${base}" "${admin_file}" "${candidate}"
         found=1
@@ -140,8 +135,44 @@ udev_shadow_scan() {
   (( found == 0 ))
 }
 
+# List eligible admin regular files for the shared-input guard: non-dot
+# basenames with the exact .rules suffix. See systemd v257 src/basic/conf-files.c:43-49,
+# src/basic/dirent-util.h:27-31, and src/basic/path-util.c:1246-1283.
+udev_shadow_admin_files() (
+  set -o pipefail
+  LC_ALL=C find "$1" -maxdepth 1 -type f -name '*.rules' ! -name '.*' -print0 | sort -z
+)
+
+# udev_shadow_scan_input <lookup> [admin-file ...] — image-owned regular files in /etc versus
+# packaged rules (including links to files) in /usr/lib or /lib. <lookup> sets
+# `resolved` to the image-rooted backing path; rows name the logical package path.
+# Admin files come from the collector's checked inventory.
+# This is not a loader model: it omits the /run and /usr/local/lib rules tiers (see
+# src/basic/constants.h:67-71), and does not model a directory or dangling
+# symlink suppressing a vendor rule (src/udev/udev-rules.c:1698-1703 selects
+# basenames with flags 0 before parsing). The legacy scan is unchanged.
+udev_shadow_scan_input() {
+  local lookup="$1" admin_file base dir candidate resolved found=0
+  shift
+
+  for admin_file; do
+    base="${admin_file##*/}"
+    for dir in "${MODEM_SUPPORT_UDEV_PACKAGED_DIRS[@]}"; do
+      candidate="/${dir}/${base}"
+      "${lookup}" "${candidate}"
+      # The guard reports independent admin files, not admin symlinks.
+      if [[ -f "${resolved}" && ! -L "${admin_file}" ]]; then
+        printf '%s\t%s\t%s\n' "${base}" "${admin_file}" "${candidate}"
+        found=1
+      fi
+    done
+  done
+
+  (( found == 0 ))
+}
+
 # ---------------------------------------------------------------------------
-# udev_shadow_scan_rootfs <rootfs> — udev_shadow_scan over an emitted rootfs.
+# udev_shadow_scan_rootfs <rootfs> — legacy udev_shadow_scan over an emitted rootfs.
 # ---------------------------------------------------------------------------
 udev_shadow_scan_rootfs() {
   local root="${1%/}"
@@ -177,8 +208,46 @@ rootfs_path_owners() {
 }
 
 # ---------------------------------------------------------------------------
-# modem_support_ownership_violations <rootfs> <ledger> — echo one diagnostic per
-# ownership defect in an emitted rootfs; return 1 when any was echoed.
+# rootfs_path_owners_input <lookup> <path> [logical-list ...] — read parity's
+# checked inventory of .list entries at their resolved
+# backing paths, while the package name comes from the logical .list name.
+# ---------------------------------------------------------------------------
+rootfs_path_owners_input() {
+  local lookup="$1" path="$2" listfile pkg resolved status
+  shift 2
+  for listfile; do
+    "${lookup}" "${listfile}"
+    if [[ ! -f "${resolved}" ]]; then
+      printf 'dpkg list is not a readable regular file: %q\n' "${listfile}" >&2
+      return 2
+    fi
+    # Scan the entire list: grep -q can return success after a match despite an I/O error.
+    if grep -axF -- "${path}" "${resolved}" >/dev/null; then
+      pkg="${listfile##*/}"
+      pkg="${pkg%.list}"
+      pkg="${pkg%%:*}"
+      # One hit must yield exactly one nonempty line in the owner inventory.
+      if [[ -z "${pkg}" || "${pkg}" == *$'\n'* ]]; then
+        printf 'cannot represent dpkg owner from list: %q\n' "${listfile}" >&2
+        return 2
+      fi
+      printf '%s\n' "${pkg}"
+    else
+      status=$?
+      if (( status != 1 )); then
+        printf 'cannot read dpkg file list: %q\n' "${resolved}" >&2
+        return 2
+      fi
+    fi
+  done
+}
+
+# ---------------------------------------------------------------------------
+# modem_support_ownership_violations <rootfs> <ledger> [lookup [logical-list ...]] — echo one
+# diagnostic per ownership defect in an emitted rootfs; return 1 when any was
+# echoed, or 2 when the shared-input inventory cannot be read.
+# With parity's shared-input lookup, presence and owners are read at the
+# resolved backing paths; without one the reads are the unchanged rootfs reads.
 #
 # A ledger path that is ABSENT from the rootfs is not judged here: the board-gated
 # slot-UID rules legitimately do not exist while `modem_ports.status` is
@@ -186,14 +255,29 @@ rootfs_path_owners() {
 # check is about who owns what is THERE.
 # ---------------------------------------------------------------------------
 modem_support_ownership_violations() {
-  local root="${1%/}" ledger="$2" owner path owners count found=0
+  local root="${1%/}" ledger="$2" lookup="${3:-}" owner path owners count found=0 resolved
+  local -a owner_records
+  shift 2
+  if [[ -n "${lookup}" ]]; then shift; fi
 
   while IFS=$'\t' read -r owner path; do
     [[ -n "${owner}" && -n "${path}" ]] || continue
-    [[ -e "${root}${path}" ]] || continue
-    owners="$(rootfs_path_owners "${root}" "${path}")"
-    count="$(grep -c . <<<"${owners}")"
-    [[ -n "${owners}" ]] || count=0
+    if [[ -n "${lookup}" ]]; then
+      "${lookup}" "${path}"
+      [[ -e "${resolved}" ]] || continue
+      owners="$(rootfs_path_owners_input "${lookup}" "${path}" "$@")" || return 2
+      count=0
+      if [[ -n "${owners}" ]]; then
+        # Count the reader's LF-delimited records, not locale-dependent characters.
+        mapfile -t owner_records <<<"${owners}" || return 2
+        count="${#owner_records[@]}"
+      fi
+    else
+      [[ -e "${root}${path}" ]] || continue
+      owners="$(rootfs_path_owners "${root}" "${path}")"
+      count="$(grep -c . <<<"${owners}")"
+      [[ -n "${owners}" ]] || count=0
+    fi
     case "${owner}" in
       "${MODEM_SUPPORT_OWNER_PACKAGE}")
         if (( count == 0 )); then

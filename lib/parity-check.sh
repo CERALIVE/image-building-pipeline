@@ -2,7 +2,7 @@
 #
 # parity-check.sh — assert a built CeraLive rootfs reproduces today's image.
 #
-#   parity-check.sh <rootfs-tree>
+#   parity-check.sh <rootfs-tree> <board-manifest>
 #
 # The canonical parity reference is the v2 package manifests:
 # manifests/packages/shared.list plus every <family>.delta.list — the same
@@ -14,18 +14,21 @@
 #                   debian       — must be installed now (hard FAIL if missing)
 #                   platform     — gstreamer1.0-rockchip-ceralive / rockchip-multimedia-config / librga2-ceralive
 #                                  (families/rk3588.yaml HW-accel + runtime)
-#                   first-party  — CeraLive SRT/ceraui/cerastream/srtla (CI: apt; offline → WARN)
+#                   first-party  — CeraLive SRT/ceraui/cerastream/srtla (hard FAIL if missing)
 #                 nginx, nginx-common and nginx-light must meet the security floor.
 #   B. USER       `ceralive` user exists + is in audio/video/dialout/plugdev/
 #                 netdev/sudo/gpio/i2c/spi
-#   C. SERVICES   NetworkManager, ModemManager, ssh, chrony, avahi-daemon,
-#                 systemd-resolved, ceralive-hostname enabled
+#   C. SERVICES   NetworkManager, ModemManager, chrony, avahi-daemon,
+#                 systemd-resolved and ceralive-hostname enabled; SSH enabled
+#                 by default only on lab debug images
 #   D. ROUTING    the retired SRTLA source-policy routing assets are ABSENT
 #                 (rt_tables reservations, dhclient hook, NM dispatcher)
 #   E. UDEV/APT   udev hardware rules + deb822 Debian sources + apt.ceralive.tv,
 #                 plus two properties dpkg itself cannot report: no packaged udev
 #                 rules file shadowed by an image-owned /etc basename, and exactly
 #                 one owner for every modem-support file present
+#   F. NAMING     only the board's Ethernet .link files, rendered by the writer's
+#                 own ethernet_link_unit, and the USB73 drop-in
 #
 # Reads the rootfs without a chroot; uses host dpkg for version validation and comparison.
 # Exit 0 only when there are zero hard FAILs.
@@ -36,8 +39,12 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # shellcheck source=lib/common.sh
 source "${HERE}/common.sh"
-# shellcheck source=lib/shared/modem-support-lib.sh
-source "${HERE}/shared/modem-support-lib.sh"
+# shellcheck source=lib/shared/manifest-param-lib.sh
+source "${HERE}/shared/manifest-param-lib.sh"
+# shellcheck source=lib/shared/parity-inputs.sh
+source "${HERE}/shared/parity-inputs.sh"
+# shellcheck source=mkosi/customize/postinst.d/networking.sh
+source "${HERE}/../mkosi/customize/postinst.d/networking.sh"
 
 # common.sh installs an ERR trap that exits 1; this script intentionally collects
 # failures and reports a summary, so drop the trap and own the exit code.
@@ -45,7 +52,6 @@ trap - ERR
 
 SHARED_LIST="${SHARED_LIST:-${HERE}/../manifests/packages/shared.list}"
 PKG_MANIFEST_DIR="${PKG_MANIFEST_DIR:-${HERE}/../manifests/packages}"
-MODEM_SUPPORT_LEDGER="${MODEM_SUPPORT_LEDGER:-${HERE}/../manifests/modem-support-ownership.txt}"
 
 # Reference names that the real .deb ships under another name. Without these
 # aliases the gate could never clear the app-layer check even after a real
@@ -60,8 +66,7 @@ declare -A PKG_ALIAS=(
 # gstreamer_runtime_packages, installed from URL+SHA pins (platform layer).
 PLATFORM_PKGS=" gstreamer1.0-rockchip-ceralive rockchip-multimedia-config librga2-ceralive "
 # First-party .debs (App layer) — built upstream, fetched in CI from R2/gh.
-# Mirrors fetch-debs.sh REPOS (+ the ceraui alias above). Offline these are
-# absent → reported as WARN, never silent.
+# Mirrors fetch-debs.sh REPOS (+ the ceraui alias above).
 FIRST_PARTY_PKGS=" libsrt1.5-ceralive ceraui cerastream srtla "
 
 PASS=0; WARN=0; FAIL=0
@@ -112,18 +117,115 @@ read_manifest_packages() {
   done < <(runtime_pkg_list_files "${SHARED_LIST}" "${PKG_MANIFEST_DIR}")
 }
 
+check_interface_naming() {
+  local network="$1" manifest="$2" roles role value key rest unit entries entry escaped
+  local usb=73-usb-net-by-mac.link.d
+  local -A expected_links=(["${usb}/10-ceralive-keep.conf"]=$'[Link]\nNamePolicy=keep mac\n')
+
+  # The writer's input is the resolver's flattened value, so read it with the
+  # resolver's own flatten(); which values become a rule, and its bytes, come
+  # from the writer's own ethernet_link_unit below.
+  if ! roles="$(mktemp)"; then
+    fail "cannot create Ethernet role list"
+    return
+  fi
+  if ! python3 - "${manifest}" "${HERE}" "${HERE}/../manifests/schema/board.schema.json" >"${roles}" <<'PY'
+import sys
+
+sys.dont_write_bytecode = True  # the source tree may be read-only
+sys.path.insert(0, sys.argv[2])
+from resolve import flatten, load_json, load_yaml, validate
+
+manifest = sys.argv[1]
+board = load_yaml(manifest)
+validate(board, load_json(sys.argv[3]), manifest)
+for key, value in flatten(board.get("interfaces", {}), "interfaces").items():
+    # Bash cannot represent NUL; reject before sending NUL-delimited fields.
+    if "\0" in value:
+        raise ValueError(f"{key} does not reach the writer unchanged")
+    sys.stdout.write(f"{key}\0{value}\0")
+PY
+  then
+    rm -f -- "${roles}"
+    fail "cannot read Ethernet roles from board manifest: ${manifest}"
+    return
+  fi
+  while IFS= read -r -d '' key && IFS= read -r -d '' value; do
+    # Use the resolver's actual shell reader and pin trigger. Reject anything
+    # transformed in transit instead of guessing at the writer's input.
+    read_manifest_param role rest <<<"${key}"$'\t'"${value}"
+    if [[ "${value}" != "${rest}" ]] || manifest_param_has_pin "${rest}"; then
+      fail "${key} does not reach the writer unchanged"
+      rm -f -- "${roles}"
+      return
+    fi
+    role="${role#interfaces_}"
+    unit="$(ethernet_link_unit "${role}" "${value}")" || continue
+    expected_links["10-ceralive-${role}.link"]="${unit}"$'\n'
+  done <"${roles}"
+  rm -f -- "${roles}"
+
+  # Keep NUL records and check find's exit status before trusting its output.
+  if ! entries="$(mktemp)"; then
+    fail "cannot create naming inventory"
+    return
+  fi
+  # Match raw bytes so even non-UTF-8 names and whitespace suffixes are audited.
+  if ! LC_ALL=C find "${network}" -regextype posix-extended -mindepth 1 \
+    \( -regex '.*/[^/]*\.link(\.d)?[[:space:]]*' -o -path '*.link.d/*' \) -printf '%P\0' >"${entries}"; then
+    rm -f -- "${entries}"
+    fail "cannot enumerate naming directory: ${network}"
+    return
+  fi
+  local before="${FAIL}"
+  while IFS= read -r -d '' entry; do
+    if [[ "${entry}" == "${usb}" && -d "${network}/${entry}" && ! -L "${network}/${entry}" ]]; then
+      continue
+    fi
+    if [[ -z "${expected_links[${entry}]+x}" || -L "${network}/${entry}" ]]; then
+      printf -v escaped '%q' "${entry}"
+      fail "unexpected naming entry: ${escaped}"
+    fi
+  done <"${entries}"
+  rm -f -- "${entries}"
+  for entry in "${!expected_links[@]}"; do
+    if [[ ! -f "${network}/${entry}" || -L "${network}/${entry}" ]] ||
+        ! cmp -s "${network}/${entry}" <(printf '%s' "${expected_links[${entry}]}"); then
+      fail "missing or changed naming file: ${entry}"
+    fi
+  done
+  if (( FAIL == before )); then
+    pass "board Ethernet rules and USB73 override match; no other image naming rules"
+  fi
+}
+
 main() {
   local root="${1:-}"
-  [[ -n "${root}" ]] || die "usage: parity-check.sh <rootfs-tree>"
+  local manifest="${2:-}"
+  [[ $# -eq 2 ]] || die "usage: parity-check.sh <rootfs-tree> <board-manifest>"
   [[ -d "${root}" ]] || die "rootfs tree not found: ${root}"
+  parity_has_board_manifest "${manifest}" || die "board manifest missing or unreadable: ${manifest}"
   [[ -f "${SHARED_LIST}" ]] || die "canonical parity reference not found: ${SHARED_LIST}"
 
   log_info "=== CeraLive parity check ==="
   log_info "rootfs=${root}"
   log_info "reference=${SHARED_LIST}"
 
-  local status_file="${root}/var/lib/dpkg/status"
-  [[ -f "${status_file}" ]] || die "no dpkg status in rootfs (${status_file}) — not a Debian rootfs?"
+  local PARITY_PROBES
+  PARITY_PROBES="$(parity_probe_list)" || die "modem ownership ledger unreadable: ${PARITY_MODEM_LEDGER}"
+  parity_prepare_inputs "${root}" || die "could not resolve parity inputs in ${root}"
+  local status_file="${PARITY_INPUT[${PARITY_STATUS}]:-}" input naming_available=0
+  parity_has_required_input "${PARITY_STATUS}" ||
+    die "no dpkg status or status unreadable in rootfs (${root}${PARITY_STATUS}) — not a Debian rootfs?"
+  while IFS= read -r input; do
+    if parity_has_required_input "${input}"; then
+      if [[ "${input}" == "${PARITY_NETWORK}/" ]]; then naming_available=1; fi
+    elif [[ "${input}" == "${PARITY_NETWORK}/" ]]; then
+      fail "naming directory missing, unreadable or not a directory: ${root}${PARITY_NETWORK}"
+    else
+      fail "required parity input missing, unreadable or wrong type: ${root}${input%/}"
+    fi
+  done < <(parity_required_paths)
 
   # Parse the installed package names and versions. A dpkg Status line is three
   # space-separated fields after the colon: <want> <flag> <status>, e.g.
@@ -176,7 +278,8 @@ main() {
   local n_manifest="${#expected[@]}"
   # The URL-pinned platform packages (family manifest) and the first-party .debs
   # (App layer) live OUTSIDE the runtime package lists, so the gate must add them
-  # to the checked set to keep their WARN classification below.
+  # to the checked set: missing platform packages warn; missing first-party
+  # packages fail.
   local platform_arr=() firstparty_arr=()
   read -ra platform_arr   <<< "${PLATFORM_PKGS}"
   read -ra firstparty_arr <<< "${FIRST_PARTY_PKGS}"
@@ -234,11 +337,11 @@ main() {
 
   # ---- B. ceralive USER + GROUPS ----
   log_info "--- B. ceralive user + hardware groups ---"
-  if grep -q '^ceralive:' "${root}/etc/passwd" 2>/dev/null; then
+  if grep -q '^ceralive:' "${PARITY_INPUT[/etc/passwd]:-}" 2>/dev/null; then
     pass "user 'ceralive' exists"
     local grp grp_missing=()
     for grp in sudo audio video dialout plugdev netdev gpio i2c spi; do
-      if grep -qE "^${grp}:.*[:,]ceralive(,|$)" "${root}/etc/group" 2>/dev/null; then :; else grp_missing+=("${grp}"); fi
+      if grep -qE "^${grp}:.*[:,]ceralive(,|$)" "${PARITY_INPUT[/etc/group]:-}" 2>/dev/null; then :; else grp_missing+=("${grp}"); fi
     done
     if (( ${#grp_missing[@]} == 0 )); then
       pass "ceralive is a member of all hardware groups (audio/video/dialout/plugdev/netdev/sudo/gpio/i2c/spi)"
@@ -248,7 +351,7 @@ main() {
   else
     fail "user 'ceralive' not present in /etc/passwd"
   fi
-  if image_executable_file "${root}/usr/bin/sudo"; then
+  if image_executable_file "${PARITY_INPUT[/usr/bin/sudo]:-}"; then
     pass "sudo binary present for CeraUI privileged helper"
   else
     fail "sudo binary missing — CeraUI add-on sudoers drop-in cannot execute"
@@ -257,10 +360,11 @@ main() {
   # ---- C. SERVICES ENABLED ----
   log_info "--- C. services enabled ---"
   local svc svc_missing=()
+  local admin_units="${PARITY_INPUT[/etc/systemd/system]:-}" vendor_units="${PARITY_INPUT[/usr/lib/systemd/system]:-}"
   for svc in NetworkManager ModemManager chrony avahi-daemon systemd-resolved ceralive-hostname; do
     if [[ -n "$(find_first "${svc}.service" -type l -- \
-                  "${root}/etc/systemd/system" "${root}/usr/lib/systemd/system")" \
-       || -n "$(find_first "${svc}.service" -- "${root}/etc/systemd/system")" ]]; then
+                  "${admin_units}" "${vendor_units}")" \
+       || -n "$(find_first "${svc}.service" -- "${admin_units}")" ]]; then
       :
     else
       svc_missing+=("${svc}")
@@ -279,7 +383,7 @@ main() {
   # production, so assert the correct per-kind invariant rather than a blanket
   # "ssh enabled" (which regressed here once #60 landed disabled-by-default).
   local ssh_enabled=0
-  if [[ -n "$(find_first ssh.service -type l -- "${root}/etc/systemd/system")" ]]; then
+  if [[ -n "$(find_first ssh.service -type l -- "${admin_units}")" ]]; then
     ssh_enabled=1
   fi
   if [[ "${CERALIVE_DEBUG_IMAGE:-0}" == "1" ]]; then
@@ -293,16 +397,14 @@ main() {
   else
     fail "production image: ssh.service is enabled but MUST be disabled-by-default — Todo-42/PR#60"
   fi
-  local cera_service="${root}/etc/systemd/system/ceralive.service"
-  if [[ -f "${cera_service}" ]]; then
-    local cera_exec
-    cera_exec="$(sed -n 's/^ExecStart=//p' "${cera_service}" | awk 'NR == 1 { print $1 }')"
-    if [[ -n "${cera_exec}" ]] && image_executable_file "${root}${cera_exec}"; then
-      pass "ceralive.service ExecStart target exists and is executable (${cera_exec})"
+  if [[ -n "${PARITY_INPUT[${PARITY_UNIT}]:-}" ]]; then
+    if [[ "${PARITY_EXECSTART}" == /* ]] && image_executable_file "${PARITY_INPUT[${PARITY_EXECSTART}]:-}"; then
+      pass "ceralive.service ExecStart target exists and is executable (${PARITY_EXECSTART})"
     else
-      fail "ceralive.service ExecStart target missing/not executable: ${cera_exec:-<empty>}"
+      fail "ceralive.service ExecStart target missing/not executable: ${PARITY_EXECSTART:-<empty>}"
     fi
-    if [[ -L "${root}/etc/systemd/system/multi-user.target.wants/ceralive.service" ]]; then
+    local wants="${PARITY_INPUT[${PARITY_WANTS}]:-}"
+    if [[ -d "${wants}" && -L "${wants}/ceralive.service" ]]; then
       pass "ceralive.service enabled for multi-user boot"
     else
       fail "ceralive.service is not enabled for multi-user boot"
@@ -316,18 +418,28 @@ main() {
   # Bonding pins egress per link with SO_BINDTODEVICE, and on the shipped edge
   # kernel `ip rule` is unsupported, so these assets could only mis-route.
   log_info "--- D. retired SRTLA source-policy routing (must be absent) ---"
-  if grep -qE '^1(0[0-7]|2[0-4])[[:space:]]+(modem|wlan)[0-7]' \
-       "${root}/etc/iproute2/rt_tables" 2>/dev/null; then
-    fail "rt_tables still reserves the retired SRTLA bonding tables"
-  else
-    pass "rt_tables carries no retired SRTLA bonding tables"
+  local tables="${PARITY_INPUT[${PARITY_RT_TABLES}]:-}" tables_rc=1
+  if [[ -n "${tables}" ]]; then
+    if [[ -f "${tables}" ]]; then
+      tables_rc=0
+      grep -qE '^1(0[0-7]|2[0-4])[[:space:]]+(modem|wlan)[0-7]' "${tables}" || tables_rc=$?
+    else
+      tables_rc=2
+    fi
   fi
-  if [[ -e "${root}/etc/dhcp/dhclient-exit-hooks.d/srtla-source-routing" ]]; then
+  if (( tables_rc == 0 )); then
+    fail "rt_tables still reserves the retired SRTLA bonding tables"
+  elif (( tables_rc == 1 )); then
+    pass "rt_tables carries no retired SRTLA bonding tables"
+  else
+    fail "rt_tables present but not a readable regular file"
+  fi
+  if [[ -n "${PARITY_INPUT[${PARITY_DHCP_HOOK}]:-}" ]]; then
     fail "retired dhclient SRTLA source-routing hook is present"
   else
     pass "dhclient SRTLA source-routing hook absent"
   fi
-  if [[ -e "${root}/etc/NetworkManager/dispatcher.d/90-srtla-wifi-routing" ]]; then
+  if [[ -n "${PARITY_INPUT[${PARITY_NM_HOOK}]:-}" ]]; then
     fail "retired NetworkManager SRTLA wifi-routing dispatcher is present"
   else
     pass "NetworkManager SRTLA wifi-routing dispatcher absent"
@@ -335,23 +447,23 @@ main() {
 
   # ---- E. UDEV + APT ----
   log_info "--- E. udev rules + apt sources ---"
-  if [[ -f "${root}/etc/udev/rules.d/99-ceralive-hardware.rules" ]]; then
+  if [[ -f "${PARITY_INPUT[${PARITY_HARDWARE_RULE}]:-}" ]]; then
     pass "udev hardware-access rules present"
   else
     fail "udev hardware-access rules missing"
   fi
-  if [[ -f "${root}/etc/apt/sources.list.d/debian.sources" ]]; then
+  if [[ -f "${PARITY_INPUT[${PARITY_APT}/debian.sources]:-}" ]]; then
     pass "deb822 Debian apt sources present"
   else
     fail "deb822 Debian apt sources missing"
   fi
-  if [[ -f "${root}/etc/apt/sources.list.d/ceralive.sources" ]]; then
+  if [[ -f "${PARITY_INPUT[${PARITY_APT}/ceralive.sources]:-}" ]]; then
     pass "apt.ceralive.tv repository configured"
   else
     fail "apt.ceralive.tv repository missing"
   fi
   # The build-time Armbian pool must NOT leak into the final image.
-  if [[ -f "${root}/etc/apt/sources.list.d/armbian.sources" ]]; then
+  if [[ -f "${PARITY_INPUT[${PARITY_APT}/armbian.sources]:-}" ]]; then
     fail "build-time Armbian pool leaked into the final image apt config"
   else
     pass "no build-time Armbian pool in final image (clean apt config)"
@@ -360,24 +472,26 @@ main() {
   # /etc file sharing a packaged basename replaces the packaged rules entirely —
   # while dpkg keeps reporting them installed and intact. No dpkg check can see it.
   local shadowed
-  if shadowed="$(udev_shadow_scan_rootfs "${root}")"; then
+  if shadowed="$(udev_shadow_scan_input parity_input_path "${PARITY_UDEV_ADMIN_FILES[@]}")"; then
     pass "no packaged udev rules file is shadowed by an image-owned /etc/udev/rules.d basename"
   else
     fail "shadowed udev rule basename(s): $(tr '\n' '; ' <<<"${shadowed}")"
   fi
   local ownership
-  if ownership="$(modem_support_ownership_violations "${root}" "${MODEM_SUPPORT_LEDGER}")"; then
+  if ownership="$(modem_support_ownership_violations "${root}" "${PARITY_MODEM_LEDGER}" \
+      parity_input_path "${PARITY_DPKG_LISTS[@]}")"; then
     pass "every present modem-support file has exactly one owner (no orphans, no double ownership)"
   else
-    fail "modem-support ownership violation(s): $(tr '\n' '; ' <<<"${ownership}")"
+    case "$?" in
+      2) fail "cannot verify modem-support ownership inventory" ;;
+      *) fail "modem-support ownership violation(s): $(tr '\n' '; ' <<<"${ownership}")" ;;
+    esac
   fi
 
   # ---- F. INTERFACE NAMING ----
   log_info "--- F. deterministic interface naming (.link units) ---"
-  if [[ -f "${root}/etc/systemd/network/10-ceralive-wlan0.link" ]]; then
-    pass "wlan0 .link file present (interface naming standardization)"
-  else
-    fail "wlan0 .link file missing — wlan0 rename won't apply, SRTLA wifi routing broken"
+  if (( naming_available )); then
+    check_interface_naming "${PARITY_INPUT[${PARITY_NETWORK}]}" "${manifest}"
   fi
 
   # ---- summary ----
@@ -387,7 +501,7 @@ main() {
     return 1
   fi
   if (( WARN > 0 )); then
-    log_warn "parity OK with ${WARN} CI-gated warning(s) (first-party / Armbian-BSP debs need network+creds)"
+    log_warn "parity OK with ${WARN} warning(s); see WARN lines above"
   fi
   log_success "PARITY OK"
   return 0

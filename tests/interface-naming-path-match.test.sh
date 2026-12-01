@@ -177,6 +177,21 @@ path_matches '${MAINLINE_ETH0}' "\$line" \
 path_matches '${VENDOR_ETH0}' "\$line" \
   || { echo "B5: the written .link Path= does not match the vendor ID_PATH: \$line"; exit 1; }
 grep -q '^Name=eth0\$' "\$f" || { echo "B5: the .link file lost its Name=eth0"; exit 1; }
+
+# Exercise both inputs that previously caused the writer to install a Wi-Fi rule.
+failed=0
+if [[ -e "\${ROOT}/etc/systemd/network/10-ceralive-wlan0.link" ]]; then
+  echo "B6: writer still emits the legacy Wi-Fi PCIe slot rule"
+  failed=1
+fi
+rm -f "\${ROOT}/etc/systemd/network/10-ceralive-wlan0.link"
+unset CERALIVE_INTERFACES_wlan0
+install_interface_naming
+if [[ -e "\${ROOT}/etc/systemd/network/10-ceralive-wlan0.link" ]]; then
+  echo "B6: writer still emits the generic Type=wlan fallback"
+  failed=1
+fi
+exit "\$failed"
 REPRO_EOF
 
 if bash "${REPRO}"; then
@@ -280,14 +295,15 @@ install_interface_naming
     if "wlan0" not in paths:
         old["10-ceralive-wlan0.link"] = "[Match]\nType=wlan\n\n[Link]\nName=wlan0\n"
     emitted = {path.name: path.read_text() for path in network.glob("*.link")}
-    check(emitted.keys() == old.keys(),
-          f"I-PHYSICAL-NAMES {board}: expected only existing link files; got {sorted(emitted)}")
-    for filename, text in old.items():
-        actual = parse(emitted[filename])
+    expected_ethernet = {filename: text for filename, text in old.items()
+                         if filename != "10-ceralive-wlan0.link"}
+    check(emitted.keys() == expected_ethernet.keys(),
+           f"I-PHYSICAL-NAMES {board}: expected only Ethernet link files; got {sorted(emitted)}")
+    for filename, text in expected_ethernet.items():
+        actual = parse(emitted.get(filename, ""))
+        if filename not in emitted:
+            continue  # The exact set assertion above already failed.
         baseline = parse(text)
-        if filename == "10-ceralive-wlan0.link":
-            check(actual["Link"].pop("NamePolicy", "") == "keep",
-                  f"I-USER-NO-RENAME {board}: WLAN policy must start with keep")
         check(dict(actual["Match"]) == dict(baseline["Match"])
               and dict(actual["Link"]) == dict(baseline["Link"]),
               f"I-PHYSICAL-NAMES {board}: changed physical match/name policy in {filename}")
@@ -337,6 +353,8 @@ install_interface_naming
         ("pci-0000:03:00.0", "wlan", "wlan1", "wlx001122334466", "wlp3s0"),
         ("platform-xhci-usb-0:1:1.0", "wlan", "wlan2", "wlx001122334477", "wlp0s1u1"),
         ("platform-xhci-usb-0:2:1.0", "wlan", "wlan3", "", "wlp0s1u2"),
+        ("platform-fe170000.pcie-pci-0002:21:00.0", "ether", "eth9", "", "enP2p33s0"),
+        ("platform-a40800000.pcie-pci-0002:21:00.0", "wwan", "wwan0", "", "wwp2s0"),
         ("platform-fe1c0000.ethernet", "ether", "eth2", "enx001122334488", "end0"),
     ]
     for role, path in paths.items():
@@ -349,20 +367,28 @@ install_interface_naming
             device["assign"] = assign
             before = resulting_name(previous, device)
             after = resulting_name(current, device)
-            expected_winner = before[0]
-            check(after == before,
-                  f"I-PHYSICAL-NAMES {board} type={assign} {path}: {before} != {after}")
+            if (board == "rock-5b-plus" and kind == "wlan" and "-usb-" in path and mac):
+                check(before == (usb, mac),
+                      f"I-PHYSICAL-NAMES {board} USB Wi-Fi type={assign}: fixture missed USB73 MAC: {before}")
+            if ((kind == "wlan" and before[0] == "10-ceralive-wlan0.link")
+                    or (kind in ("ether", "wwan") and path.endswith("0002:21:00.0"))):
+                check(after[0] in (usb, default),
+                       f"I-PHYSICAL-NAMES {board} type={assign} {path}: captured by {after[0]}")
+            else:
+                check(after == before,
+                      f"I-PHYSICAL-NAMES {board} type={assign} {path}: {before} != {after}")
             print(f"I-PHYSICAL-NAMES {board} type={assign} {path}: {after}")
         if kind == "wlan":
             for assign in (3, 4):
                 for userspace_name in ("clap-wlan0", "clap-a1b2c3d4", "custom-ap"):
                     device.update(assign=assign, name=userspace_name)
                     winner, result = resulting_name(current, device)
-                    check((winner, result) == (expected_winner, userspace_name),
+                    check(winner in (usb, default) and result == userspace_name,
                           f"I-USER-NO-RENAME {board} type={assign} {path}: {winner} -> {result}")
         # Initramfs has already assigned the final physical name; coldplug keeps it.
         device.update(assign=1, name=name)
-        _, settled = resulting_name(previous, device)
+        _, settled = resulting_name(current if kind == "wlan" or path.endswith("0002:21:00.0")
+                                    else previous, device)
         device.update(assign=4, name=settled)
         check(resulting_name(current, device)[1] == settled,
               f"I-PHYSICAL-NAMES {board}: coldplug changed initramfs name {settled}")
