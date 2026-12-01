@@ -1,6 +1,6 @@
 # Full firmware, Bluetooth closure and populated-slot safety [PARTIAL]
 
-RK3588 selects **only `armbian-firmware-full=26.8.3`**, replacing the trimmed
+RK3588 selects **only `armbian-firmware-full`**, replacing the trimmed
 package. It remains a platform BSP input, never a first-party app package or
 mutable sysext. The existing manifest-derived staging, `mkosi-install`, boot
 freeze and RAUC slot-copy paths carry it without a second install/hold list.
@@ -34,12 +34,10 @@ set, it is an undefined one.
 
 The pin is enforced twice, against two different classes of failure:
 
-1. **Signed-index identity.** Both authenticated BSP transports (native apt and
-   the curl fallback) verify `InRelease` with `gpgv` against the exact two-key
-   Armbian rotation set, read the `Packages.gz` digest out of that *verified
-   plaintext*, and require one unambiguous record for the exact
-   `armbian-firmware-full=26.8.3` spec. This answers "did the archive we trust
-   say this package exists at this version".
+1. **Signed-index identity.** Before downloading, native APT, curl, sealed
+   staging and the kernel-only path require the [exact version selection](../manifests/armbian-bsp-deb-versions.txt)
+   to agree with the content pin. The authenticated index must then carry one
+   unambiguous `armbian-firmware-full:all` row at that exact version.
 2. **Committed archive-content SHA.** `manifests/armbian-firmware-content.json`
    pins the SHA-256 of the **`.deb` archive file**, and the index record must
    match that pin *before the download pool starts* — regardless of whether the
@@ -48,7 +46,7 @@ The pin is enforced twice, against two different classes of failure:
    `Installed-Size`.
 
 Check 1 alone is insufficient because **a same-version re-spin is a legal archive
-operation**. Upstream may rebuild `26.8.3` and republish it under an unchanged
+operation**. Upstream may rebuild the pinned package and republish it under an unchanged
 version string; the exact version pin cannot see that, the signature is still
 valid, and the board silently gets a different firmware set than the one the
 Bluetooth closure below was derived against. The content SHA is what makes that
@@ -58,14 +56,10 @@ Check 2 alone is insufficient for the mirror-image reason: a hash with no
 authenticated index behind it says the bytes are the bytes someone once wrote
 down, not that the archive of record vouches for them. **Comparison is not trust.**
 
-The pinned identity of record:
-
-| Field | Value |
-|---|---|
-| Package / Version / Architecture | `armbian-firmware-full` / `26.8.3` / `all` |
-| `.deb` archive SHA-256 | `13d10a85a1fa02a989eb2c3e9696f3c931bc9cf2b6059e435c4bd2c75ec53d19` |
-| Archive bytes | `763716604` |
-| `Installed-Size` (KiB) | `2283248` |
+The [content pin](../manifests/armbian-firmware-content.json) records package,
+version, architecture, archive SHA-256, compressed bytes, and installed KiB.
+Use `ci/armbian-bsp-pin-diff.py` for an offline comparison before proposing
+changes; see the [pin review runbook](RELEASE-PROCESS.md#armbian-bsp-package-pin-promotion).
 
 That SHA is the **archive file**, never installed content. Do not "improve" it
 into an installed-tree digest: the prune below deliberately mutates the installed

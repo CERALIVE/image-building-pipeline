@@ -2,14 +2,14 @@
 
 Reviewed 2026-09-05 at `07df945c2fe31343da2014b202fe84390e31185c`.
 This records the pre-adoption review, not a full-image or hardware result.
-The subsequent [full-firmware adoption](bluetooth-firmware-closure.md) selects
-`armbian-firmware-full=26.8.3`, adds Bluetooth-aware retention and 3.5 GB RK3588
-content ceilings plus actual slot-reserve gates. Both 4096M definitions remain
-unchanged; the projections below remain historical, non-authoritative estimates.
+The subsequent [full-firmware adoption](bluetooth-firmware-closure.md) selected
+`armbian-firmware-full=26.8.3`, added Bluetooth-aware retention and 3.5 GB RK3588
+content ceilings plus actual slot-reserve gates, and kept both 4096M definitions.
+The projections below remain historical, non-authoritative estimates.
 
 ## Authenticated identity
 
-`manifests/armbian-firmware-content.json` binds `armbian-firmware-full`, version
+The adoption pin bound `armbian-firmware-full`, version
 `26.8.3`, architecture `all`, archive bytes `763716604`, Installed-Size
 `2283248` KiB. Its `archive_sha256` is the SHA-256 of the **.deb ARCHIVE FILE**:
 `13d10a85a1fa02a989eb2c3e9696f3c931bc9cf2b6059e435c4bd2c75ec53d19`.
@@ -26,14 +26,10 @@ Package/Version/Architecture/Installed-Size matched all four fields above.
 The staging basename was normalized to `armbian-firmware-full_26.8.3_all.deb`,
 without changing bytes. No new apt source or trust root was installed.
 
-`lib/shared/firmware-content.sh` exposes `firmware_content_read <pin>` and
-`firmware_content_assert_index <pin> <verified-Packages>`. The reader refuses
-missing/extra keys, malformed digest, foreign identity and incorrect sizes.
-The comparison refuses missing, duplicate or disagreeing exact records, including
-duplicate relevant fields. **Authenticate the index first:** comparison alone
-does not establish trust. `tests/firmware-content.test.sh` is registered in the
-default gate. Both BSP fetch transports now enforce this pin; see the adoption
-contract linked above. The authentication record here predates that integration.
+This authentication record predates integration of the archive and index checks
+into the BSP fetch. **Authenticate the index first:** comparison alone does not
+establish trust. For current pin files, checks, and review commands, use the
+[Armbian pin runbook](RELEASE-PROCESS.md#armbian-bsp-package-pin-promotion).
 
 ## Capacity ledger: planning estimates only
 
@@ -51,8 +47,8 @@ Naive delta: `(2283248 - 444218) * 1024 = 1883166720` bytes.
 These are NOT real-build measurements and authorize no image or budget change.
 Four independent reasons make the arithmetic unreliable:
 
-1. Both baselines used `armbian-firmware=26.8.1`, predate the current `26.8.3`
-   pin, and explicitly require remeasurement in their own committed notes.
+1. Both baselines used `armbian-firmware=26.8.1`, predated adoption of the
+   `26.8.3` pin, and explicitly require remeasurement in their own committed notes.
 2. They are vendor-BSP builds. Mainline edge additionally materializes a raw
    `/boot/Image` beside the packaged gzip `vmlinuz`; that increment is unrecorded.
 3. Module-driven pruning removes unconsumed candidate families while the proposed

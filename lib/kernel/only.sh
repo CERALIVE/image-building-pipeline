@@ -21,21 +21,21 @@ kernel_only_firmware() (
   # but fetch only firmware, never first-party, U-Boot or userspace packages.
   source "${PIPELINE_DIR}/lib/fetch-debs.sh"
   DRY_RUN=""
-  local pin="${HERE}/../manifests/armbian-firmware-content.json" record pkg version
-  record="$(firmware_content_read "${pin}")"
-  IFS=$'\t' read -r pkg version _ <<<"${record}"
+  local pin="${HERE}/../manifests/armbian-firmware-content.json" spec
+  spec="$(bsp_download_specs armbian-firmware-full)" || return 1
+  bsp_assert_firmware_specs "${spec}" || die "kernel-only firmware content pin rejected selected spec"
   [[ -s "${ARMBIAN_APT_KEYRING}" ]] || die "ARMBIAN_APT_KEYRING is required for authenticated firmware fetch"
   auth_keyring_has_exact_fingerprints "${ARMBIAN_APT_KEYRING}" "${ARMBIAN_APT_KEY_FINGERPRINTS[@]}" \
     || die "firmware keyring primary fingerprints differ"
   mkdir -p "${dest}/debs"
   if command -v apt-get >/dev/null 2>&1; then
-    _fetch_bsp_native "${dest}/debs" "${pkg}=${version}"
+    _fetch_bsp_native "${dest}/debs" "${spec}"
   else
-    _fetch_bsp_curl "${dest}/debs" "${pkg}=${version}"
+    _fetch_bsp_curl "${dest}/debs" "${spec}"
   fi
   local -a debs=("${dest}/debs/"*.deb)
   (( ${#debs[@]} == 1 )) || die "expected one pinned firmware archive"
-  firmware_content_assert_archive "${pin}" "${debs[0]}" || die "firmware archive differs from content pin"
+  firmware_content_assert_archive "${pin}" "${debs[0]}" "${spec}" || die "firmware archive differs from content pin"
   dpkg-deb -x "${debs[0]}" "${dest}/root"
 )
 

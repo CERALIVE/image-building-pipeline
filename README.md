@@ -671,8 +671,11 @@ determine current runlevel`, `dir not exist`).
 
 ## Image Size Gate
 
-**Current RK3588 policy:** exact-version and archive-content-pinned
-`armbian-firmware-full=26.8.3` replaces the trimmed package. Both RK3588 content
+**Current RK3588 policy:** `armbian-firmware-full` replaces the trimmed package.
+The [BSP pin list](manifests/armbian-bsp-deb-versions.txt) selects its exact
+version and the [content pin](manifests/armbian-firmware-content.json) binds the
+archive bytes. Use [`ci/armbian-bsp-pin-diff.py`](docs/RELEASE-PROCESS.md#armbian-bsp-package-pin-promotion)
+to review proposed replacements. Both RK3588 content
 ceilings are **3.5 GB**; x86 remains **1.5 GB**. Each populated 4096 MiB RK3588 slot
 must also retain **512 MiB available (`bavail`) bytes** and
 `max(ceil(total_inodes/10),20000)` free inodes. Assembly and preflash enforce the

@@ -227,8 +227,12 @@ policy. Executable output parity: `tests/apt-mtls-and-dedupe.test.sh`.
 
 **RK3588 full firmware adoption supersedes the trimmed-package/1.5 GB history
 below** [EXISTS — Rock candidate built and booted; new-adapter validation separate].
-`firmware_packages` selects only `armbian-firmware-full=26.8.3`. Both signed-index
-transports and staged bytes must match the committed **.deb ARCHIVE FILE** SHA.
+`firmware_packages` selects only `armbian-firmware-full`. The exact version in
+`manifests/armbian-bsp-deb-versions.txt` must agree with
+`manifests/armbian-firmware-content.json` before any BSP or kernel-only firmware
+download. Authenticated metadata and staged bytes must match that archive pin.
+See the [pin review runbook](../RELEASE-PROCESS.md#armbian-bsp-package-pin-promotion)
+for `ci/armbian-bsp-pin-diff.py`.
 The production Bluetooth/UHID closure is checked before pruning; runtime roots
 and all static objects survive it. Exactly two static references carry closed,
 owner-reviewed `reviewed-hardware-gap` exceptions, never runtime misclassification.

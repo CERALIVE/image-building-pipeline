@@ -174,7 +174,7 @@ def decompress_index(source: Path, destination: Path, index_path: str) -> None:
 
 
 def valid_release(path: Path, max_age: int, require_until: bool = True, *,
-                  purpose: str | None = None) -> ReleaseValidity:
+                  purpose: str | None = None, observed_at: datetime | None = None) -> ReleaseValidity:
     """Only verified plaintext supplies the signed validity window."""
     dates: dict[str, list[str]] = {"Date": [], "Valid-Until": [], "Origin": []}
     for line in path.read_text().splitlines():
@@ -185,7 +185,7 @@ def valid_release(path: Path, max_age: int, require_until: bool = True, *,
             or len(dates["Origin"]) > 1
             or type(max_age) is not int or not 0 < max_age <= 2592000):
         raise SealedError("missing or ambiguous signed metadata validity")
-    now = datetime.now(timezone.utc)
+    now = observed_at if observed_at is not None else datetime.now(timezone.utc)
     date = parsedate_to_datetime(dates["Date"][0])
     if date.tzinfo is None:
         raise SealedError("signed metadata Date has no timezone")

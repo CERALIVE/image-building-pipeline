@@ -93,12 +93,24 @@ bsp_fetch_kernel() {
   _KERNEL_APT_INDEX="${index}"
 }
 
+bsp_assert_firmware_specs() {
+  local spec selected
+  for spec in "$@"; do
+    [[ "${spec%%=*}" == armbian-firmware-full ]] || continue
+    selected="$(BSP_DEB_VERSIONS_FILE="${HERE}/../manifests/armbian-bsp-deb-versions.txt" \
+      bsp_download_specs armbian-firmware-full)" || return 1
+    [[ "${spec}" == "${selected}" ]] || return 1
+    firmware_content_read "${HERE}/../manifests/armbian-firmware-content.json" "${spec}" >/dev/null || return 1
+  done
+}
+
 bsp_assert_firmware_content() {
   local index="$1" spec
   shift
+  bsp_assert_firmware_specs "$@" || return 1
   for spec in "$@"; do
     if [[ "${spec%%=*}" == armbian-firmware-full ]]; then
-      firmware_content_assert_index "${HERE}/../manifests/armbian-firmware-content.json" "${index}" || return 1
+      firmware_content_assert_index "${HERE}/../manifests/armbian-firmware-content.json" "${index}" "${spec}" || return 1
     fi
   done
 }
@@ -196,6 +208,9 @@ _fetch_bsp_native_one() {
 _fetch_bsp_native() {
   local debs="$1"; shift
   local bsp_pkgs=("$@")
+  if [[ -z "${DRY_RUN}" ]]; then
+    bsp_assert_firmware_specs "${bsp_pkgs[@]}" || die "BSP firmware content pin rejected selected spec"
+  fi
 
   # Materialise the shared scratch dir BEFORE the bounded pool forks: a worker
   # subshell does not inherit the EXIT trap, so a dir first created inside one
@@ -312,6 +327,9 @@ _fetch_bsp_curl_one() {
 _fetch_bsp_curl() {
   local debs="$1"; shift
   local bsp_pkgs=("$@")
+  if [[ -z "${DRY_RUN}" ]]; then
+    bsp_assert_firmware_specs "${bsp_pkgs[@]}" || die "BSP firmware content pin rejected selected spec"
+  fi
   require_cmd curl
   require_cmd gzip
 
@@ -481,6 +499,7 @@ fetch_bsp() {
   log_info "Armbian source: ${ARMBIAN_APT_URL} suite=${ARMBIAN_SUITE} arch=${ARCH}"
 
   if [[ -z "${DRY_RUN}" ]]; then
+    bsp_assert_firmware_specs "${bsp_specs[@]}" || die "BSP firmware content pin rejected selected spec"
     [[ -s "${ARMBIAN_APT_KEYRING}" ]] \
       || die "ARMBIAN_APT_KEYRING is required for authenticated BSP fetches"
     auth_keyring_has_exact_fingerprints \
@@ -508,11 +527,12 @@ fetch_bsp() {
   fi
 
   if [[ -z "${DRY_RUN}" && " ${bsp_pkgs[*]} " == *' armbian-firmware-full '* ]]; then
-    local firmware_deb firmware_count=0
+    local firmware_deb firmware_spec firmware_count=0
+    firmware_spec="$(bsp_download_specs armbian-firmware-full)" || return 1
     for firmware_deb in "${debs}"/*.deb; do
       [[ "$(deb_pkg_name "${firmware_deb}")" == armbian-firmware-full ]] || continue
       firmware_count=$((firmware_count + 1))
-      if ! firmware_content_assert_archive "${HERE}/../manifests/armbian-firmware-content.json" "${firmware_deb}"; then
+      if ! firmware_content_assert_archive "${HERE}/../manifests/armbian-firmware-content.json" "${firmware_deb}" "${firmware_spec}"; then
         die "staged firmware .deb ARCHIVE FILE differs from committed content pin"
       fi
     done

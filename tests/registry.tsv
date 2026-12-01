@@ -109,6 +109,7 @@ tests/packages-lock.test.sh	shell	integration	default-shell	verified apt/fetch/g
 tests/bsp-auth-contract.test.sh	shell	integration	default-shell	Armbian archive-key set, InRelease identity, per-package SHA-256
 tests/firmware-content.test.sh	shell	unit	default-shell	strict full-firmware archive pin and authenticated-index lockstep
 tests/bsp-package-resolution.test.sh	shell	unit	default-shell	exact BSP package/version resolution and fail-closed misses
+tests/armbian-bsp-pin-diff.test.sh	shell	unit	default-shell	offline signed Armbian pin proposal and byte-exact review check
 tests/rauc-pki-contract.test.sh	shell	unit	default-shell	signer root/chain/leaf and baked keyring must agree
 tests/rauc-source-fetch.test.sh	shell	unit	default-shell	offline exit-56 retries for all RAUC source fetches, bounded exhaustion and digest refusal
 tests/rauc-transition-contract.test.sh	shell	unit	default-shell	verity migration retains compatible, signing chain, and six RAUC writer invariants
