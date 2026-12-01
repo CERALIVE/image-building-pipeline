@@ -15,6 +15,8 @@ source "${ROOT}/lib/shared/firmware-content.sh"
 committed_pin="${ROOT}/manifests/armbian-firmware-content.json"
 committed_spec="$(bsp_download_specs armbian-firmware-full)"
 firmware_content_read "${committed_pin}" "${committed_spec}" >"${TMP}/committed-fields"
+firmware_content_read "${committed_pin}" >"${TMP}/kernel-fields"
+cmp "${TMP}/committed-fields" "${TMP}/kernel-fields"
 IFS=$'\t' read -r package version arch sha bytes kib <"${TMP}/committed-fields"
 printf 'Package: %s\nVersion: %s\nArchitecture: %s\nSHA256: %s\nSize: %s\nInstalled-Size: %s\nFilename: pool/full.deb\n' \
   "${package}" "${version}" "${arch}" "${sha}" "${bytes}" "${kib}" >"${TMP}/committed-index"
@@ -35,8 +37,8 @@ for transport in _fetch_bsp_native _fetch_bsp_curl; do
   grep -q 'firmware.*spec' "${TMP}/mismatch.log"
 done
 
-# An inconsistent selected spec must fail before sealed repository staging or
-# kernel-only fetch setup, even with an otherwise available keyring.
+# An inconsistent selected spec must fail before sealed repository staging,
+# even with an otherwise available keyring.
 printf 'armbian-firmware-full=99.3\n' >"${TMP}/versions"
 printf 'fixture\n' >"${TMP}/keyring"
 if (
@@ -50,17 +52,20 @@ if (
   printf 'FAIL: sealed BSP began staging with a conflicting firmware spec\n' >&2; exit 1
 fi
 grep -q 'firmware.*spec' "${TMP}/sealed.log"
+mkdir -p "${TMP}/image/lib" "${TMP}/image/manifests"
+cp "${ROOT}/manifests/armbian-bsp-deb-versions.txt" "${TMP}/image/manifests/"
+jq '.version="99.3"' "${committed_pin}" >"${TMP}/image/manifests/armbian-firmware-content.json"
 if (
-  PIPELINE_DIR="${ROOT}" BSP_DEB_VERSIONS_FILE="${TMP}/versions"
-  ARMBIAN_APT_KEYRING="${TMP}/keyring"
-  source "${ROOT}/lib/kernel/only.sh"
-  kernel_only_firmware "${TMP}/kernel"
-) >"${TMP}/kernel.log" 2>&1; then
-  printf 'FAIL: kernel-only accepted conflicting firmware selection\n' >&2; exit 1
+  HERE="${TMP}/image/lib" DRY_RUN="" BSP_DEB_VERSIONS_FILE="${TMP}/versions"
+  ARMBIAN_APT_KEYRING="${TMP}/keyring" CERALIVE_SEALED_INPUTS="${TMP}/sealed"
+  collect_declared_bsp_pkgs() { printf 'armbian-firmware-full\n'; }
+  auth_keyring_has_exact_fingerprints() { return 0; }
+  sealed_repository() { touch "${TMP}/unexpected-download"; return 1; }
+  fetch_bsp "${ROOT}/manifests/families/rk3588.yaml" "${TMP}"
+) >"${TMP}/sealed.log" 2>&1 || [[ -e "${TMP}/unexpected-download" ]]; then
+  printf 'FAIL: sealed BSP began staging with a spec absent from the committed pin list\n' >&2; exit 1
 fi
-grep -q 'firmware.*spec' "${TMP}/kernel.log"
-[[ ! -e "${TMP}/kernel" ]]
-
+grep -q 'firmware pin list rejected selected spec' "${TMP}/sealed.log"
 pin="${TMP}/pin.json"
 cat >"${pin}" <<'EOF'
 {"package":"armbian-firmware-full","version":"2:99.2~rc1-1","architecture":"all","archive_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","compressed_bytes":123456,"installed_kib":789}
@@ -69,6 +74,10 @@ spec=armbian-firmware-full=2:99.2~rc1-1
 firmware_content_read "${pin}" "${spec}" >"${TMP}/fields"
 expected=$'armbian-firmware-full\t2:99.2~rc1-1\tall\taaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\t123456\t789'
 [[ "$(<"${TMP}/fields")" == "${expected}" ]]
+[[ "$(firmware_content_read "${pin}")" == "${expected}" ]]
+if firmware_content_read "${pin}" "" >/dev/null 2>&1; then
+  printf 'FAIL: an explicitly empty spec bypassed version agreement\n' >&2; exit 1
+fi
 for mutation in 'del(.package)' '.extra=1' '.archive_sha256="bad"' \
     '.archive_sha256=("A"*64)' '.archive_sha256=("a"*64+"\n")' '.package="armbian-firmware"' \
     '.version="99.3"' '.architecture="arm64"' \
@@ -81,7 +90,8 @@ for mutation in 'del(.package)' '.extra=1' '.archive_sha256="bad"' \
 done
 for invalid_version in '99999999999999999:1.0' '2147483648:1.0' abc '2:' '1.0-' '1.0-1:2' '2:1.0-3:' $'1.0\n'; do
   jq --arg version "${invalid_version}" '.version=$version' "${pin}" >"${TMP}/bad.json"
-  if firmware_content_read "${TMP}/bad.json" "armbian-firmware-full=${invalid_version}" >/dev/null 2>&1; then
+  if firmware_content_read "${TMP}/bad.json" "armbian-firmware-full=${invalid_version}" >/dev/null 2>&1 ||
+     firmware_content_read "${TMP}/bad.json" >/dev/null 2>&1; then
     printf 'FAIL: accepted invalid Debian version independently of spec equality: %q\n' "${invalid_version}" >&2
     exit 1
   fi
@@ -119,9 +129,14 @@ jq --arg sha "$(sha256sum "${TMP}/tiny.deb" | cut -d' ' -f1)" \
   --argjson size "$(stat -c %s "${TMP}/tiny.deb")" \
   '.archive_sha256=$sha | .compressed_bytes=$size | .installed_kib=11' "${pin}" >"${TMP}/tiny.json"
 firmware_content_assert_archive "${TMP}/tiny.json" "${TMP}/tiny.deb" "${spec}"
-for mutation in '.compressed_bytes+=1' '.installed_kib+=1' '.archive_sha256=("b"*64)'; do
+firmware_content_assert_archive "${TMP}/tiny.json" "${TMP}/tiny.deb"
+if firmware_content_assert_archive "${TMP}/tiny.json" "${TMP}/tiny.deb" ""; then
+  printf 'FAIL: an explicitly empty archive spec bypassed version agreement\n' >&2; exit 1
+fi
+for mutation in '.compressed_bytes+=1' '.installed_kib+=1' '.archive_sha256=("b"*64)' '.version="99.3"'; do
   jq "${mutation}" "${TMP}/tiny.json" >"${TMP}/changed-archive.json"
-  if firmware_content_assert_archive "${TMP}/changed-archive.json" "${TMP}/tiny.deb" "${spec}"; then
+  if firmware_content_assert_archive "${TMP}/changed-archive.json" "${TMP}/tiny.deb" "${spec}" ||
+     firmware_content_assert_archive "${TMP}/changed-archive.json" "${TMP}/tiny.deb"; then
     printf 'FAIL: staged archive accepted with pin mutation %s\n' "${mutation}" >&2; exit 1
   fi
 done

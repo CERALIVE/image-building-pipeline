@@ -621,14 +621,22 @@ be valid before package download begins.
 
 ### Armbian BSP package pin promotion
 
-Family manifests choose the required BSP package names. Production resolves those
-names only through the exact Debian versions in
+For image builds, family manifests choose the required BSP package names. The
+image lane resolves those names only through the exact Debian versions in
 `manifests/armbian-bsp-deb-versions.txt`; it never asks apt for an unqualified
 latest package. Both fetch paths verify the dual-signed `InRelease` and require
 the configured suite, `main` component, and architecture. The curl path also
 verifies the signed `Packages.gz` digest and preflights the complete exact set
 before downloading. Each downloaded package is then checked against its
 signed-index SHA-256 and its Debian control package/version/architecture.
+
+Native APT, curl and sealed image BSP builds cross-check the firmware version
+in the pin list against `manifests/armbian-firmware-content.json` before
+downloading or staging the archive. The kernel-only lane takes the
+version from that JSON without consulting the BSP pin list. It still validates
+the JSON and checks authenticated metadata and staged archive identity, hash,
+and sizes. `lib/kernel/only.sh` is a released-kernel fingerprint input; adding
+the pin-list cross-check there requires the next owner-approved kernel release.
 
 For an owner-approved review, retain the original official `InRelease` and
 `Packages.gz`, the old `.deb` files for every replacement, and the new `.deb`

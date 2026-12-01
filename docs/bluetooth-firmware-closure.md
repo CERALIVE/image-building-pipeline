@@ -32,27 +32,32 @@ set, it is an undefined one.
 
 ### The double-check contract, and why one check is not enough
 
-The pin is enforced twice, against two different classes of failure:
+Image BSP builds (native APT, curl and sealed staging) require the firmware
+version in the [BSP pin list](../manifests/armbian-bsp-deb-versions.txt) to agree
+with the [JSON content attestation](../manifests/armbian-firmware-content.json)
+before downloading or staging the archive. Kernel-only builds take the version
+from the strictly validated JSON attestation and do not check pin-list
+agreement. `lib/kernel/only.sh` is an input to the released-kernel fingerprint;
+adding the pin-list check there requires the next owner-approved kernel release.
 
-1. **Signed-index identity.** Before downloading, native APT, curl, sealed
-   staging and the kernel-only path require the [exact version selection](../manifests/armbian-bsp-deb-versions.txt)
-   to agree with the content pin. The authenticated index must then carry one
-   unambiguous `armbian-firmware-full:all` row at that exact version.
-2. **Committed archive-content SHA.** `manifests/armbian-firmware-content.json`
-   pins the SHA-256 of the **`.deb` archive file**, and the index record must
-   match that pin *before the download pool starts* — regardless of whether the
-   verified `.deb` cache is enabled. `fetch_bsp` then re-checks the staged bytes,
-   the byte size, and the control `Package`/`Version`/`Architecture`/
-   `Installed-Size`.
+Both lanes enforce two checks:
 
-Check 1 alone is insufficient because **a same-version re-spin is a legal archive
-operation**. Upstream may rebuild the pinned package and republish it under an unchanged
-version string; the exact version pin cannot see that, the signature is still
-valid, and the board silently gets a different firmware set than the one the
-Bluetooth closure below was derived against. The content SHA is what makes that
-substitution fail closed instead of shipping.
+1. **Signed-index identity.** The authenticated index must contain one
+   unambiguous `armbian-firmware-full:all` row at the exact version. Its SHA-256,
+   compressed byte size and installed KiB must match the attestation before the
+   archive is downloaded or staged, even when the verified `.deb` cache is enabled.
+2. **Staged archive identity.** The actual **`.deb` archive file** must match
+   the attested SHA-256 and byte size, and the control
+   `Package`/`Version`/`Architecture`/`Installed-Size` must match before the
+   archive is used.
 
-Check 2 alone is insufficient for the mirror-image reason: a hash with no
+Version and signature alone are insufficient because **a same-version re-spin
+is a legal archive operation**. Upstream may rebuild the pinned package and
+republish it under an unchanged version string. The version still matches and
+the signature is still valid, but the content SHA rejects firmware bytes that
+differ from those used to derive the Bluetooth closure below.
+
+Checking staged bytes alone is insufficient for the mirror-image reason: a hash with no
 authenticated index behind it says the bytes are the bytes someone once wrote
 down, not that the archive of record vouches for them. **Comparison is not trust.**
 

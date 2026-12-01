@@ -672,9 +672,10 @@ determine current runlevel`, `dir not exist`).
 ## Image Size Gate
 
 **Current RK3588 policy:** `armbian-firmware-full` replaces the trimmed package.
-The [BSP pin list](manifests/armbian-bsp-deb-versions.txt) selects its exact
-version and the [content pin](manifests/armbian-firmware-content.json) binds the
-archive bytes. Use [`ci/armbian-bsp-pin-diff.py`](docs/RELEASE-PROCESS.md#armbian-bsp-package-pin-promotion)
+For image builds, the [BSP pin list](manifests/armbian-bsp-deb-versions.txt)
+selects its exact version and the [content pin](manifests/armbian-firmware-content.json)
+binds the archive bytes. Kernel-only builds take the version from the content
+pin instead. Use [`ci/armbian-bsp-pin-diff.py`](docs/RELEASE-PROCESS.md#armbian-bsp-package-pin-promotion)
 to review proposed replacements. Both RK3588 content
 ceilings are **3.5 GB**; x86 remains **1.5 GB**. Each populated 4096 MiB RK3588 slot
 must also retain **512 MiB available (`bavail`) bytes** and
@@ -809,8 +810,10 @@ fails before apt runs. The SHA-pinned official key sources, identities, live
 `InRelease` check, and stdin-only GitHub secret update are documented in
 [`docs/RELEASE-PROCESS.md`](docs/RELEASE-PROCESS.md) §4.
 
-Family manifests select BSP package names; the reviewed exact Debian versions
-live in `manifests/armbian-bsp-deb-versions.txt`. Before downloading anything,
+For image builds, family manifests select BSP package names and
+`manifests/armbian-bsp-deb-versions.txt` supplies the exact versions. Kernel-only
+firmware takes its version from the JSON content attestation instead. Before
+downloading package archives,
 both native apt and curl paths extract `gpgv`'s verified Release plaintext,
 require both pinned Armbian signatures, and verify that plaintext identifies the
 configured suite, `main` component, and architecture. The curl path then requires

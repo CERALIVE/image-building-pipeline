@@ -3,7 +3,9 @@
 # Index arguments must come from the existing dual-signature BSP verification.
 
 firmware_content_read() {
-  jq -ers --arg spec "$2" '
+  local check_spec=false
+  if (( $# > 1 )); then check_spec=true; fi
+  jq -ers --arg spec "${2-}" --argjson check_spec "${check_spec}" '
     def positive_integer: type == "number" and . >= 1 and . <= 2147483647 and floor == .;
     def bounded_epoch:
       if test("^[0-9]+:") then
@@ -20,7 +22,7 @@ firmware_content_read() {
       then error("firmware pin keys differ") else . end |
     if .package != "armbian-firmware-full" or (.version | debian_version | not) or .architecture != "all"
       then error("firmware pin identity differs") else . end |
-    if $spec != (.package + "=" + .version)
+    if $check_spec and $spec != (.package + "=" + .version)
       then error("firmware pin differs from selected spec") else . end |
     if (.archive_sha256 | type) != "string" then error("archive SHA256 must be a string") else . end |
     if (.archive_sha256 | length) != 64 or (.archive_sha256 | test("^[0-9a-f]{64}$") | not)
@@ -58,8 +60,9 @@ firmware_content_assert_index() {
 }
 
 firmware_content_assert_archive() {
-  local pin="$1" deb="$2" spec="$3" record pkg version arch sha bytes kib
-  record="$(firmware_content_read "${pin}" "${spec}")" || return 1
+  local pin="$1" deb="$2" record pkg version arch sha bytes kib
+  shift 2
+  record="$(firmware_content_read "${pin}" "$@")" || return 1
   IFS=$'\t' read -r pkg version arch sha bytes kib <<<"${record}"
   assert_deb_identity "${deb}" "${pkg}" "${version}" "${arch}" &&
     auth_verify_file "${deb}" "${sha}" &&

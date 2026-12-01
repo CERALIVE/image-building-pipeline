@@ -450,6 +450,12 @@ in that family, including resolved variant DTB overrides. It runs shared boot
 staging with `--no-initrd`, the root-directory boot verifier with `--skip-initrd`,
 and the read-only firmware check against the extracted, authenticated pinned
 firmware archive. Initrd generation remains a device/image install gate.
+Kernel-only takes the firmware version from the strict JSON content attestation,
+not the BSP pin list. It verifies the authenticated index and the staged
+archive against that attestation. See the [firmware provenance contract](bluetooth-firmware-closure.md#the-double-check-contract-and-why-one-check-is-not-enough)
+for the image-lane comparison and why adding it to the released-kernel input
+`lib/kernel/only.sh` requires an owner-approved kernel release.
+
 Native APT firmware fetches select exactly one target-architecture Packages
 index before applying the unchanged archive content pin; APT's separate
 `binary-all` index is not a substitute. Missing or ambiguous target indexes

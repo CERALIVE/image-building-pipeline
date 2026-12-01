@@ -94,12 +94,9 @@ bsp_fetch_kernel() {
 }
 
 bsp_assert_firmware_specs() {
-  local spec selected
+  local spec
   for spec in "$@"; do
     [[ "${spec%%=*}" == armbian-firmware-full ]] || continue
-    selected="$(BSP_DEB_VERSIONS_FILE="${HERE}/../manifests/armbian-bsp-deb-versions.txt" \
-      bsp_download_specs armbian-firmware-full)" || return 1
-    [[ "${spec}" == "${selected}" ]] || return 1
     firmware_content_read "${HERE}/../manifests/armbian-firmware-content.json" "${spec}" >/dev/null || return 1
   done
 }
@@ -500,6 +497,14 @@ fetch_bsp() {
 
   if [[ -z "${DRY_RUN}" ]]; then
     bsp_assert_firmware_specs "${bsp_specs[@]}" || die "BSP firmware content pin rejected selected spec"
+    # The image lane owns pin-list agreement; the shared transports also serve kernel-only.
+    local spec selected
+    for spec in "${bsp_specs[@]}"; do
+      [[ "${spec%%=*}" == armbian-firmware-full ]] || continue
+      selected="$(BSP_DEB_VERSIONS_FILE="${HERE}/../manifests/armbian-bsp-deb-versions.txt" \
+        bsp_download_specs armbian-firmware-full)" || return 1
+      [[ "${spec}" == "${selected}" ]] || die "BSP firmware pin list rejected selected spec"
+    done
     [[ -s "${ARMBIAN_APT_KEYRING}" ]] \
       || die "ARMBIAN_APT_KEYRING is required for authenticated BSP fetches"
     auth_keyring_has_exact_fingerprints \
@@ -516,7 +521,6 @@ fetch_bsp() {
       || die "sealed BSP firmware content pin rejected"
     _SEALED_BASE="${ARMBIAN_APT_URL}"
     _SEALED_DEBS="${debs}"
-    local spec
     for spec in "${bsp_specs[@]}"; do
       sealed_stage_deb "${spec}" --arch-all-ok || return 1
     done
