@@ -93,6 +93,19 @@ for lane, version in (("old", "101.0"), ("new", "102.0")):
     package_index = "\n".join(records.values())
     (directory / "Packages.gz").write_bytes(gzip.compress(package_index.encode()))
     if lane == "old":
+        for label, name in (("waiver", "linux-u-boot-rock-5b-plus-vendor"), ("production", packages[1]),
+                            ("orange", "linux-u-boot-orangepi5-plus-vendor")):
+            fields = dict(line.split(": ", 1) for line in records[name].splitlines() if ": " in line)
+            (work / f"{label}-old-sha").write_text(fields["SHA256"])
+            if label == "waiver":
+                (work / "waiver-filename").write_text(Path(fields["Filename"]).name)
+                (manifest / "armbian-baseline-waivers.json").write_text(json.dumps({
+                    "package": name, "architecture": fields["Architecture"], "old_version": fields["Version"],
+                    "old_archive_sha256": fields["SHA256"], "old_size": int(fields["Size"]),
+                    "tracks": ["rock-5b-plus/edge-test"], "owner_decision": "Fixture approval",
+                    "date": "2026-12-02",
+                    "reason": "The exact old archive is unavailable; no old/new content diff was possible.",
+                }) + "\n")
         (manifest / "armbian-bsp-deb-versions.txt").write_text("".join(
             f"{name}={selected[name]}\n" for name in packages))
         archive = dict(line.split(": ", 1) for line in records[firmware].splitlines())
@@ -106,6 +119,24 @@ for lane, version in (("old", "101.0"), ("new", "102.0")):
                 f"usr/lib/{row[2]}/{row[4]}"] )]) + "\n" for row in rows))
     else:
         (work / "replacement").write_text(packages[1])
+        waiver_name = "linux-u-boot-rock-5b-plus-vendor"
+        case = work / "waiver"
+        case.mkdir()
+        waived_records = records | {waiver_name: make_deb(case, waiver_name, version)}
+        (case / "Packages.gz").write_bytes(gzip.compress("\n".join(waived_records.values()).encode()))
+        superseded_sha = next(
+            line.split()[1] for line in records[waiver_name].splitlines() if line.startswith("SHA256:"))
+        orange_case = work / "orange-waiver"
+        orange_case.mkdir()
+        orange_name = "linux-u-boot-orangepi5-plus-vendor"
+        orange_records = records | {orange_name: make_deb(orange_case, orange_name, version)}
+        (orange_case / "Packages.gz").write_bytes(gzip.compress("\n".join(orange_records.values()).encode()))
+        (work / "waiver-new-sha").write_text(next(
+            line.split()[1] for line in waived_records[waiver_name].splitlines() if line.startswith("SHA256:")))
+        for file in directory.glob("*.deb"):
+            (orange_case / file.name).hardlink_to(file)
+            if file.stem != superseded_sha:
+                (case / file.name).hardlink_to(file)
         retained = "linux-u-boot-orangepi5-plus-vendor"
         (work / "retained-sha").write_text(next(
             line.split()[1] for line in records[retained].splitlines() if line.startswith("SHA256:")))
@@ -145,6 +176,8 @@ sign() {
 now="$(date -Ru -d '1 day ago')"
 sign "${work}/old" "${now}" bookworm both
 sign "${work}/new" "${now}" bookworm both
+sign "${work}/waiver" "${now}" bookworm both
+sign "${work}/orange-waiver" "${now}" bookworm both
 for fault in member unsafe control layout size ambiguous partial respin; do sign "${work}/bad/${fault}" "${now}" bookworm both; done
 for fault in signer date identity digest index-size; do
   mkdir "${work}/bad/${fault}"
@@ -166,9 +199,14 @@ pins_only="$(GIT_MASTER=1 git rev-parse HEAD)"
 cp -R "${ROOT}"/{lib,versions.yaml} .
 cp -R "${ROOT}/manifests"/{boards,families,schema,hardware,rk3588-bluetooth-firmware-roots.txt} manifests/
 GIT_MASTER=1 git add -- lib versions.yaml manifests/boards manifests/families manifests/schema \
-  manifests/hardware manifests/rk3588-bluetooth-firmware-roots.txt
+  manifests/hardware manifests/rk3588-bluetooth-firmware-roots.txt manifests/armbian-baseline-waivers.json
 GIT_MASTER=1 git -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm baseline
 base="$(GIT_MASTER=1 git rev-parse HEAD)"
+approval=manifests/armbian-baseline-waivers.json
+cp "${approval}" "${work}/tool/${approval}"
+GIT_MASTER=1 git -C "${work}/tool" init -q
+GIT_MASTER=1 git -C "${work}/tool" add -- "${approval}"
+GIT_MASTER=1 git -C "${work}/tool" -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm approval
 replacement="$(<"${work}/replacement")"
 args=(--base "${base}" --keyring "${work}/keyring.gpg" --keyring-sha256 "${key_hash}"
       --old-snapshot "${work}/old"
@@ -273,6 +311,171 @@ rm "manifests/${pins[1]}"
 cp "${work}/second/${pins[1]}" "manifests/${pins[1]}"
 gate A.REVIEWED_BASE 'reviewed base.*resolver inputs' \
   run propose "${work}/new" --base "${pins_only}" --output "${work}/rejected"
+
+waived=linux-u-boot-rock-5b-plus-vendor
+old_sha="$(<"${work}/waiver-old-sha")"
+waiver=(--waive-baseline "${waived}=${old_sha}")
+with_vendor() {
+  local mode="$1"; shift
+  run "${mode}" "${work}/waiver" --replace "${waived}=102.0" "$@"
+}
+gate A.WAIVER_PRESENT 'baseline.*present' \
+  with_vendor propose "${waiver[@]}" --output "${work}/rejected"
+mv "${work}/old/$(<"${work}/production-old-sha").deb" "${work}/held-production.deb"
+gate A.WAIVER_PRODUCTION 'only.*edge-test' \
+  run propose "${work}/new" --waive-baseline "${replacement}=$(<"${work}/production-old-sha")" \
+  --output "${work}/rejected"
+mv "${work}/held-production.deb" "${work}/old/$(<"${work}/production-old-sha").deb"
+mv "${work}/old/${old_sha}.deb" "${work}/held-vendor.deb"
+gate A.WAIVER_SIGNED_HASH 'waiver.*signed.*digest' \
+  with_vendor propose --waive-baseline "${waived}=$(printf '%064d' 0)" --output "${work}/rejected"
+ln -s "${work}/not-an-archive" "${work}/old/${old_sha}.deb"
+gate A.WAIVER_LINK 'baseline.*present' \
+  with_vendor propose "${waiver[@]}" --output "${work}/rejected"
+rm "${work}/old/${old_sha}.deb"
+
+orange=linux-u-boot-orangepi5-plus-vendor
+orange_sha="$(<"${work}/orange-old-sha")"
+mv "${work}/old/${orange_sha}.deb" "${work}/held-orange.deb"
+gate WAIVER.SCOPE 'does not match.*committed.*approval' \
+  run propose "${work}/orange-waiver" --replace "${orange}=102.0" --waive-baseline "${orange}=${orange_sha}" \
+  --output "${work}/rejected"
+mv "${work}/held-orange.deb" "${work}/old/${orange_sha}.deb"
+rm -rf -- "${work}/rejected"
+mkdir "${work}/old/retained"
+for filename in "$(<"${work}/waiver-filename")" retained/unrelated-file; do
+  cp "${work}/held-vendor.deb" "${work}/old/${filename}"
+  gate "WAIVER.OLD_BODY_PRESENT.${filename}" 'baseline.*present' \
+    with_vendor propose "${waiver[@]}" --output "${work}/rejected"
+  rm -rf -- "${work}/rejected"
+  rm "${work}/old/${filename}"
+done
+
+waiver_bundle="${work}/waiver-bundle"
+if with_vendor propose "${waiver[@]}" --output "${waiver_bundle}" &&
+   jq -e --arg pkg "${waived}" --arg old "${old_sha}" --arg new "$(<"${work}/waiver-new-sha")" \
+     '.baseline_waivers[$pkg] as $w | .packages[$pkg] as $p |
+      $w.status == "WAIVED" and ($w.reason | length > 0) and
+      $w.old_signed_sha256 == $old and $w.new_signed_sha256 == $new and
+      $w.old_new_content_diff == false and ($p | has("changes") | not) and
+      ($p.bootloader_members["u-boot-rockchip.bin"].new.sha256 | length == 64)' \
+     "${waiver_bundle}/review.json" >/dev/null; then
+  printf 'A.WAIVER_RECORDED: PASS\n'
+  for pin in "${pins[@]}"; do cp "${waiver_bundle}/${pin}" "manifests/${pin}"; done
+  with_vendor check "${waiver[@]}" --output "${waiver_bundle}" --manifests manifests
+  ln -s "${work}" "${work}/archive-parent-link"
+  gate WAIVER.ARCHIVE_PATH_LINK 'archive path.*symlink.*component' \
+    with_vendor check "${waiver[@]}" --old-debs "${work}/archive-parent-link/old" \
+    --output "${waiver_bundle}" --manifests manifests
+  gate WAIVER.ARCHIVE_NEW_PATH_LINK 'archive path.*symlink.*component' \
+    with_vendor check "${waiver[@]}" --new-debs "${work}/archive-parent-link/waiver" \
+    --output "${waiver_bundle}" --manifests manifests
+  ln -s "${work}/old" "${work}/archive-root-link"
+  gate WAIVER.ARCHIVE_ROOT_LINK 'archive path.*symlink.*component' \
+    with_vendor check "${waiver[@]}" --old-debs "${work}/archive-root-link" \
+    --output "${waiver_bundle}" --manifests manifests
+  rm "${work}/archive-parent-link" "${work}/archive-root-link"
+  cp "${work}/held-vendor.deb" "${work}/waiver/other-archive"
+  gate WAIVER.OLD_BODY_PRESENT_CHECK 'baseline.*present' \
+    with_vendor check "${waiver[@]}" --output "${waiver_bundle}" --manifests manifests
+  rm "${work}/waiver/other-archive"
+  for filename in "$(<"${work}/waiver-filename")" "${old_sha}.deb"; do
+    cp "${work}/held-vendor.deb" "${work}/old/${filename}"
+    printf 'X' | dd of="${work}/old/${filename}" bs=1 count=1 conv=notrunc status=none
+  done
+  if with_vendor check "${waiver[@]}" --output "${waiver_bundle}" --manifests manifests; then
+    printf 'WAIVER.DECOY: PASS\n'
+  else
+    printf 'WAIVER.DECOY: FAIL\n' >&2
+    failed=1
+  fi
+  rm "${work}/old/$(<"${work}/waiver-filename")" "${work}/old/${old_sha}.deb"
+  mv "${approval}" "${work}/saved-approval.json"
+  gate WAIVER.CANDIDATE_RECORD_MISSING 'missing.*armbian-baseline-waivers' \
+    with_vendor check "${waiver[@]}" --output "${waiver_bundle}" --manifests manifests
+  jq '.old_size += 1' "${work}/saved-approval.json" >"${approval}"
+  gate WAIVER.CANDIDATE_RECORD_EDITED 'stale.*armbian-baseline-waivers' \
+    with_vendor check "${waiver[@]}" --output "${waiver_bundle}" --manifests manifests
+  GIT_MASTER=1 git add -- "${approval}"
+  GIT_MASTER=1 git -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm wrong-candidate-approval
+  gate WAIVER.CANDIDATE_RECORD_CHANGED 'candidate committed waiver approval differs' \
+    with_vendor check "${waiver[@]}" --output "${waiver_bundle}" --manifests manifests
+  mv "${work}/saved-approval.json" "${approval}"
+  GIT_MASTER=1 git add -- "${approval}"
+  GIT_MASTER=1 git -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm restored-candidate-approval
+  gate A.WAIVER_CHECK_FLAG 'missing archive' \
+    with_vendor check --output "${waiver_bundle}" --manifests manifests
+  mv "${waiver_bundle}/review.json" "${work}/waiver-review.json"
+  gate A.WAIVER_CHECK_REPORT 'missing.*review.json' \
+    with_vendor check "${waiver[@]}" --output "${waiver_bundle}" --manifests manifests
+  jq 'del(.baseline_waivers)' "${work}/waiver-review.json" >"${waiver_bundle}/review.json"
+  gate A.WAIVER_CHECK_RECORD 'stale.*review.json' \
+    with_vendor check "${waiver[@]}" --output "${waiver_bundle}" --manifests manifests
+  cp "${work}/waiver-review.json" "${waiver_bundle}/review.json"
+  cp "${approval}" "${work}/saved-approval.json"
+  jq '.old_size += 1' "${approval}" >"${work}/tool/${approval}"
+  GIT_MASTER=1 git -C "${work}/tool" add -- "${approval}"
+  GIT_MASTER=1 git -C "${work}/tool" -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm wrong-approval
+  gate WAIVER.WRONG_COMMITTED_ENTRY 'does not match.*committed.*approval' \
+    with_vendor propose "${waiver[@]}" --output "${work}/rejected"
+  rm -rf -- "${work}/rejected"
+  cp "${work}/saved-approval.json" "${work}/tool/${approval}"
+  GIT_MASTER=1 git -C "${work}/tool" add -- "${approval}"
+  GIT_MASTER=1 git -C "${work}/tool" -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm restored-approval
+  GIT_MASTER=1 git -C "${work}/tool" rm -- "${approval}"
+  GIT_MASTER=1 git -C "${work}/tool" -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm removed-approval
+  cp "${work}/saved-approval.json" "${work}/tool/${approval}"
+  gate WAIVER.COMMITTED_RECORD_MISSING 'missing.*committed.*armbian-baseline-waivers' \
+    with_vendor check "${waiver[@]}" --output "${waiver_bundle}" --manifests manifests
+else
+  printf 'A.WAIVER_RECORDED: FAIL\n' >&2
+  failed=1
+fi
+
+# Drive the same scanner with tiny limits to exercise both ceilings without a
+# large fixture. A normal scan must fit and entries in both roots count.
+if python3 - "${command}" "${work}" <<'PY'
+import hashlib
+from pathlib import Path
+import runpy
+import sys
+
+command, work = map(Path, sys.argv[1:])
+sys.path.insert(0, str(command.parent))
+module = runpy.run_path(str(command))
+scan = module["refuse_present_baseline"]
+settings = scan.__globals__
+old, new = work / "scan-old", work / "scan-new"
+old.mkdir()
+new.mkdir()
+(old / "decoy").write_bytes(b"old?")
+(new / "decoy").write_bytes(b"new?")
+before = module["Package"]("fixture", "1", "arm64", "pool/fixture.deb",
+                           hashlib.sha256(b"body").hexdigest(), 4, None)
+settings.update(WAIVER_SCAN_MAX_ENTRIES=2, WAIVER_SCAN_MAX_HASH_BYTES=8)
+scan(before, old, new)
+for key, limit, diagnostic in (
+    ("WAIVER_SCAN_MAX_ENTRIES", 1, "entry budget"),
+    ("WAIVER_SCAN_MAX_HASH_BYTES", 7, "hashed-byte budget"),
+):
+    original = settings[key]
+    settings[key] = limit
+    try:
+        scan(before, old, new)
+    except module["StreamError"] as error:
+        assert diagnostic in str(error), str(error)
+        print(f"{diagnostic}: refused over-budget scan")
+    else:
+        raise AssertionError(f"scan did not enforce the {diagnostic}")
+    finally:
+        settings[key] = original
+PY
+then
+  printf 'WAIVER.SCAN_BUDGET: PASS\n'
+else
+  printf 'WAIVER.SCAN_BUDGET: FAIL\n' >&2
+  failed=1
+fi
 
 # inotify records even an immediately unlinked temporary file. No strace,
 # timeout race, or assertion based only on the final directory listing.

@@ -639,7 +639,7 @@ and sizes. `lib/kernel/only.sh` is a released-kernel fingerprint input; adding
 the pin-list cross-check there requires the next owner-approved kernel release.
 
 For an owner-approved review, retain the original official `InRelease` and
-`Packages.gz`, the old `.deb` files for every replacement, and the new `.deb`
+`Packages.gz`, the old `.deb` files for replacements without a waiver, and the new `.deb`
 files for the entire proposed set, including unchanged tracks. Store each archive
 as `<signed-sha256>.deb` in its lane's input directory. Supply
 the independently approved SHA-256 of the binary public keyring; the command
@@ -675,6 +675,29 @@ Git worktree's tracked `manifests/` directory. Copy only the three pin files
 into the candidate; keep `review.json` in the separate proposal bundle.
 A missing or stale file, a proposal directory passed as the candidate, or a
 linked candidate manifest fails.
+
+On 2026-12-02 the owner approved a baseline waiver for the test-only ROCK 5B+
+`edge-test` vendor U-Boot, which never ships. The signed `26.8.3` archive body
+was unavailable, so no old/new content diff was possible. For this refresh,
+pass `--waive-baseline linux-u-boot-rock-5b-plus-vendor=df85b2ee7d5359adf6fbfae39aa25b0dad266829f4a0c997939e00fa56abbde4`
+to both `propose` and `check`. Keep the `WAIVED` record in `review.json`
+and disclose it in the PR. The exact old signed row and the new signed archive,
+bootloader layout and member identity are still required. Both commands require
+the exact [committed approval record](../manifests/armbian-baseline-waivers.json);
+`check` also requires that same record in the candidate commit. A `default` or
+`edge` consumer rules out a waiver, as does finding the old signed size and
+digest under any filename in either supplied archive directory.
+Use dedicated archive directories with no symlinks in their paths or contents.
+The scan rejects inputs exceeding 4096 entries or 64 MiB hashed across both
+directories.
+Because the approval record lives in the same repository as the change it
+authorizes, the tool can check that the record is consistent, not that the
+owner approved it. Changes to `manifests/armbian-baseline-waivers.json` require
+the owner's explicit review, and every PR that touches the file must quote
+its diff in the PR body. Shipping tracks (`default` and `edge`) can never be
+waived, regardless of what the record says; the real gate for record changes
+is the owner's merge approval because the repository has no CODEOWNERS and
+`master` requires no approving reviews.
 
 Review bootloader layout, FIT contents and provenance, and firmware retention and
 compatibility before adopting the proposed files. The tool does not update the

@@ -1,0 +1,11 @@
+{
+  "package": "linux-u-boot-rock-5b-plus-vendor",
+  "architecture": "arm64",
+  "old_version": "26.8.3",
+  "old_archive_sha256": "df85b2ee7d5359adf6fbfae39aa25b0dad266829f4a0c997939e00fa56abbde4",
+  "old_size": 944976,
+  "tracks": ["rock-5b-plus/edge-test"],
+  "owner_decision": "Waive diff, adopt all",
+  "date": "2026-12-02",
+  "reason": "The exact old archive is unavailable; no old/new content diff was possible."
+}

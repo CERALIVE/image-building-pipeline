@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import argparse
 from dataclasses import asdict, dataclass
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from difflib import unified_diff
 import hashlib
 from io import BytesIO, StringIO
@@ -32,8 +32,12 @@ from armbian_bsp_metadata import (  # noqa: E402
     Archive, BLOBS, CONTENT, FIRMWARE, PINS, ROOT, SEALED, SHA, StreamError,
     Package, Snapshot, copy_local, digest_file, exact, package_index, shell, specs, stanzas,
 )
+from image_stream import unique_object  # noqa: E402
 
 REVIEW: Final = "review.json"
+WAIVER_POLICY: Final = Path("manifests/armbian-baseline-waivers.json")
+WAIVER_SCAN_MAX_ENTRIES: Final = 4096
+WAIVER_SCAN_MAX_HASH_BYTES: Final = 64 * 1024**2
 MANIFESTS: Final = (PINS, CONTENT, BLOBS)
 FIT_OFFSET: Final = 0x7f8000
 TAR_LIMIT: Final = 4 * 1024**3
@@ -307,6 +311,62 @@ def member_diff(left: Member | None, right: Member | None) -> dict:
     return result
 
 
+def committed_approval(root: Path) -> str:
+    entry = git("-C", str(root), "ls-tree", "HEAD", "--", WAIVER_POLICY.as_posix())
+    if not entry.startswith("100644 blob "):
+        raise StreamError(f"missing regular committed waiver approval: {WAIVER_POLICY}")
+    try:
+        data = git("-C", str(root), "show", f"HEAD:{WAIVER_POLICY.as_posix()}")
+    except subprocess.CalledProcessError as exc:
+        raise StreamError(f"missing committed waiver approval: {WAIVER_POLICY}") from exc
+    check_review_file(root / WAIVER_POLICY, data)
+    return data
+
+
+def refuse_present_baseline(before: Package, *directories: Path) -> None:
+    pending = list(dict.fromkeys(directory.absolute() for directory in directories))
+    for directory in pending:
+        for component in (*reversed(directory.parents), directory):
+            mode = component.lstat().st_mode
+            if stat.S_ISLNK(mode):
+                raise StreamError(f"baseline waiver archive path has a symlink component: {component}")
+            if not stat.S_ISDIR(mode):
+                raise StreamError(f"baseline waiver requires an existing archive directory: {component}")
+    entries = hash_bytes = 0
+    while pending:
+        with os.scandir(pending.pop()) as children:
+            for child in children:
+                entries += 1
+                if entries > WAIVER_SCAN_MAX_ENTRIES:
+                    raise StreamError(f"baseline waiver scan exceeded entry budget ({WAIVER_SCAN_MAX_ENTRIES})")
+                path = Path(child.path)
+                info = child.stat(follow_symlinks=False)
+                if stat.S_ISLNK(info.st_mode):
+                    raise StreamError(f"baseline availability cannot be checked with a symlink present: {path}")
+                if stat.S_ISDIR(info.st_mode):
+                    pending.append(path)
+                if not stat.S_ISREG(info.st_mode) or info.st_size != before.size:
+                    continue
+                hash_bytes += info.st_size
+                if hash_bytes > WAIVER_SCAN_MAX_HASH_BYTES:
+                    raise StreamError(f"baseline waiver scan exceeded hashed-byte budget ({WAIVER_SCAN_MAX_HASH_BYTES})")
+                fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+                with os.fdopen(fd, "rb") as stream:
+                    opened = os.fstat(stream.fileno())
+                    if (not stat.S_ISREG(opened.st_mode) or not os.path.samestat(info, opened)
+                            or opened.st_size != before.size):
+                        raise StreamError(f"archive directory changed during baseline scan: {path}")
+                    digest = hashlib.sha256()
+                    remaining = opened.st_size
+                    while remaining and (chunk := stream.read(min(remaining, 1024**2))):
+                        digest.update(chunk)
+                        remaining -= len(chunk)
+                    if remaining or os.fstat(fd).st_size != opened.st_size:
+                        raise StreamError(f"archive size changed during baseline scan: {path}")
+                    if digest.hexdigest() == before.sha256:
+                        raise StreamError(f"baseline archive is present; waiver refused: {path}")
+
+
 def review(args: argparse.Namespace, work: Path) -> dict[str, str]:
     if not re.fullmatch(r"[0-9a-f]{40}", args.base):
         raise StreamError("base must be an exact full commit SHA")
@@ -343,6 +403,43 @@ def review(args: argparse.Namespace, work: Path) -> dict[str, str]:
     old_index, new_index = (package_index(snap.index, old) for snap in (old_snapshot, new_snapshot))
     # Resolve the complete target including untouched edge-test pins before inspecting any .deb.
     target = {name: exact(new_index, name, version) for name, version in proposed.items()}
+    baseline_waivers: dict[str, dict[str, str | bool]] = {}
+    if args.waive_baseline:
+        approved = committed_approval(ROOT)
+        approval = json.loads(approved, object_pairs_hook=unique_object)
+        if not isinstance(approval, dict) or approval.keys() != {
+            "package", "architecture", "old_version", "old_archive_sha256", "old_size",
+            "tracks", "owner_decision", "date", "reason",
+        } or type(approval["old_size"]) is not int or not all(
+            isinstance(approval[key], str) and approval[key].strip() for key in ("owner_decision", "date", "reason")
+        ) or date.fromisoformat(approval["date"]).isoformat() != approval["date"]:
+            raise StreamError("invalid committed waiver approval record")
+        if args.manifests is not None and committed_approval(args.manifests.resolve().parent) != approved:
+            raise StreamError("candidate committed waiver approval differs from the tool checkout")
+    for spec in args.waive_baseline:
+        name, _, sha256 = spec.partition("=")
+        if name not in replacements or not SHA.fullmatch(sha256) or name in baseline_waivers:
+            raise StreamError(f"invalid or duplicate baseline waiver: {spec!r}")
+        variants = {row.variant for row in rows.values() if row.package == name}
+        if variants != {"edge-test"}:
+            raise StreamError(f"baseline waiver applies only to edge-test consumers: {name}")
+        before = exact(old_index, name, old[name])
+        if before.sha256 != sha256:
+            raise StreamError(f"baseline waiver differs from the old signed archive digest: {name}")
+        tracks = sorted({f"{row.board}/{row.variant}" for row in rows.values() if row.package == name})
+        if (approval["package"], approval["architecture"], approval["old_version"],
+            approval["old_archive_sha256"], approval["old_size"], approval["tracks"]) != (
+            name, before.architecture, before.version, before.sha256, before.size, tracks,
+        ):
+            raise StreamError(f"baseline waiver does not match the committed approval: {name}")
+        refuse_present_baseline(before, args.old_debs, args.new_debs)
+        baseline_waivers[name] = {
+            "status": "WAIVED",
+            "reason": approval["reason"],
+            "old_signed_sha256": before.sha256,
+            "new_signed_sha256": target[name].sha256,
+            "old_new_content_diff": False,
+        }
     content = target[FIRMWARE].firmware_content()
     if FIRMWARE not in replacements and content != original_content:
         raise StreamError("same-version firmware re-spin requires review, not a silent digest/size update")
@@ -366,17 +463,27 @@ def review(args: argparse.Namespace, work: Path) -> dict[str, str]:
         before = exact(old_index, name, old[name])
         if name == FIRMWARE and before.firmware_content() != original_content:
             raise StreamError("authenticated baseline firmware disagrees with the committed content pin")
-        left = verified_inventory(before, args.old_debs, work)
+        waiver = baseline_waivers.get(name)
+        left = None if waiver else verified_inventory(before, args.old_debs, work)
         blobs = {}
         for line, blob in rows.items():
             if blob.package != name:
                 continue
-            old_path, old_member = mapped_member(blob, left)
             new_path, new_member = mapped[blob.member]
-            if old_member.sha256 != blob.sha256 or old_path != new_path:
-                raise StreamError(f"baseline blob digest or new member layout differs: {name}/{blob.member}")
-            blobs[blob.member] = {"path": new_path, "old": asdict(old_member), "new": asdict(new_member)}
+            comparison = {"path": new_path, "new": asdict(new_member)}
+            if left is None:
+                comparison["old_committed_sha256"] = blob.sha256
+            else:
+                old_path, old_member = mapped_member(blob, left)
+                if old_member.sha256 != blob.sha256 or old_path != new_path:
+                    raise StreamError(f"baseline blob digest or new member layout differs: {name}/{blob.member}")
+                comparison["old"] = asdict(old_member)
+            blobs[blob.member] = comparison
             new_tsv[line] = "\t".join((blob.board, blob.variant, name, new.version, blob.member, new_member.sha256)) + "\n"
+        if left is None:
+            packages[name] = {"old": asdict(before), "new": asdict(new), "tracks": tracks,
+                              "bootloader_members": blobs, "review": "WAIVED: no old/new content diff"}
+            continue
         if blobs and {Path(path).name for path in left if path.startswith("data/")} & BLOB_LIMITS.keys() != blobs.keys():
             raise StreamError(f"unexpected additional bootloader member layout: {name}")
         packages[name] = {
@@ -390,6 +497,8 @@ def review(args: argparse.Namespace, work: Path) -> dict[str, str]:
               "packages": packages,
               "not_verified": ["live payload availability", "firmware closure and compatibility",
                                "U-Boot FIT internals, provenance and boot", "image and slot sizes", "physical radio"] }
+    if baseline_waivers:
+        report["baseline_waivers"] = baseline_waivers
     return {PINS: "".join(f"{name}={version}\n" for name, version in proposed.items()),
             CONTENT: json.dumps(content, indent=2) + "\n", BLOBS: "".join(new_tsv),
             REVIEW: json.dumps(report, sort_keys=True, indent=2) + "\n"}
@@ -458,6 +567,8 @@ def main() -> int:
     parser.add_argument("mode", choices=("propose", "check"))
     parser.add_argument("--base", required=True)
     parser.add_argument("--replace", action="append", required=True, metavar="PACKAGE=VERSION")
+    parser.add_argument("--waive-baseline", action="append", default=[], metavar="PACKAGE=OLD_SHA256",
+                        help="record an approved missing baseline for an edge-test-only replacement")
     parser.add_argument("--keyring", required=True, type=Path)
     parser.add_argument("--keyring-sha256", required=True)
     parser.add_argument("--snapshot", required=True, type=Path)
