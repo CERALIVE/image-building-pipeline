@@ -80,24 +80,30 @@ teardown() {
   fi
 }
 
+assert_no_match() {
+  local rc=0
+  grep "$@" || rc=$?
+  [ "$rc" -eq 1 ]
+}
+
 @test "broken dpkg refuses mark-good even when the current boot marker exists" {
   printf 'boot-id %s\n' "$(<"$CERALIVE_HEALTHCHECK_BOOT_ID_FILE")" > "$CERALIVE_HEALTHCHECK_MARKER"
   export TEST_DPKG_BAD=1
   run bash "$ROOT/mkosi/runtime/ceralive-healthcheck.sh"
   [ "$status" -ne 0 ]
   [ ! -e "$CERALIVE_HEALTHY_STATE_FILE" ]
-  ! grep -q mark-good "$TEST_CALLS"
+  assert_no_match -q mark-good "$TEST_CALLS"
 }
 
 @test "pending dpkg updates or an unreadable audit refuses confirmation" {
   printf 'pending\n' > "$CERALIVE_DPKG_UPDATES_DIR/0000"
   run bash "$ROOT/mkosi/runtime/ceralive-healthcheck.sh"
   [ "$status" -ne 0 ]
-  ! grep -q mark-good "$TEST_CALLS"
+  assert_no_match -q mark-good "$TEST_CALLS"
   rm "$CERALIVE_DPKG_UPDATES_DIR/0000" "$DPKG_BIN"
   run bash "$ROOT/mkosi/runtime/ceralive-healthcheck.sh"
   [ "$status" -ne 0 ]
-  ! grep -q mark-good "$TEST_CALLS"
+  assert_no_match -q mark-good "$TEST_CALLS"
 }
 
 @test "an app restart during a live dpkg transaction cannot requeue the boot healthcheck" {
@@ -118,10 +124,10 @@ teardown() {
   run bash "$ROOT/mkosi/runtime/ceralive-healthcheck.sh"
   [ "$status" -ne 0 ]
   [[ "$output" == *'dpkg updates directory is not empty'* ]]
-  ! grep -q mark-good "$TEST_CALLS"
+  assert_no_match -q mark-good "$TEST_CALLS"
   grep -Fxq 'Wants=ceralive.service' "$unit"
   grep -Eq '^After=.*ceralive\.service' "$unit"
-  ! grep -Eq '^(Requires|BindsTo|PartOf|Requisite)=.*ceralive\.service' "$unit"
+  assert_no_match -Eq '^(Requires|BindsTo|PartOf|Requisite)=.*ceralive\.service' "$unit"
 }
 
 @test "an interrupted dpkg with no live transaction still fails closed" {
@@ -129,7 +135,7 @@ teardown() {
   run bash "$ROOT/mkosi/runtime/ceralive-healthcheck.sh"
   [ "$status" -ne 0 ]
   [[ "$output" == *'dpkg updates directory is not empty'* ]]
-  ! grep -q mark-good "$TEST_CALLS"
+  assert_no_match -q mark-good "$TEST_CALLS"
   [ ! -e "$CERALIVE_HEALTHY_STATE_FILE" ]
 }
 
@@ -137,7 +143,7 @@ teardown() {
   export TEST_DPKG_BAD=1
   run bash "$ROOT/mkosi/runtime/ceralive-healthcheck.sh"
   [ "$status" -ne 0 ]
-  ! grep -q mark-good "$TEST_CALLS"
+  assert_no_match -q mark-good "$TEST_CALLS"
   run bash "$ROOT/mkosi/runtime/ceralive-dpkg-recover.sh"
   [ "$status" -ne 0 ]
   grep -Fxq configure "$TEST_CALLS"
@@ -149,7 +155,7 @@ teardown() {
   touch "$CERALIVE_PARTLABEL_FAILURE"
   run bash "$ROOT/mkosi/runtime/ceralive-healthcheck.sh"
   [ "$status" -ne 0 ]
-  ! grep -q mark-good "$TEST_CALLS"
+  assert_no_match -q mark-good "$TEST_CALLS"
 }
 
 @test "healthy record follows mark-good with boot slot build and status hash" {
@@ -177,6 +183,33 @@ PY
   grep -Fq '/etc/ceralive/image-build-commit' "$ROOT/mkosi/runtime/ceralive-slot-sync.sh"
 }
 
+@test "nested health fields do not authorize the already-confirmed fast path" {
+  local status_sha
+  status_sha="$(sha256sum "$CERALIVE_DPKG_STATUS_FILE" | cut -d' ' -f1)"
+  printf 'boot-id %s\n' "$(<"$CERALIVE_HEALTHCHECK_BOOT_ID_FILE")" >"$CERALIVE_HEALTHCHECK_MARKER"
+  printf '{"unexpected":{"boot_id":"%s","build_id":"image-27","dpkg_status_sha256":"%s"}}\n' \
+    "$(<"$CERALIVE_HEALTHCHECK_BOOT_ID_FILE")" "$status_sha" >"$CERALIVE_HEALTHY_STATE_FILE"
+  export TEST_SERVICE_FAIL=1
+  run bash "$ROOT/mkosi/runtime/ceralive-healthcheck.sh"
+  [ "$status" -ne 0 ]
+  grep -Fxq check-service "$TEST_CALLS"
+  assert_no_match -q mark-good "$TEST_CALLS"
+}
+
+@test "conflicting duplicate health fields do not authorize the already-confirmed fast path" {
+  local boot_id status_sha
+  boot_id="$(<"$CERALIVE_HEALTHCHECK_BOOT_ID_FILE")"
+  status_sha="$(sha256sum "$CERALIVE_DPKG_STATUS_FILE" | cut -d' ' -f1)"
+  printf 'boot-id %s\n' "$boot_id" >"$CERALIVE_HEALTHCHECK_MARKER"
+  printf '{"boot_id":"%s","slot":"B","build_id":"image-27","dpkg_status_sha256":"%s","boot_id":"other-boot"}\n' \
+    "$boot_id" "$status_sha" >"$CERALIVE_HEALTHY_STATE_FILE"
+  export TEST_SERVICE_FAIL=1
+  run bash "$ROOT/mkosi/runtime/ceralive-healthcheck.sh"
+  [ "$status" -ne 0 ]
+  grep -Fxq check-service "$TEST_CALLS"
+  assert_no_match -q mark-good "$TEST_CALLS"
+}
+
 @test "failed mark-good never writes healthy state" {
   export TEST_RAUC_FAIL=1
   run bash "$ROOT/mkosi/runtime/ceralive-healthcheck.sh"
@@ -197,7 +230,7 @@ PY
   : > "$TEST_CALLS"
   run bash "$ROOT/mkosi/runtime/ceralive-healthcheck.sh"
   [ "$status" -ne 0 ]
-  ! grep -q mark-good "$TEST_CALLS"
+  assert_no_match -q mark-good "$TEST_CALLS"
 }
 
 @test "debug marker honors the /etc testing hook before an already-good fast path" {
@@ -206,7 +239,7 @@ PY
   run bash "$ROOT/mkosi/runtime/ceralive-healthcheck.sh"
   [ "$status" -ne 0 ]
   [[ "$output" == *'debug-image healthcheck failure injection armed'* ]]
-  ! grep -q mark-good "$TEST_CALLS"
+  assert_no_match -q mark-good "$TEST_CALLS"
 }
 
 @test "without debug marker the same /etc testing hook is inert" {
@@ -222,7 +255,7 @@ PY
   local recover="$ROOT/mkosi/runtime/ceralive-dpkg-recover.sh"
   run bash "$recover"
   [ "$status" -eq 0 ]
-  ! grep -q configure "$TEST_CALLS"
+  assert_no_match -q configure "$TEST_CALLS"
   touch "$CERALIVE_DPKG_UPDATES_DIR/0000"
   run bash "$recover"
   [ "$status" -eq 0 ]
@@ -269,7 +302,7 @@ PY
   grep -Fxq check-service "$TEST_CALLS"
   grep -Fxq check-encoder "$TEST_CALLS"
   grep -Fxq 'mark-good B' "$TEST_CALLS"
-  grep -Fxq BOOT_B_LEFT=3 "$CERALIVE_BOOT_STATE_FILE"
+  [ "$(bash "$TEST_STATE_HELPER" get-left B)" = 3 ]
   grep -Fxq "boot-id $(cat "$CERALIVE_HEALTHCHECK_BOOT_ID_FILE")" "$CERALIVE_HEALTHCHECK_MARKER"
 }
 
@@ -279,7 +312,7 @@ PY
   [ "$status" -ne 0 ]
   run grep -q mark-good "$TEST_CALLS"
   [ "$status" -eq 1 ]
-  grep -Fxq BOOT_B_LEFT=0 "$CERALIVE_BOOT_STATE_FILE"
+  [ "$(bash "$TEST_STATE_HELPER" get-left B)" = 0 ]
 }
 
 @test "stale marker cannot confirm an inactive control service" {
@@ -295,13 +328,13 @@ PY
   : > "$TEST_CALLS"
   run bash "$ROOT/mkosi/runtime/ceralive-healthcheck.sh"
   [ "$status" -eq 0 ]
-  ! grep -qE 'check-service|mark-good' "$TEST_CALLS"
+  assert_no_match -qE 'check-service|mark-good' "$TEST_CALLS"
   printf '2d7b1750-d034-4d34-91e3-a1d4c7a71257\n' > "$CERALIVE_HEALTHCHECK_BOOT_ID_FILE"
   bash "$TEST_STATE_HELPER" set-state B bad
   run bash "$ROOT/mkosi/runtime/ceralive-healthcheck.sh"
   [ "$status" -eq 0 ]
   grep -Fxq check-encoder "$TEST_CALLS"
-  grep -Fxq BOOT_B_LEFT=3 "$CERALIVE_BOOT_STATE_FILE"
+  [ "$(bash "$TEST_STATE_HELPER" get-left B)" = 3 ]
 }
 
 @test "a previous B boot cannot confirm a later A boot" {
@@ -313,7 +346,7 @@ PY
   run bash "$ROOT/mkosi/runtime/ceralive-healthcheck.sh"
   [ "$status" -eq 0 ]
   grep -Fxq 'mark-good A' "$TEST_CALLS"
-  grep -Fxq BOOT_A_LEFT=3 "$CERALIVE_BOOT_STATE_FILE"
+  [ "$(bash "$TEST_STATE_HELPER" get-left A)" = 3 ]
 }
 
 @test "a refused RAUC mark-good never refreshes the old marker" {

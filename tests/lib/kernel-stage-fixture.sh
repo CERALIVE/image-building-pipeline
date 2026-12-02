@@ -5,7 +5,7 @@ stage_fixture_init() {
   mkdir -p "${FIXTURE}/bin"
   local tool
   for tool in rauc busctl systemctl id mount umount findmnt e2fsck stat chroot \
-    boot-staging boot-verify dumpe2fs rsync sync cp; do
+    boot-staging boot-verify dumpe2fs rsync sync cp mv nmcli ip ceralive-boot-state; do
     ln -s "${REPO}/tests/fixtures/kernel-stage-tool.sh" "${FIXTURE}/bin/${tool}"
   done
   export PATH="${FIXTURE}/bin:${PATH}"
@@ -38,6 +38,12 @@ stage_fixture_init() {
   export CERALIVE_KERNEL_BOOT_VERIFY="${FIXTURE}/bin/boot-verify"
   export CERALIVE_PRUNE_PATHS_LIST="${FIXTURE}/absent-prune"
   export RAUC_BIN="${FIXTURE}/bin/rauc" SYSTEMCTL_BIN="${FIXTURE}/bin/systemctl"
+  # Eligibility is the real version-2 record on a stand-in FAT /boot, written by the
+  # real adapter that RAUC's custom backend delegates to; the wrapper only injects faults.
+  export BOOT_STATE_BIN="${FIXTURE}/bin/ceralive-boot-state" CERALIVE_BOOT_DIR="${FIXTURE}/boot"
+  export CERALIVE_BOOT_SCRIPT_ABI="${REPO}/mkosi/platform/boot/boot-script-abi.sh"
+  export CERALIVE_BOOT_STATE_FILE="${FIXTURE}/boot/boot_state.txt"
+  export REAL_BOOT_STATE="${REPO}/mkosi/platform/boot/ceralive-boot-state.sh"
   export CERALIVE_BUSCTL="${FIXTURE}/bin/busctl"
   export CHROOT_BIN="${FIXTURE}/bin/chroot"
   export MOUNT_BIN="${FIXTURE}/bin/mount" UMOUNT_BIN="${FIXTURE}/bin/umount"
@@ -45,9 +51,19 @@ stage_fixture_init() {
   export RSYNC_BIN="${FIXTURE}/bin/rsync" SYNC_BIN="${FIXTURE}/bin/sync"
   export DPKG_BIN="${FIXTURE}/bin/dpkg"
   ln -s "${REPO}/tests/fixtures/kernel-stage-tool.sh" "${DPKG_BIN}"
+  if [[ -z "${NMCLI:-}" ]]; then
+    # Defaults to no saved profiles and never queries the host.
+    export NMCLI="${FIXTURE}/bin/nmcli"
+  fi
+  export IP_BIN="${IP_BIN:-${FIXTURE}/bin/ip}"
   export TEST_PACKAGE=linux-image-7.2.0-ceralive-rk3588 TEST_VERSION=7.2.0-ceralive2
   export TEST_ATTEMPT=aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa
   mkdir -p "${FIXTURE}/package/DEBIAN" "${FIXTURE}/package/boot"
+  mkimage -A arm64 -O linux -T script -C none -n 'Kernel-stage fixture' \
+    -d "${REPO}/mkosi/platform/boot/boot.scr.cmd" "${FIXTURE}/boot-v2.scr" >/dev/null || return 1
+  sed '/^setenv cera_state_version /d' "${REPO}/mkosi/platform/boot/boot.scr.cmd" >"${FIXTURE}/boot-legacy.cmd"
+  mkimage -A arm64 -O linux -T script -C none -n 'Legacy kernel-stage fixture' \
+    -d "${FIXTURE}/boot-legacy.cmd" "${FIXTURE}/boot-legacy.scr" >/dev/null || return 1
   cat >"${FIXTURE}/package/DEBIAN/control" <<EOF
 Package: ${TEST_PACKAGE}
 Version: ${TEST_VERSION}
@@ -67,8 +83,9 @@ stage_fixture_reset() {
   unset FAIL_TOOL KILL_AT CAPACITY_AVAILABLE CAPACITY_ROOT_FREE CAPACITY_FREE CAPACITY_TOTAL FIRMWARE_RC \
     TEST_RAUC_OPERATION HAWKBIT_ACTIVE AUDIT_OUTPUT PRIMARY_SLOT UID_FIXTURE VERIFY_MISMATCH \
     MOUNT_TABLE_ERROR FINAL_MOUNT_LEAK FAIL_SYNC BIND_SAME_DEVICE HANG_TOOL \
-    CERALIVE_KERNEL_STAGE_COMMAND_TIMEOUT TAMPER_CACHED_DEB
-  rm -rf "${FIXTURE:?}/state" "${FIXTURE:?}/mnt" "${FIXTURE:?}/booted" "${FIXTURE:?}/rauc-data" "${FIXTURE:?}/by-partlabel"
+    CERALIVE_KERNEL_STAGE_COMMAND_TIMEOUT TAMPER_CACHED_DEB FAIL_ABORT RECOVERY_NETWORK FAIL_RECORD_IO
+  rm -rf "${FIXTURE:?}/state" "${FIXTURE:?}/mnt" "${FIXTURE:?}/booted" "${FIXTURE:?}/rauc-data" "${FIXTURE:?}/by-partlabel" \
+    "${FIXTURE:?}/boot"
   rm -f "${CERALIVE_PARTLABEL_FAILURE}" "${FIXTURE}/events" "${FIXTURE}/mounts" "${FIXTURE}/installed"
   mkdir -p "${FIXTURE}/state" "${FIXTURE}/mnt/source" "${FIXTURE}/mnt/target" \
     "${FIXTURE}/booted/etc/apt/preferences.d" "${FIXTURE}/booted/var/lib/dpkg" \
@@ -78,7 +95,13 @@ stage_fixture_reset() {
   ln -s "${FIXTURE}/mnt/target" "${FIXTURE}/by-partlabel/rootfs_b"
   printf 'stale\n' >"${FIXTURE}/rauc-data/slot.rootfs.1/hash-old/block-hash-index"
   printf '{"old":"receipt"}\n' >"${CERALIVE_SYNC_RECEIPT_FILE}"
-  printf '{"status":"confirmed","attempt":"obsolete"}\n' >"${FIXTURE}/state/slot-overlay-B.json"
+  # The rollback slot runs an earlier, confirmed local kernel.
+  printf '{"base_bundle_identity":{"slot":"rootfs.1","bundleHash":"%s","checksum":"%s","installedAt":"2026-09-01T00:00:00Z","installedCount":2},"kernel":{"package":"linux-image-7.2.0-ceralive-rk3588","version":"7.2.0-ceralive1","deb_sha256":"%s"},"attempt":"99999999-9999-4999-8999-999999999999","status":"confirmed","reason":null}\n' \
+    "$(printf 'c%.0s' {1..64})" "$(printf 'd%.0s' {1..64})" "$(printf 'f%.0s' {1..64})" >"${FIXTURE}/state/slot-overlay-B.json"
+  mkdir -p "${FIXTURE}/boot"
+  cp "${FIXTURE}/boot-v2.scr" "${FIXTURE}/boot/boot.scr"
+  printf 'console=ttyS2,1500000\nfdtfile=rk3588-test.dtb\n' >"${FIXTURE}/boot/cera_board.env"
+  real_selector init >/dev/null
   printf 'original booted dpkg status\n' >"${CERALIVE_DPKG_STATUS_FILE}"
   printf 'BUILD_ID="fixture-build"\n' >"${CERALIVE_OS_RELEASE_FILE}"
   printf 'fixture-boot\n' >"${CERALIVE_HEALTHCHECK_BOOT_ID_FILE}"
@@ -97,8 +120,17 @@ EOF
 {"booted":"A","boot_primary":"rootfs.0","slots":[{"rootfs.0":{"class":"rootfs","device":"${FIXTURE}/by-partlabel/rootfs_a","bootname":"A","state":"booted","boot_status":"good","bundle":{"version":"2026.10.99"},"slot_status":{"bundle":{"hash":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"checksum":{"sha256":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},"installed":{"timestamp":"2026-10-01T00:00:00Z","count":3},"activated":{"timestamp":"2026-10-01T00:00:05Z","count":3}}}},{"rootfs.1":{"class":"rootfs","device":"${FIXTURE}/by-partlabel/rootfs_b","bootname":"B","state":"inactive","boot_status":"good","slot_status":{"bundle":{"hash":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"},"checksum":{"sha256":"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"},"installed":{"timestamp":"2026-09-01T00:00:00Z","count":2},"activated":{"timestamp":"2026-09-01T00:00:05Z","count":2}}}}]}
 EOF
   : >"${FIXTURE}/mounts"
-  printf good >"${FIXTURE}/eligibility"
 }
+
+# The real adapter, never through the fixture's command stubs (its sync is real).
+real_selector() { PATH="${PATH#"${FIXTURE}/bin:"}" bash "${REAL_BOOT_STATE}" "$@"; }
+# The inactive slot's bootname and its standing in the real selector record.
+stage_target() { jq -r '.slots[][] | select(.class=="rootfs" and .state=="inactive") | .bootname' "${FIXTURE}/rauc.json"; }
+stage_eligibility() { real_selector get-state "$(stage_target)" 2>/dev/null || printf unreadable; }
+stage_listed() { [[ " $(real_selector get-order) " == *" $(stage_target) "* ]]; }
+# Something outside the writers put OTHER back in the order (an operator, an
+# authentic older record restored): recovery must still treat it as dirty.
+stage_readmit() { real_selector set-state "$(stage_target)" good; }
 
 stage_args() {
   STAGE_ARGS=(--attempt "${TEST_ATTEMPT}" --deb "${TEST_DEB}" --package "${TEST_PACKAGE}" --version "${TEST_VERSION}" --sha256 "${TEST_SHA}")

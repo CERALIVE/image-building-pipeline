@@ -16,10 +16,10 @@
 #      ENV (console/fdtfile differ per board) — nothing hardcoded.
 #   7. boot.scr.cmd statically contains the decrement + manifest-sourced console/
 #      fdtfile + PARTLABEL slot selection (U-Boot path matches the tested twin).
-#   8. Corruption resilience: a truncated / empty / missing / bad-CRC state file
-#      yields the safe defaults (A B, full budget) + a clean rewrite and NEVER
-#      crashes, while a well-formed no-CRC file (the U-Boot env-export write) is
-#      trusted so the bootcount is not wiped. Userspace replacement is a
+#   8. Corruption resilience: the version-2 record (U-Boot `env export -c`) is the
+#      only authority. A truncated / empty / missing / bad-CRC / legacy-text /
+#      malformed record is refused loudly and never replaced by defaults, and a
+#      valid record survives every rewrite. Userspace replacement is a
 #      same-filesystem rename, so `mv` never degrades into copy-then-unlink.
 #
 # Run:  mkosi/platform/boot/test-fallback.sh
@@ -42,6 +42,8 @@ STATE="${WORK}/boot_state.txt"
 # output to the inline versions this file used to carry.
 # shellcheck source=../../../tests/lib/assertions.sh
 source "${BOOT_DIR}/../../../tests/lib/assertions.sh"
+# shellcheck source=../../../tests/lib/boot-scr-sim.sh
+source "${BOOT_DIR}/../../../tests/lib/boot-scr-sim.sh"
 
 # State helper / adapter bound to the throwaway state file + 3-attempt budget.
 bs()      { CERALIVE_BOOT_STATE_FILE="${STATE}" CERALIVE_BOOT_ATTEMPTS=3 bash "${STATE_HELPER}" "$@"; }
@@ -203,6 +205,14 @@ else
 fi
 assert_contains "aborts rather than booti-ing an unloaded kernel" "${BOOT_DIR}/boot.scr.cmd" "FATAL /boot/Image missing"
 assert_contains "persists state via fatwrite"      "${BOOT_DIR}/boot.scr.cmd" "fatwrite \${devtype} \${devnum}:1 \${loadaddr} boot_state.txt"
+# shellcheck disable=SC2016
+assert_contains "imports only the checked record fields" "${BOOT_DIR}/boot.scr.cmd" \
+  'env import -c ${loadaddr} ${filesize} BOOT_STATE_VERSION BOOT_ORDER BOOT_A_LEFT BOOT_B_LEFT'
+if grep -vE '^[[:space:]]*#' "${BOOT_DIR}/boot.scr.cmd" | grep -qE 'env (import|export) -t [^ ]+ .*BOOT_'; then
+  bad "boot.scr.cmd still reads or writes the boot state as unchecked text"
+else
+  ok "boot.scr.cmd never reads or writes the boot state as unchecked text"
+fi
 assert_contains "console from manifest env"        "${BOOT_DIR}/boot.scr.cmd" "console=\${console}"
 assert_contains "fdtfile from manifest env (under rockchip/ vendor subdir)" "${BOOT_DIR}/boot.scr.cmd" "/boot/dtb/rockchip/\${fdtfile}"
 assert_contains "selects rootfs_a slot"            "${BOOT_DIR}/boot.scr.cmd" "cera_root rootfs_a"
@@ -214,48 +224,54 @@ echo
 echo "### 8. Corruption resilience — atomic write + CRC validation + fail-closed reads"
 # A power-loss during the FAT rewrite can leave boot_state.txt truncated, empty or
 # byte-flipped. A present file MUST fail loudly on any validation error rather than
-# fabricating a recovery state. A file written by the U-Boot selector has NO CRC line
-# (its `env export` cannot emit one) — that is NOT corruption, so a well-formed no-CRC
-# file is trusted (else every real boot's bootcount would be wiped).
+# fabricating a recovery state. U-Boot writes the same checksum-protected record
+# (`env export -c`), so a valid record is never mistaken for corruption, and a
+# missing or legacy text file is no record at all.
 
-# 8a. A healthy write embeds a CRC line (the atomic write stages it then mv-s it in).
+# 8a. init writes the 4 KiB record U-Boot's `env import -c` accepts.
 bs init >/dev/null
-assert_contains "init writes a BOOT_CRC checksum line" "${STATE}" "BOOT_CRC="
+assert_eq "init writes a 4096-byte record" 4096 "$(stat -c '%s' "${STATE}")"
+assert_eq "U-Boot imports the record init wrote" $'BOOT_STATE_VERSION=2\nBOOT_ORDER=A B' \
+  "$(python3 -I "${BOOT_DIR}/../../../tests/lib/uboot-env-c.py" import "${STATE}" 1000 BOOT_STATE_VERSION BOOT_ORDER | sort -r)"
 
 # 8b. A valid CRC is trusted: a decremented (non-default) state is NOT reset.
 bs boot-select >/dev/null            # A_LEFT 3 -> 2, rewritten with a fresh CRC
 assert_eq "valid CRC preserved (no false reset)" "2" "$(bs get-left A)"
 
-# 8c. BAD CRC -> loud refusal (the byte-flip / partial-write case).
-printf 'BOOT_ORDER=B A\nBOOT_A_LEFT=1\nBOOT_B_LEFT=1\nBOOT_CRC=0\n' >"${STATE}"
-if bs get-order >/dev/null 2>&1; then bad "bad-CRC was accepted"; else ok "bad-CRC is refused"; fi
+# 8c. BAD CRC -> loud refusal (the byte-flip / partial-write case). Offset 30 is
+# BOOT_B_LEFT's digit: 1 -> 3 still decodes to valid fields, so only the CRC can refuse it.
+boot_record_state "${STATE}" 'B A' 1 1
+printf '3' | dd of="${STATE}" bs=1 seek=30 conv=notrunc status=none
+if bs get-order >"${STATE}.out" 2>&1; then bad "bad-CRC was accepted"
+elif grep -q 'CRC mismatch' "${STATE}.out"; then ok "bad-CRC is refused"
+else bad "bad-CRC refused for another reason: $(cat "${STATE}.out")"; fi
+rm -f "${STATE}.out"
 
 # 8d. TRUNCATED file (cut off mid-write) -> loud refusal.
-printf 'BOOT_ORDER=A B\nBOOT_A_LEFT=2\nBOOT_B_' >"${STATE}"
+boot_record_state "${STATE}" 'A B' 2 3
+truncate -s 40 "${STATE}"
 if bs get-order >/dev/null 2>&1; then bad "truncated state was accepted"; else ok "truncated state is refused"; fi
 
 # 8e. EMPTY file (0 bytes) -> loud refusal.
 : >"${STATE}"
 if bs get-order >/dev/null 2>&1; then bad "empty state was accepted"; else ok "empty state is refused"; fi
 
-# 8f. MISSING file -> safe defaults without fabricating a persistent file.
+# 8f. MISSING file -> refused; nothing is fabricated, in memory or on disk.
 rm -f "${STATE}"
-order="$(bs get-order)"
-assert_eq "missing -> BOOT_ORDER safe default"     "A B" "${order}"
+if bs get-order >/dev/null 2>&1; then bad "missing state was answered with defaults"; else ok "missing state is refused"; fi
 if [[ ! -e "${STATE}" ]]; then ok "missing -> no fabricated state file created"; else bad "missing -> unexpected state file created"; fi
 
-# 8g. LEGACY no-CRC file (the U-Boot selector's env-export write) is TRUSTED, not
-#     reset — otherwise the bootcount the bootloader just decremented would be lost.
+# 8g. The LEGACY text record (pre-v2 selector) is not a version-2 record: refused.
 printf 'BOOT_ORDER=A B\nBOOT_A_LEFT=2\nBOOT_B_LEFT=3\n' >"${STATE}"
-assert_eq "legacy no-CRC well-formed file is trusted" "2" "$(bs get-left A)"
+if bs get-left A >/dev/null 2>&1; then bad "legacy text record was trusted"; else ok "legacy text record is refused"; fi
 
-printf 'BOOT_ORDER=A A\nBOOT_A_LEFT=2\nBOOT_B_LEFT=3\n' >"${STATE}"
+boot_record_state "${STATE}" 'A A' 2 3
 if bs get-order >/dev/null 2>&1; then bad "duplicate BOOT_ORDER was accepted"; else ok "duplicate BOOT_ORDER is refused"; fi
 
-printf 'BOOT_ORDER=B A\nBOOT_A_LEFT=3\nBOOT_B_LEFT=999\n' >"${STATE}"
+boot_record_state "${STATE}" 'B A' 3 999
 if bs get-left B >/dev/null 2>&1; then bad "counter above budget was accepted"; else ok "counter above budget is refused"; fi
 
-printf 'BOOT_ORDER=A\nBOOT_A_LEFT=1\nBOOT_B_LEFT=0\n' >"${STATE}"
+boot_record_state "${STATE}" 'A' 1 0
 bs set-state A bad
 assert_eq "last bad slot remains the last-resort order" "A" "$(bs get-order)"
 assert_eq "last bad slot has zero attempts" "0" "$(bs get-left A)"
