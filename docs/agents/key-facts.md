@@ -227,8 +227,13 @@ policy. Executable output parity: `tests/apt-mtls-and-dedupe.test.sh`.
 
 **RK3588 full firmware adoption supersedes the trimmed-package/1.5 GB history
 below** [EXISTS — Rock candidate built and booted; new-adapter validation separate].
-`firmware_packages` selects only `armbian-firmware-full=26.8.3`. Both signed-index
-transports and staged bytes must match the committed **.deb ARCHIVE FILE** SHA.
+`firmware_packages` selects only `armbian-firmware-full`. The exact version in
+`manifests/armbian-bsp-deb-versions.txt` must agree with
+`manifests/armbian-firmware-content.json` before any image BSP firmware download.
+The kernel-only lane gets its version from the content pin instead. Both
+require authenticated metadata and staged bytes to match the content pin.
+See the [pin review runbook](../RELEASE-PROCESS.md#armbian-bsp-package-pin-promotion)
+for `ci/armbian-bsp-pin-diff.py`.
 The production Bluetooth/UHID closure is checked before pruning; runtime roots
 and all static objects survive it. Exactly two static references carry closed,
 owner-reviewed `reviewed-hardware-gap` exceptions, never runtime misclassification.
@@ -1584,11 +1589,13 @@ same-PR requirement).
   auto-enables DRY_RUN (no credential for a verified fetch).
 - **BSP fetch is authenticated** — kernel/DTB/U-Boot/firmware/GStreamer come
   from signed Armbian metadata, with the exact archive-key fingerprint set and
-  all content hashes checked before staging. Family manifests select package
-  names; `manifests/armbian-bsp-deb-versions.txt` supplies the exact Debian
-  versions. Both native apt and curl fetches re-verify the downloaded InRelease
-  with `gpgv`, require signatures from both pinned archive keys, and validate the
-  signed suite/component/architecture identity before any package download. The
+  all content hashes checked before staging. For image builds, family manifests
+  select package names and `manifests/armbian-bsp-deb-versions.txt` supplies the
+  exact Debian versions. Kernel-only firmware instead takes its version from
+  the content attestation. Both native apt and curl fetches re-verify the
+  downloaded InRelease with `gpgv`, require signatures from both pinned archive
+  keys, and validate the signed suite/component/architecture identity before
+  any package download. The
   curl path parses only that verified Release plaintext and preflights every
   exact spec. The
   current transition set is the

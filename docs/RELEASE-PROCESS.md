@@ -621,8 +621,8 @@ be valid before package download begins.
 
 ### Armbian BSP package pin promotion
 
-Family manifests choose the required BSP package names. Production resolves those
-names only through the exact Debian versions in
+For image builds, family manifests choose the required BSP package names. The
+image lane resolves those names only through the exact Debian versions in
 `manifests/armbian-bsp-deb-versions.txt`; it never asks apt for an unqualified
 latest package. Both fetch paths verify the dual-signed `InRelease` and require
 the configured suite, `main` component, and architecture. The curl path also
@@ -630,20 +630,65 @@ verifies the signed `Packages.gz` digest and preflights the complete exact set
 before downloading. Each downloaded package is then checked against its
 signed-index SHA-256 and its Debian control package/version/architecture.
 
-To promote a BSP version:
+Native APT, curl and sealed image BSP builds cross-check the firmware version
+in the pin list against `manifests/armbian-firmware-content.json` before
+downloading or staging the archive. The kernel-only lane takes the
+version from that JSON without consulting the BSP pin list. It still validates
+the JSON and checks authenticated metadata and staged archive identity, hash,
+and sizes. `lib/kernel/only.sh` is a released-kernel fingerprint input; adding
+the pin-list cross-check there requires the next owner-approved kernel release.
 
-1. Fetch the live official `InRelease` and `Packages.gz` from
-   `https://apt.armbian.com` using the exact two-key procedure above.
-2. Verify suite/component/architecture identity and confirm one compatible
-   (`arm64` or `all`) record, including SHA-256, for every required exact package.
-   Do not promote a partial set or use an unsigned mirror or HTTP status alone.
-3. Review the package contents and hardware implications. Update
-   `armbian-bsp-deb-versions.txt`; when the kernel changes, update
-   `manifests/bsp-baseline.json` to the reviewed version and content hash in the
-   same change.
-4. Run `tests/bsp-package-resolution.test.sh`, `run-tests`, an authenticated
-   live BSP fetch, and a hand-test of the candidate on real hardware before shipping
-   a new immutable tag.
+For an owner-approved review, retain the original official `InRelease` and
+`Packages.gz`, the old `.deb` files for every replacement, and the new `.deb`
+files for the entire proposed set, including unchanged tracks. Store each archive
+as `<signed-sha256>.deb` in its lane's input directory. Supply
+the independently approved SHA-256 of the binary public keyring; the command
+checks the exact build signers, Release identity and date, and signed index size
+and digest. A retained baseline past its freshness window requires the recorded
+`--old-observed-at` timestamp at which it was authenticated, with an explicit
+UTC offset. This does not extend freshness or authorize replay for builds.
+
+```bash
+inputs=(
+  --base "$reviewed_base_sha"
+  --keyring "$public_keyring" --keyring-sha256 "$approved_keyring_sha256"
+  --snapshot "$new_snapshot_dir" --old-snapshot "$old_snapshot_dir"
+  --old-debs "$verified_old_deb_dir" --new-debs "$verified_new_deb_dir"
+  --replace "armbian-firmware-full=$reviewed_firmware_version"
+)
+# Add one --replace 'package=version' for each other reviewed change.
+python3 ci/armbian-bsp-pin-diff.py propose "${inputs[@]}" --output "$scratch/proposal"
+# After a human copies the reviewed outputs to a separate candidate checkout:
+python3 ci/armbian-bsp-pin-diff.py check "${inputs[@]}" --output "$scratch/proposal" \
+  --manifests "$candidate_checkout/manifests"
+```
+
+The tool has no network, apply, build or publish mode. Use a new output directory
+outside Git checkouts, or omit `--output` in `propose` for JSON on stdout and
+use a scratch location outside any checkout. Pass only a trusted reviewed
+commit: the resolver and its board and family inputs come from `--base`. The
+tool proposes the three manifests and `review.json` only after verifying every
+archive in the proposed set, including untouched `edge-test` pins. An unchanged
+firmware archive or bootloader blob must still match its committed pin.
+`check` requires both the saved proposal directory and the actual candidate
+Git worktree's tracked `manifests/` directory. Copy only the three pin files
+into the candidate; keep `review.json` in the separate proposal bundle.
+A missing or stale file, a proposal directory passed as the candidate, or a
+linked candidate manifest fails.
+
+Review bootloader layout, FIT contents and provenance, and firmware retention and
+compatibility before adopting the proposed files. The tool does not update the
+kernel-only `manifests/bsp-baseline.json`. Run `run-tests`, separately verify the
+live authenticated fetch, measure both production images and populated slots,
+and verify the candidate boot and affected radios on real hardware before
+shipping. Retain the authenticated inputs for the next review.
+
+The daily and manually runnable upstream watch only reconciles issues. Armbian
+has a separate observation and `armbian-*` reconciliation scope. It uses the
+existing digest-pinned public key material from `ci/kernel-runner/keyring.sh`
+without secrets. Failed transport, authentication or parsing leaves existing issues open. Firmware archive
+re-spins can be detected from the content pin; the index alone cannot confirm
+U-Boot member identity or `.deb` availability.
 
 If a tagged candidate fails, merge the fix and follow the §2 repair procedure:
 prove the exact merge SHA with an untagged `release/**` production candidate and

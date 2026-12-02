@@ -2,7 +2,7 @@ name: Pinned upstream input watch
 
 on:
   schedule:
-    - cron: "23 6 * * 1"
+    - cron: "23 6 * * *"
   workflow_dispatch:
 
 permissions:
@@ -13,7 +13,57 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  watch:
+  observe-other:
+    runs-on: ubuntu-latest
+    outputs:
+      observation: ${{ steps.observe.outputs.json }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Verify offline scenarios and no-write property
+        run: python3 ci/upstream-watch.py --self-test
+      - name: Inspect non-Armbian inputs
+        id: observe
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APT_GPG_PUBLIC_B64: ${{ secrets.APT_GPG_PUBLIC_B64 }}
+          APT_CLIENT_CRT_B64: ${{ secrets.APT_CLIENT_CRT_B64 }}
+        run: |
+          set -euo pipefail
+          : "${APT_GPG_PUBLIC_B64:?First-party archive public key secret is required}"
+          : "${APT_CLIENT_CRT_B64:?Image APT client certificate secret is required}"
+          key_dir="$(mktemp -d "${RUNNER_TEMP}/upstream-watch.XXXXXX")"
+          trap 'rm -rf "$key_dir"' EXIT
+          printf '%s' "$APT_GPG_PUBLIC_B64" | base64 -d > "$key_dir/first-party.raw"
+          if ! gpg --batch --yes --dearmor -o "$key_dir/first-party.gpg" "$key_dir/first-party.raw"; then
+            cp "$key_dir/first-party.raw" "$key_dir/first-party.gpg"
+          fi
+          observation="$(FIRST_PARTY_KEYRING_PATH="$key_dir/first-party.gpg" python3 ci/upstream-watch.py observe other)"
+          printf 'json=%s\n' "$observation" >> "$GITHUB_OUTPUT"
+
+  observe-armbian:
+    runs-on: ubuntu-latest
+    outputs:
+      observation: ${{ steps.observe.outputs.json }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Inspect authenticated Armbian snapshot
+        id: observe
+        run: |
+          set -euo pipefail
+          key_dir="$(mktemp -d "${RUNNER_TEMP}/armbian-watch.XXXXXX")"
+          trap 'rm -rf "$key_dir"' EXIT
+          bash ci/kernel-runner/keyring.sh "$key_dir/armbian.gpg"
+          digest="$(sha256sum "$key_dir/armbian.gpg")"
+          observation="$(ARMBIAN_KEYRING_PATH="$key_dir/armbian.gpg" ARMBIAN_APT_KEYRING_SHA256="${digest%% *}" \
+            python3 ci/upstream-watch.py observe armbian)"
+          printf 'json=%s\n' "$observation" >> "$GITHUB_OUTPUT"
+
+  reconcile-other:
+    needs: observe-other
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -22,27 +72,26 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - name: Verify offline scenarios and no-write property
-        run: python3 ci/upstream-watch.py --self-test
-      - name: Inspect signed inputs and reconcile issues
+      - name: Reconcile non-Armbian issues only
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          ARMBIAN_APT_KEYRING_B64: ${{ secrets.ARMBIAN_APT_KEYRING_B64 }}
-          APT_GPG_PUBLIC_B64: ${{ secrets.APT_GPG_PUBLIC_B64 }}
-          APT_CLIENT_CRT_B64: ${{ secrets.APT_CLIENT_CRT_B64 }}
-        run: |
-          set -euo pipefail
-          : "${ARMBIAN_APT_KEYRING_B64:?Armbian archive keyring secret is required}"
-          : "${APT_GPG_PUBLIC_B64:?First-party archive public key secret is required}"
-          : "${APT_CLIENT_CRT_B64:?Image APT client certificate secret is required}"
-          key_dir="$(mktemp -d "${RUNNER_TEMP}/upstream-watch.XXXXXX")"
-          trap 'rm -rf "$key_dir"' EXIT
-          printf '%s' "$ARMBIAN_APT_KEYRING_B64" | base64 -d > "$key_dir/armbian.gpg"
-          printf '%s' "$APT_GPG_PUBLIC_B64" | base64 -d > "$key_dir/first-party.raw"
-          if ! gpg --batch --yes --dearmor -o "$key_dir/first-party.gpg" "$key_dir/first-party.raw"; then
-            cp "$key_dir/first-party.raw" "$key_dir/first-party.gpg"
-          fi
-          ARMBIAN_KEYRING_PATH="$key_dir/armbian.gpg" \
-          FIRST_PARTY_KEYRING_PATH="$key_dir/first-party.gpg" \
-            python3 ci/upstream-watch.py
+          OBSERVATION: ${{ needs.observe-other.outputs.observation }}
+        run: printf '%s\n' "$OBSERVATION" | python3 ci/upstream-watch.py reconcile other
+
+  reconcile-armbian:
+    needs: observe-armbian
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Reconcile Armbian issues only
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          OBSERVATION: ${{ needs.observe-armbian.outputs.observation }}
+        run: printf '%s\n' "$OBSERVATION" | python3 ci/upstream-watch.py reconcile armbian
