@@ -71,8 +71,8 @@
 # --- Orange Pi 5+ ----------------------------------------------------------
 # PRODUCTION (= edge): U-Boot 2026.01, TF-A compiled from ARM-software v2.13.0
 # (mainline). Both spellings, byte-identical — see the note above.
-orangepi5-plus	default	linux-u-boot-orangepi5-plus-edge	26.8.3	u-boot-rockchip.bin	7b9fd2ea241b831ec7c40d790a3ad835b763de70ab60493a95ca69b4aa3b0391
-orangepi5-plus	edge	linux-u-boot-orangepi5-plus-edge	26.8.3	u-boot-rockchip.bin	7b9fd2ea241b831ec7c40d790a3ad835b763de70ab60493a95ca69b4aa3b0391
+orangepi5-plus	default	linux-u-boot-orangepi5-plus-edge	26.11.4	u-boot-rockchip.bin	2e383d46a9b70f268212632c6d13506f89ca907dd737f4fa64b7487a594ba10c
+orangepi5-plus	edge	linux-u-boot-orangepi5-plus-edge	26.11.4	u-boot-rockchip.bin	2e383d46a9b70f268212632c6d13506f89ca907dd737f4fa64b7487a594ba10c
 # DEBUG SIBLING: U-Boot 2017.09 Rockchip fork, closed rkbin BL31 — the board's
 # top-level `-vendor` package, which `edge-test` inherits (see the note above).
 orangepi5-plus	edge-test	linux-u-boot-orangepi5-plus-vendor	26.8.3	idbloader.img	15c6c0aff5ffd9dfe2ba3a901abd09593d89df31c7c06c47d7a5f04944a2b832
@@ -81,11 +81,11 @@ orangepi5-plus	edge-test	linux-u-boot-orangepi5-plus-vendor	26.8.3	u-boot.itb	d7
 # --- Radxa Rock 5B+ --------------------------------------------------------
 # PRODUCTION (= edge): U-Boot 2026.04, TF-A compiled from ARM-software v2.13.0
 # (mainline). Both spellings, byte-identical — see the note above.
-rock-5b-plus	default	linux-u-boot-rock-5b-plus-edge	26.8.3	u-boot-rockchip.bin	e25c276ec6961e394e5aa8f34b476bcf90367bcfd7eaeb6ebf77e684a13302cc
-rock-5b-plus	edge	linux-u-boot-rock-5b-plus-edge	26.8.3	u-boot-rockchip.bin	e25c276ec6961e394e5aa8f34b476bcf90367bcfd7eaeb6ebf77e684a13302cc
+rock-5b-plus	default	linux-u-boot-rock-5b-plus-edge	26.11.4	u-boot-rockchip.bin	96425f1df6a12a8c4f7f9134c37b41e79167980b7f2b7b60b06761c988600866
+rock-5b-plus	edge	linux-u-boot-rock-5b-plus-edge	26.11.4	u-boot-rockchip.bin	96425f1df6a12a8c4f7f9134c37b41e79167980b7f2b7b60b06761c988600866
 # DEBUG SIBLING: U-Boot 2026.04, unified blob — the board's top-level `-vendor`
 # package, which `edge-test` inherits (see the note above). This board's
 # armbian/build hook carries no `vendor` branch guard, so this payload already has
 # the same shape as its -current/-edge siblings; the bytes still differ, hence its
 # own row.
-rock-5b-plus	edge-test	linux-u-boot-rock-5b-plus-vendor	26.8.3	u-boot-rockchip.bin	a3d094d8024494bde155354bc0cec1095f67a8f00c5228df9eddb0c99ce681cb
+rock-5b-plus	edge-test	linux-u-boot-rock-5b-plus-vendor	26.11.4	u-boot-rockchip.bin	cea8d2b531aefcd08513f2eb30ec36c597954b57aef2d0bc3de7bc8719897792
