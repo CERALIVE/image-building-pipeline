@@ -48,7 +48,7 @@ BLOB_LIMITS: Final = {"idbloader.img": FIT_OFFSET,
                      "u-boot-rockchip.bin": (32768 - 64) * 512}
 RESOLVER_INPUTS: Final = (
     "lib/resolve.sh", "lib/resolve.py", "lib/common.sh", "lib/shared/log-lib.sh",
-    "lib/shared/versions-lib.sh", "versions.yaml", "manifests/boards",
+    "lib/shared/versions-lib.sh", "lib/shared/manifest-param-lib.sh", "versions.yaml", "manifests/boards",
     "manifests/families/rk3588.yaml", "manifests/schema/board.schema.json",
     "manifests/schema/family.schema.json", "manifests/schema/module-classes.schema.json",
     "manifests/hardware/module-classes.yaml", "manifests/rk3588-bluetooth-firmware-roots.txt",
