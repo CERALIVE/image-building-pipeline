@@ -89,8 +89,12 @@ radio is tried.
    (binds `192.168.42.1:80` on that radio only). The socket unit has no static device and
    does not start without the drop-in.
 
-If creating or activating the AP fails, or the socket is not active afterwards, the AP,
-marker, drop-in and DNS capture are removed and CeraUI is started again.
+If creating or activating the AP fails, or the socket is not active afterwards, the script
+removes the AP, marker, drop-in and DNS capture and asks CeraUI to start; if that start
+fails, the journal carries a warning.
+
+The DNS capture file and AP profile live on the root slot, while the marker does not survive
+a reboot. A `start` that finds the capture file without a marker removes both first.
 
 Interrupted or overlapping setup runs get no extra handling: there are no ownership
 receipts, staged profiles or time budgets.
