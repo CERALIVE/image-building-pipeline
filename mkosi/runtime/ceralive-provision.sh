@@ -181,12 +181,13 @@ profile_field() { "${NMCLI}" -g "$2" connection show uuid "$1" 2>/dev/null; }
 legacy_pin_matches() {
   local ifname mac mode key ssid bssid
   ifname="$(profile_field "$1" connection.interface-name)" || return 1
+  [ "${ifname}" = wlan0 ] || return 1   # the common case: nothing to repair, no more lookups
   mac="$(profile_field "$1" 802-11-wireless.mac-address)" || return 1
   mode="$(profile_field "$1" 802-11-wireless.mode)" || return 1
   key="$(profile_field "$1" 802-11-wireless-security.key-mgmt)" || return 1
   ssid="$(profile_field "$1" 802-11-wireless.ssid)" || return 1
   bssid="$(profile_field "$1" 802-11-wireless.bssid)" || return 1
-  [ "${ifname}" = wlan0 ] && [ -z "${mac}" ] && [ -z "${bssid}" ] \
+  [ -z "${mac}" ] && [ -z "${bssid}" ] \
     && { [ -z "${mode}" ] || [ "${mode}" = infrastructure ]; } \
     && { [ -z "${key}" ] || [ "${key}" = wpa-psk ]; } \
     && [ -n "${ssid}" ] && [ "${ssid}" != "${USER_CON_NAME}" ]
@@ -506,6 +507,14 @@ main() {
   fi
 
   normalize_legacy_portal_profile
+
+  # The marker is boot-local, but the DNS capture and AP profile live on the slot. With no
+  # marker, a capture file is left from an unclean shutdown and would wildcard a later hotspot.
+  if [ ! -e "${ACTIVE_FLAG}" ] && [ -e "${DNS_CAPTURE_FILE}" ]; then
+    log "removing setup leftovers from an earlier boot"
+    remove_dns_capture
+    "${NMCLI}" connection delete "${AP_CON_NAME}" >/dev/null 2>&1 || true
+  fi
 
   if should_start_portal; then
     bring_up_ap

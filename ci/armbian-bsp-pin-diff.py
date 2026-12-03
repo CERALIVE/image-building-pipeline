@@ -48,11 +48,13 @@ BLOB_LIMITS: Final = {"idbloader.img": FIT_OFFSET,
                      "u-boot-rockchip.bin": (32768 - 64) * 512}
 RESOLVER_INPUTS: Final = (
     "lib/resolve.sh", "lib/resolve.py", "lib/common.sh", "lib/shared/log-lib.sh",
-    "lib/shared/versions-lib.sh", "lib/shared/manifest-param-lib.sh", "versions.yaml", "manifests/boards",
+    "lib/shared/versions-lib.sh", "versions.yaml", "manifests/boards",
     "manifests/families/rk3588.yaml", "manifests/schema/board.schema.json",
     "manifests/schema/family.schema.json", "manifests/schema/module-classes.schema.json",
     "manifests/hardware/module-classes.yaml", "manifests/rk3588-bluetooth-firmware-roots.txt",
 )
+# Copied only when the reviewed base has it: older resolvers do not source it.
+OPTIONAL_RESOLVER_INPUTS: Final = ("lib/shared/manifest-param-lib.sh",)
 
 
 def git(*args: str) -> str:
@@ -244,8 +246,9 @@ def resolve_tracks(rows: dict[int, Blob], base: str, work: Path) -> None:
 
     source = work / "base"
     try:
+        optional = git("ls-tree", "--name-only", base, "--", *OPTIONAL_RESOLVER_INPUTS).split()
         exported = subprocess.run(
-            ["git", "--no-replace-objects", "archive", "--format=tar", base, "--", *RESOLVER_INPUTS],
+            ["git", "--no-replace-objects", "archive", "--format=tar", base, "--", *RESOLVER_INPUTS, *optional],
             capture_output=True, timeout=15, check=True, env=os.environ | {"GIT_MASTER": "1"},
         ).stdout
         with tarfile.open(fileobj=BytesIO(exported), mode="r:") as archive:

@@ -320,6 +320,17 @@ rm "manifests/${pins[1]}"
 cp "${work}/second/${pins[1]}" "manifests/${pins[1]}"
 gate A.REVIEWED_BASE 'reviewed base.*resolver inputs' \
   run propose "${work}/new" --base "${pins_only}" --output "${work}/rejected"
+# A base from before the manifest parameter library has a standalone resolver and no such file.
+lib=lib/shared/manifest-param-lib.sh
+sed -e "/^source .*manifest-param-lib\.sh\"\$/{r ${lib}" -e 'd}' lib/resolve.sh >"${work}/old-resolve.sh"
+old_base="$(
+  export GIT_MASTER=1 GIT_INDEX_FILE="${work}/old-index"
+  git read-tree "${base}"
+  git update-index --cacheinfo "100755,$(git hash-object -w "${work}/old-resolve.sh"),lib/resolve.sh"
+  git update-index --force-remove "${lib}"
+  git -c user.name=Fixture -c user.email=fixture@example.invalid commit-tree -p "${base}" -m old-resolver "$(git write-tree)"
+)"
+run propose "${work}/new" --base "${old_base}" --output "${work}/old-resolver"
 
 waived=linux-u-boot-rock-5b-plus-vendor
 old_sha="$(<"${work}/waiver-old-sha")"
