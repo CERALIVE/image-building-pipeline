@@ -93,8 +93,9 @@ If creating or activating the AP fails, or the socket is not active afterwards, 
 removes the AP, marker, drop-in and DNS capture and asks CeraUI to start; if that start
 fails, the journal carries a warning.
 
-The DNS capture file and AP profile live on the root slot, while the marker does not survive
-a reboot. A `start` that finds the capture file without a marker removes both first.
+The DNS capture file is slot-local; the saved NetworkManager AP profile lives in the
+`/data`-backed system-connections store. On `start`, if the capture file exists without a
+marker, the script removes the capture and best-effort requests deletion of the AP profile.
 
 Interrupted or overlapping setup runs get no extra handling: there are no ownership
 receipts, staged profiles or time budgets.

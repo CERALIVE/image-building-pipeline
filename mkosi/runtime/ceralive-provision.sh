@@ -183,12 +183,13 @@ legacy_pin_matches() {
   ifname="$(profile_field "$1" connection.interface-name)" || return 1
   [ "${ifname}" = wlan0 ] || return 1   # the common case: nothing to repair, no more lookups
   mac="$(profile_field "$1" 802-11-wireless.mac-address)" || return 1
+  [ -z "${mac}" ] || return 1
+  bssid="$(profile_field "$1" 802-11-wireless.bssid)" || return 1
+  [ -z "${bssid}" ] || return 1
   mode="$(profile_field "$1" 802-11-wireless.mode)" || return 1
   key="$(profile_field "$1" 802-11-wireless-security.key-mgmt)" || return 1
   ssid="$(profile_field "$1" 802-11-wireless.ssid)" || return 1
-  bssid="$(profile_field "$1" 802-11-wireless.bssid)" || return 1
-  [ -z "${mac}" ] && [ -z "${bssid}" ] \
-    && { [ -z "${mode}" ] || [ "${mode}" = infrastructure ]; } \
+  { [ -z "${mode}" ] || [ "${mode}" = infrastructure ]; } \
     && { [ -z "${key}" ] || [ "${key}" = wpa-psk ]; } \
     && [ -n "${ssid}" ] && [ "${ssid}" != "${USER_CON_NAME}" ]
 }
