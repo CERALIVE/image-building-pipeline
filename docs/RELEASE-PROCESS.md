@@ -279,10 +279,12 @@ versions are published and served on stable. That image pin selected
 repo-local registry. Both release downloads matched their SHA-256 sidecars;
 both bench boards installed the arm64 release through the product.
 
-The current image pins select stable CeraUI **v2026.11.7** and its companion
-cerastream **v2026.11.1**. Their exact Debian versions and signed stable APT
-evidence are in the
-[pin receipt](first-party-pin-currency.md#ceraui-and-cerastream-pin-receipt-2026-11-28).
+The stable CeraUI pin remains **v2026.11.7**. Its exact Debian versions and
+signed stable APT evidence are in the
+[November 28 pin receipt](first-party-pin-currency.md#ceraui-and-cerastream-pin-receipt-2026-11-28).
+The runtime pins are now cerastream **v2026.11.2** and Rust sender srtla
+**v4.3.0**. Their exact Debian versions and dated publisher evidence are in the
+[December 5 pin receipt](first-party-pin-currency.md#cerastream-and-srtla-pin-receipt-2026-12-05).
 Pinning is not image qualification or OS stable/beta authorization; OS
 2026.10.97 remains private-drill only and channel pointers are unchanged.
 
