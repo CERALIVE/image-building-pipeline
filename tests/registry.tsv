@@ -223,6 +223,7 @@ tests/lib/edid-conformance.py	tool	support	invoked-by-suite	per-profile EDID val
 tests/preflash-verify.sh	tool	support	invoked-by-suite	operator preflash gate; its --self-test is driven by rk3588-ab-contract.bats and lib/stages/boot-verify.sh
 tests/provision-portal.test.sh	shell	unit	invoked-by-suite	offline captive-portal proof, gated and executed by postinst-wiring.bats
 tests/lib/provision-stop.sh	helper	support	invoked-by-suite	manual and shutdown stop scenarios for provision-portal.test.sh
+tests/lib/provision-recovery.sh	helper	support	invoked-by-suite	file-backed setup recovery and credential handoff scenarios for provision-portal.test.sh
 tests/lib/provision-units.sh	helper	support	invoked-by-suite	native offline systemd lifecycle contracts for provisioning and portal units
 tests/lib/provision-observables.awk	helper	support	invoked-by-suite	normalizes native provisioning unit and target observations
 tests/fixtures/provision-units/ceralive-provision.service	fixture	support	not-executed	expected provisioning activation and shutdown contract

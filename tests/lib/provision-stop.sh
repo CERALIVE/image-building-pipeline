@@ -8,7 +8,7 @@ stub_provision_jobs() {
     'for arg; do' \
     '  case "$options:$arg" in' \
     '    1:--) options=0; continue ;;' \
-    '    1:--quiet|1:-q) continue ;;' \
+    '    1:--quiet|1:-q|1:--all|1:-p) continue ;;' \
     '    1:--no-block) mode=async; continue ;;' \
     '    1:-*) printf "%s\n" "$arg" >>"$INVALID_JOB_LOG"; exit 99 ;;' \
     '  esac' \
@@ -17,9 +17,30 @@ stub_provision_jobs() {
     'case "$verb" in' \
     '  is-system-running) printf "%s\n" "${STUB_SYSTEM_STATE-running}"; exit "${STUB_SYSTEM_RC:-0}" ;;' \
     '  daemon-reload) echo daemon-reload >>"$CALL_LOG" ;;' \
-    '  is-active) exit "${STUB_SOCKET_ACTIVE_RC:-0}" ;;' \
+    '  show)' \
+    '    for target in "${targets[@]}"; do' \
+    '      case "$target" in' \
+    '        Job)' \
+    '          if [[ "${STUB_SOCKET_JOB_LINGERS:-}" == 1 && -f "$FIXTURE_JOBS/bind-failed" ]]; then' \
+    '            echo Job=17; : >"$FIXTURE_JOBS/pending-job-observed"' \
+    '          else echo Job=; fi ;;' \
+    '        Result) if [[ -e "$FIXTURE_JOBS/bind-failed" ]]; then echo Result=resources; else echo Result=success; fi ;;' \
+    '        ActiveState)' \
+    '          if [[ -e "$FIXTURE_JOBS/ceralive-portal.socket" ]]; then echo ActiveState=active' \
+    '          elif [[ -e "$FIXTURE_JOBS/bind-failed" ]]; then echo ActiveState=failed; else echo ActiveState=inactive; fi ;;' \
+    '      esac' \
+    '    done; exit 0 ;;' \
+    '  is-active) [[ "${STUB_SOCKET_ACTIVE_RC:-0}" == 0 ]] || exit "$STUB_SOCKET_ACTIVE_RC"; [[ -f "$FIXTURE_JOBS/${targets[0]}" ]]; exit ;;' \
     '  start|stop)' \
     '    for target in "${targets[@]}"; do' \
+    '      if [[ "$verb:$target" == stop:ceralive-portal.socket && "${STUB_STOP_UNCERTAIN:-}" == 1 &&' \
+    '         -f "$FIXTURE_JOBS/bind-failed" ]]; then' \
+    '        : >"$FIXTURE_JOBS/stop-unconfirmed"; exit 1' \
+    '      fi' \
+    '      if [[ "$verb:$target" == start:ceralive-portal.socket && -n "${STUB_BIND_FAIL_ON:-}" ]] &&' \
+    '         [[ "$(cat "$FIXTURE_NM/ap-active" 2>/dev/null)" == "$STUB_BIND_FAIL_ON" ]]; then' \
+    '        : >"$FIXTURE_JOBS/bind-failed"; exit 1' \
+    '      fi' \
     '      if [[ "$verb:$target" == start:ceralive.service && ! -e "$CERALIVE_DNSMASQ_SHARED_DIR/ceralive-portal.conf" ]]; then' \
     '        echo "portal DNS absent at CeraUI start" >>"$CALL_LOG"' \
     '      fi' \
@@ -30,7 +51,12 @@ stub_provision_jobs() {
     'if [[ "$verb:$mode" == stop:async && "${STUB_REJECT_ASYNC:-0}" == 1 ]]; then' \
     '  echo "job rejected async stop" >>"$CALL_LOG"; exit 98' \
     'fi' \
-    'if [[ "${STUB_REJECT_BLOCKING:-0}" == 1 && "$mode" == blocking ]]; then exit 99; fi'
+    'if [[ "${STUB_REJECT_BLOCKING:-0}" == 1 && "$mode" == blocking ]]; then exit 99; fi' \
+    'if [[ "$verb" == start || "$verb" == stop ]]; then' \
+    '  for target in "${targets[@]}"; do' \
+    '    if [[ "$verb" == start ]]; then : >"$FIXTURE_JOBS/$target"; else rm -f -- "$FIXTURE_JOBS/$target"; fi' \
+    '  done' \
+    'fi'
 }
 
 both_async_portal_stops_requested() {
