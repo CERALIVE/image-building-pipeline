@@ -16,10 +16,10 @@
 #                      from the pre-AP scan cache (single radio can't scan in AP mode)
 #                      and free-text entry is always allowed. A prior failed attempt is
 #                      shown as an error banner (read from the last-error marker).
-#   POST /           → validate ssid/passphrase, write the NM profile via nmcli
-#                      (credentials go ONLY into NM's /data-backed store — never a file),
+#   POST /           → validate ssid/passphrase, add an in-memory NM profile via nmcli
+#                      (the scripts never write credentials to a file),
 #                      answer with a "connecting…" page, then trigger the DETACHED
-#                      handoff worker `ceralive-provision connect <con>` via systemd-run
+#                      handoff worker `ceralive-provision connect <uuid>` via systemd-run
 #                      (it must outlive THIS per-connection service, which dies when the
 #                      AP — and thus this socket — is torn down).
 #
@@ -38,6 +38,7 @@ NMCLI="${NMCLI:-nmcli}"
 SYSTEMD_RUN="${SYSTEMD_RUN:-systemd-run}"
 PROVISION_BIN="${CERALIVE_PROVISION_BIN:-/usr/local/sbin/ceralive-provision}"
 USER_CON_NAME="${CERALIVE_USER_CON_NAME:-ceralive-wifi}"
+UUID_FILE="${CERALIVE_UUID_FILE:-/proc/sys/kernel/random/uuid}"
 
 STATE_DIR="${CERALIVE_PROVISION_STATE_DIR:-/data/ceralive/provision}"
 ACTIVE_FLAG="${CERALIVE_PROVISION_ACTIVE_FLAG:-/run/ceralive/provision/portal-active}"
@@ -292,35 +293,28 @@ HTML
 }
 
 # --- credential handoff -------------------------------------------------------
-# Persist the user's network as a NM profile (credentials land ONLY in NM storage).
-# Fixed con-name → retries overwrite cleanly; counted by the provision trigger so the
-# portal stays down on the next boot once a profile exists (EC4).
+# The display name is not ownership. Add a fresh, in-memory NM profile and hand
+# only its UUID to the worker, which saves it after a successful join.
 write_user_profile() {
-  # No interface pin: the radio's name is not fixed on this image.
-  local ssid="$1" psk="$2"
-  "${NMCLI}" connection delete "${USER_CON_NAME}" >/dev/null 2>&1 || true
-  if [ -n "${psk}" ]; then
-    "${NMCLI}" connection add type wifi con-name "${USER_CON_NAME}" ifname '*' \
-      ssid "${ssid}" autoconnect yes \
-      wifi-sec.key-mgmt wpa-psk wifi-sec.psk "${psk}"
-  else
-    "${NMCLI}" connection add type wifi con-name "${USER_CON_NAME}" ifname '*' \
-      ssid "${ssid}" autoconnect yes
-  fi
+  local uuid="$1" ssid="$2" psk="$3"
+  local -a security=()
+  [[ -z "${psk}" ]] || security=(wifi-sec.key-mgmt wpa-psk wifi-sec.psk "${psk}")
+  "${NMCLI}" connection add type wifi con-name "${USER_CON_NAME}" ifname '*' \
+    ssid "${ssid}" save no autoconnect no connection.uuid "${uuid}" "${security[@]}" >/dev/null 2>&1
 }
 
 # Fire the detached handoff worker in its own transient unit so it survives this
-# per-connection service (and the AP) being torn down. RuntimeMaxSec is the hard
-# timeout that guarantees a return to AP mode rather than a headless-dead device.
+# per-connection service (and the AP) being torn down. RuntimeMaxSec caps the worker.
 trigger_connect() {
   "${SYSTEMD_RUN}" --no-block --collect \
     --unit=ceralive-provision-connect \
     --property=RuntimeMaxSec="${CONNECT_RUNTIME_MAX}" \
-    "${PROVISION_BIN}" connect "${USER_CON_NAME}" >/dev/null 2>&1
+    --setenv=CERALIVE_CONNECT_RUNTIME_MAX="${CONNECT_RUNTIME_MAX}" \
+    "${PROVISION_BIN}" connect "$1" >/dev/null 2>&1
 }
 
 handle_post() {
-  local body="$1" ssid psk
+  local body="$1" ssid psk uuid profiles
   ssid="$(urldecode "$(form_field "${body}" ssid)")"
   psk="$(urldecode "$(form_field "${body}" psk)")"
 
@@ -333,7 +327,21 @@ handle_post() {
     return 0
   fi
 
-  if ! write_user_profile "${ssid}" "${psk}"; then
+  if ! IFS= read -r uuid <"${UUID_FILE}" ||
+    [[ ! "${uuid}" =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]] ||
+    ! profiles="$("${NMCLI}" -g UUID connection show 2>/dev/null)" ||
+    grep -qxF -- "${uuid}" <<<"${profiles}"; then
+    send_response "200 OK" "$(render_invalid "Could not save the network profile. Please try again.")"
+    return 0
+  fi
+  if ! write_user_profile "${uuid}" "${ssid}" "${psk}"; then
+    # An error can arrive after NM accepted the add. This UUID was absent
+    # before the request; only remove it if the profile is now visible.
+    if profiles="$("${NMCLI}" -g UUID connection show 2>/dev/null)" &&
+      grep -qxF -- "${uuid}" <<<"${profiles}"; then
+      "${NMCLI}" connection delete uuid "${uuid}" >/dev/null 2>&1 ||
+        log "could not remove the failed setup profile (${uuid})"
+    fi
     log "failed to write NM profile for SSID '${ssid}'"
     send_response "200 OK" "$(render_invalid "Could not save the network profile. Please try again.")"
     return 0
@@ -342,7 +350,11 @@ handle_post() {
   log "stored NM profile '${USER_CON_NAME}' for SSID '${ssid}'; triggering handoff"
   send_response "200 OK" "$(render_connecting "${ssid}")"
   # Answer first, hand off second — the worker drops the AP that is carrying this socket.
-  trigger_connect
+  if ! trigger_connect "${uuid}"; then
+    "${NMCLI}" connection delete uuid "${uuid}" >/dev/null 2>&1 ||
+      log "could not remove the unscheduled setup profile (${uuid})"
+    log "could not queue setup handoff (${uuid})"
+  fi
 }
 
 # --- request loop (single request per connection) -----------------------------

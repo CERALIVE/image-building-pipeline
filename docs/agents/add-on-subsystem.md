@@ -679,18 +679,18 @@ credentials with no screen or keyboard. Standalone artifacts under
 
 The portal mark is vendored under `mkosi/runtime/brand/`, pinned by `brand-assets.lock.json` and covered by `BRAND-ASSETS-NOTICE.md`; missing, unreadable or oversized artwork is logged and omitted without interrupting setup.
 
-- **Trigger** (runtime decision, not a static unit Condition): the AP starts IFF
-  there are **no stored (non-AP) NM WiFi profiles** on `/data` **AND** no link-up
-  connectivity appears within a **60-90s boot grace window** (default 75s). Either
-  a stored profile or any connectivity (NM `full`/`limited`/`portal`, or a default
-  route) suppresses it. A `/data/ceralive/provision/force-portal` flag
+- **Trigger** (runtime decision, not a static unit Condition): the AP starts if
+  no saved profile blocks setup and no connectivity appears within the
+  **60-90s boot grace window** (default 75s). NM `full`/`limited`/`portal`, or a
+  default route, suppresses it. A `/data/ceralive/provision/force-portal` flag
   (factory-reset hook) re-triggers it even when profiles exist.
-- **EC4 — OTA-safe:** a RAUC update that preserves `/data` keeps the WiFi profiles,
-  so the portal correctly does **not** start after an update.
-- **Conflict safety:** the AP only runs when there is zero connectivity, so srtla
-  bonding is impossible anyway and nothing contends for the uplink. (Until this was
-  retired, the SRTLA NM dispatcher was the other half of this argument; it no longer
-  exists — see "SRTLA source-policy routing is RETIRED" below.)
+- **EC4 (OTA-safe):** a RAUC update that preserves `/data` keeps the WiFi profiles.
+  A saved profile normally suppresses setup. The narrow exception is a confirmed
+  absent `wlan0` pin on a WPA3-Personal station profile with no other saved profile
+  or uplink blocking setup. The saved WPA3 profile is not changed.
+- **Conflict safety:** automatic setup and failed-join retry defer to a working
+  uplink. Force can bypass the boot trigger, but no AP activation bypasses the
+  selector's PHY occupancy check.
 - **AP mode:** NetworkManager-native (`802-11-wireless.mode ap` + `ipv4.method
   shared`) — no extra packages (NM drives wpa_supplicant + its internal dnsmasq;
   `network-manager`/`dnsmasq`/`wpasupplicant` already ship). Both RK3588 boards
@@ -731,14 +731,12 @@ The portal mark is vendored under `mkosi/runtime/brand/`, pinned by `brand-asset
   `address=/#/192.168.42.1` drop-in in `dnsmasq-shared.d` wildcard-captures DNS so any
   hostname pops the operator's captive-portal sign-in. The form's SSID list is the
   pre-AP scan cache (a single radio can't scan in AP mode) plus free-text entry.
-- **Credential handoff:** the form POST writes the user's network via
-  `nmcli connection add` (credentials land ONLY in NM's `/data`-backed store — never a
-  file), answers the browser, then runs a DETACHED `ceralive-provision connect <con>`
-  worker (via `systemd-run`, so it outlives the per-connection service that the AP
-  teardown kills). The worker drops the AP, joins as a client under a bounded
-  `nmcli --wait` + `timeout`, and on a wrong passphrase or hard timeout deletes the bad
-  profile, writes a `last-error` marker the portal shows, and re-arms the AP for a
-  retry — the device is never left headless-dead.
+- **Credential handoff:** the POST adds a fresh in-memory NM profile and passes its
+  UUID to the detached worker. Existing profiles with the same display name are
+  untouched. The worker joins on the selected radio under the existing timeouts and
+  saves the unpinned profile on success. On failure it removes only the submission,
+  shows the retry banner, and prefers an eligible alternate PHY. If no safe radio
+  remains, it clears the portal resources and requests CeraUI startup.
 - **Port-80 coexistence:** the portal owns `192.168.42.1:80` only during provisioning;
   CeraUI's backend (binds `[80, 8080, 81]`, tries 80 first) is stopped for the window
   and restarted on teardown so it re-binds 80 on the new uplink IP. The Task-15 nginx
