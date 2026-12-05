@@ -2133,7 +2133,8 @@ occurrence of each of those `make` calls in the file.
   applied AFTER
   the board merge — board-wins-last is strengthened, not weakened — is stripped
   before flattening whether or not a variant is selected (so the vendor path stays
-  byte-identical, pinned by the same `vendor-baseline/*.params` fixtures), permits
+  byte-identical, pinned by the same golden `.params` fixtures, now
+  `production-baseline/*.params`), permits
   ONLY `dtb_name`, and is FATAL when it names a variant the family does not
   declare. `rock-5b-plus` needs none: mainline and vendor agree on its spelling.
   With this, a real `./build orange-pi-5-plus --variant edge` compiles and passes
@@ -2695,8 +2696,8 @@ udevadm test-builtin net_setup_link /sys/class/net/enP4p65s0
 ip -o link show -> lo, enP4p65s0                   # never became eth0
 ```
 
-Not cosmetic: SRTLA's link discovery globs `eth*`/`wlan*`, so the wired uplink
-silently dropped out of bonding on every edge image. `systemd.link(5)` `Path=`
+Historically, when SRTLA used name globs, the wired uplink also dropped out of
+bonding. That routing is [retired](known-issues-deferred.md). `systemd.link(5)` `Path=`
 takes a **whitespace-separated list of globs**, so `link_path_match()` now emits
 the literal manifest value AND a controller-agnostic
 `platform-*.<devtype>-pci-<bdf>` glob. The PCI domain:bus:device.function is the
@@ -2709,45 +2710,35 @@ the vendor path instead. Guard:
 `tests/interface-naming-path-match.test.sh` (static contract + the real
 function driven against BOTH kernels' real ID_PATHs, with over-match legs).
 
-**Userspace Wi-Fi names survive matching `.link` rules** [EXISTS: source/host
-fixtures; candidate build and board qualification separate].
-Both the WLAN path rule and the generic `Type=wlan` fallback retain their
-existing matches and `Name=wlan0`, with `NamePolicy=keep` first. On systemd 257
-`add` replay, assignment types 3 (user) and 4 (renamed) keep their current name
-even when a virtual leg shares its parent's path; the rule still matches.
-Kernel assignments 1/2 retain the previous physical naming result. A physical
-interface already given its final name in initramfs keeps that same name during
-rootfs coldplug.
-When stock `73-usb-net-by-mac.link` wins, its
-`73-usb-net-by-mac.link.d/10-ceralive-keep.conf` drop-in sets only
-`NamePolicy=keep mac`. This replaces the standalone USB WLAN rule from #269
-without changing USB73's `Path=*-usb-*` or `Property=ID_NET_NAME_MAC=*` matches.
-USB Wi-Fi, Ethernet and ECM/RNDIS modems still get the same MAC-derived names
-when USB73 first sees a kernel-assigned name. Replay with the settled MAC name
-leaves it unchanged. The drop-in intentionally narrows #269's `add`-replay
-contract: when USB73 wins for a physical USB Ethernet, ECM or RNDIS device
-pre-named `uplink0`, `modem0` or `rndis0` (assignment type 4), #269 asserted
-that replay restored the MAC-derived name; the fixture now asserts that USB73
-keeps the pre-existing name. This is a source/fixture counterexample, not an
-observed board regression. The exact-image rebuild and retest on both boards
-(plan row 38) must record the actual physical names before any publication.
+### Wi-Fi interface names: what the image guarantees and who reads them [EXISTS]
 
-The N-3 fixture covers `add` replay of a physical Wi-Fi interface pre-named
-in initramfs. Before #269, replay selected `wlan0` only when the existing `10-`
-WLAN rule won. Stock USB73, when it won instead, selected the MAC-derived name;
-stock `99-default.link` already began with `keep` and kept userspace names.
-Candidate acceptance requires built-initrd and early-boot proof that no Wi-Fi
-driver loads there and no physical card reaches rootfs with a different
-pre-assigned name. These policies require NamePolicy processing enabled
-(the image default); `net.ifnames=0` disables it
-and is outside this contract. No manifests, aliases, profile bindings,
-provisioning selectors, permissions or udev rules change. The production-writer
-fixtures in `tests/interface-naming-path-match.test.sh` compare exact old/new
-physical names on Rock, Orange and x86, cover USB Ethernet/ECM/RNDIS assignments
-1/2/4 (including a renamed value different from its MAC name), and preserve
-fresh/legacy `clap-*` and other userspace Wi-Fi names. x86 initrd coverage is
-source and fixtures only. Real systemd-257 rename and coldplug behavior require
-the separate two-board candidate gate.
+The image ships no rule that assigns a Wi-Fi name. The former PCIe slot rule
+could rename non-Wi-Fi hardware fitted in that slot, and the generic `Type=wlan`
+fallback made multiple radios race for `wlan0`. Under `/etc/systemd/network`,
+parity checks `.link` files and their drop-ins against the board's Ethernet
+rules and the existing USB73 override; this is not a check of unrelated network files.
+
+Stock policy can retain a kernel name such as `wlan<N>`, use a path or slot name
+for PCIe radios (for example `wlp…` or `wlP…`), or use `wlx<mac>` on USB if the
+stock USB rule has a MAC name. Layout or systemd naming-scheme changes can change
+these names. Stock `99-default.link` starts with `keep`, and our unchanged
+`73-usb-net-by-mac.link.d/10-ceralive-keep.conf` sets `NamePolicy=keep mac`
+without changing the USB matches. Both keep userspace names such as `clap-*`.
+USB Ethernet and ECM/RNDIS modem behavior is unchanged: USB73 keeps an already
+assigned name, including `uplink0`, `modem0` or `rndis0`, and can choose a
+MAC-based name on first naming.
+
+Same-MAC USB radios can still collide; multiple netdevs on one PCIe device
+can share a stock path name. The second netdev may remain unmanaged.
+`net.ifnames=0` is outside the contract. Booting an older slot restores that
+slot's old naming rule, and thus can restore the old names.
+
+In the combined naming and provisioning change, setup chooses a managed,
+hotspot-capable radio by evidence, not its name. CeraUI classifies by kernel
+evidence; its [Wi-Fi identity contract](https://github.com/CERALIVE/CeraUI/blob/main/apps/backend/docs/agents/wifi-adapter-identity-is-the-permanent-mac.md)
+defines radio identity and display labels. The naming fixtures cover the source
+contract, including replays and absence of both old rules; the actual names
+and coldplug results still require candidate qualification on both boards.
 
 **The SoC HDMI-RX driver is named `rk_hdmirx` on the vendor BSP and
 `snps_hdmirx` on mainline — and the symlink rule only ever shipped in DEAD
@@ -4483,8 +4474,8 @@ active disable is not enough.
 **Masking networkd does NOT touch interface naming.** The `.link` files
 `install_interface_naming` writes are consumed by udev's **built-in
 `net_setup_link`**, which lives in `systemd-udevd` and is a completely separate
-mechanism from whether the networkd DAEMON runs. `eth0`/`wlan0` renaming — and
-therefore SRTLA's `eth*`/`wlan*` bonding globs — are unaffected. Do NOT widen this
+mechanism from whether the networkd daemon runs. Wired roles and stock Wi-Fi
+naming are unaffected. Do NOT widen this
 to `NetworkManager.service`, `systemd-resolved` or `systemd-udevd`.
 
 **The seventh mask is `NetworkManager-wait-online.service` itself.** Replacing

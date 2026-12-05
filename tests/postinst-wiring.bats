@@ -178,6 +178,42 @@ os_release_version_writer() {
   [[ "$output" != *"  FAIL  "* ]]
 }
 
+@test "provision wiring: postinst installs the WiFi selector executable" {
+  local runtime="$BATS_TEST_TMPDIR/runtime" root="$BATS_TEST_TMPDIR/root"
+  mkdir -p "$runtime/brand" "$root/etc/systemd/system"
+  touch "$runtime"/ceralive-{provision,portal}.sh \
+    "$runtime"/ceralive-{provision.service,portal.socket,portal@.service} \
+    "$runtime/brand/ceralive-mark-small-dark.svg"
+  ln -s "$PIPELINE_DIR/mkosi/runtime/ceralive-wifi-select.sh" "$runtime/ceralive-wifi-select.sh"
+  run bash -eu -c '
+    root="$3"
+    mkdir() { [[ $# = 2 && "$1" = -p && "$2" = /* ]]; command mkdir -p -- "$root$2"; }
+    install() {
+      local dest="${@: -1}"
+      [[ "$dest" = /* ]]
+      printf "%s\n" "$*"
+      command install "${@:1:$#-1}" "$root$dest"
+    }
+    systemctl() { printf "unexpected systemctl call: %s\n" "$*" >&2; exit 1; }
+    source "$1"
+    enable_service() { :; }
+    CERALIVE_RUNTIME_SRC="$2"
+    setup_provisioning
+  ' _ "$POSTINST_ENTRY" "$runtime" "$root"
+  [ "$status" -eq 0 ]
+  grep -Fx -- "-m 0755 $runtime/ceralive-wifi-select.sh /usr/local/sbin/ceralive-wifi-select" <<<"$output"
+}
+
+@test "provision wiring: portal socket requires its runtime binding and has no static device" {
+  run awk '
+    /^\[/ { section = $0 }
+    /^ConditionPathExists=/ && section == "[Unit]" { print }
+    /^BindToDevice=/ && section == "[Socket]" { print }
+  ' "$PIPELINE_DIR/mkosi/runtime/ceralive-portal.socket"
+  [ "$status" -eq 0 ]
+  [ "$output" = "ConditionPathExists=/run/systemd/system/ceralive-portal.socket.d/10-bind.conf" ]
+}
+
 # ===========================================================================
 # 18. PASETO device-token PUBLIC key provisioning (ADR-0006 D2 / Phase-A Task 3).
 #     postinst-lib.sh::setup_paseto_public_key decodes the base64-forwarded

@@ -1,6 +1,8 @@
+[Unit]
+ConditionPathExists=/run/systemd/system/ceralive-portal.socket.d/10-bind.conf
+
 [Socket]
 ListenStream=192.168.42.1:80
 FreeBind=yes
-BindToDevice=wlan0
 Accept=yes
 MaxConnections=16

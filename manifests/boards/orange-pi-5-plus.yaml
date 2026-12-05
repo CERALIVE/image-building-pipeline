@@ -97,14 +97,7 @@ single_slot_fallback: false
 # this map is a STABLE assignment, not a claim about which RJ45 the silkscreen
 # calls "LAN1".
 #
-# wlan0 is deliberately ABSENT (the schema makes it optional). This unit has NO
-# wireless netdev to read an ID_PATH from: `/sys/class/ieee80211` does not exist,
-# no wireless driver is loaded, and the only trace of the M.2 wlan slot is an
-# empty `rfkill-pcie-wlan` stub. With no entry, `install_interface_naming()`
-# emits its generic `Type=wlan → wlan0` rule, which is the correct behaviour for
-# a board whose Wi-Fi module is absent or later populated. If a Wi-Fi adapter is
-# ever fitted, read its real ID_PATH the same way and add the key — do not invent
-# one from the Rock 5B+ (different PCIe topology entirely).
+# Wi-Fi has no manifest key; the kernel and stock systemd name the radio.
 interfaces:
   eth0: platform-a40c00000.pcie-pci-0003:31:00.0
   eth1: platform-a41000000.pcie-pci-0004:41:00.0
@@ -115,5 +108,5 @@ app_backend: sysext
 description: >-
   Orange Pi 5+ (RK3588). Best choice for HDMI-input setups (BELABOX-recommended);
   HDMI capture less affected by EMI. Full 4K@60fps capture/encode. M.2 2280 M-key
-  slot for NVMe. Onboard RTL8821CS Wi-Fi, 3.7 A USB power budget — powers most USB
+  slot for NVMe. M.2 E-key Wi-Fi socket (no onboard Wi-Fi), 3.7 A USB power budget powers most USB
   modems without a hub. eMMC/NVMe/microSD targets (16 GB+).

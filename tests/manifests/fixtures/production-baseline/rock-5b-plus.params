@@ -16,7 +16,6 @@ HARDWARE_EXCLUDED_KCONFIG='DRM_NOUVEAU DRM_AMDGPU DRM_RADEON DRM_I915 DRM_XE MLX
 HARDWARE_EXCLUDED_MODULE_GLOBS='kernel/drivers/gpu/drm/nouveau/** kernel/drivers/gpu/drm/amd/amdgpu/** kernel/drivers/gpu/drm/radeon/** kernel/drivers/gpu/drm/i915/** kernel/drivers/gpu/drm/xe/** kernel/drivers/net/ethernet/mellanox/** kernel/drivers/net/ethernet/netronome/** kernel/drivers/net/ethernet/marvell/prestera/** kernel/drivers/net/ethernet/broadcom/bnx2x/** kernel/drivers/media/pci/intel/** kernel/drivers/staging/media/ipu3/** kernel/drivers/misc/mei/mei-vsc*'
 HW_ACCEL_GSTREAMER_PLUGINS='gstreamer1.0-rockchip-ceralive'
 INTERFACES_ETH0='platform-fe190000.pcie-pci-0004:41:00.0'
-INTERFACES_WLAN0='platform-fe170000.pcie-pci-0002:21:00.0'
 KERNEL_PACKAGES='linux-image-7.2.0-ceralive-rk3588'
 KERNEL_SOURCE_BUILDER_IMAGE='debian:trixie-20260623-slim@sha256:28de0877c2189802884ccd20f15ee41c203573bd87bb6b883f5f46362d24c5c2'
 KERNEL_SOURCE_COMMIT='8d3ae59288f1e7d58d76558a6ee96d533bc5019f'

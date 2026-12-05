@@ -660,10 +660,23 @@ SH
   done
 }
 
-@test "hostname: setup AP address alone is not accepted as publishable identity" {
+write_hostname_portal_marker() {
+  local root="$1" marker_boot="$2" iface="$3" gateway="$4"
+  printf '%s\n' \
+    'ssid=CeraLive-Setup-test' "gateway=$gateway" "iface=$iface" 'ifindex=4' \
+    'perm_mac=02:00:00:00:00:04' "boot_id=$marker_boot" \
+    'ap_uuid=cab9512b-8c6a-4ed9-9ffe-0e7012d1f28a' 'con=ceralive-ap' \
+    'user_con=ceralive-wifi' 'pending_name=' 'pending_uuid=' >"$root/portal-active"
+}
+
+@test "hostname: the current boot's selected AP pair alone is not publishable" {
   local root="$BATS_TEST_TMPDIR/setup-ap-only"
+  local boot=11345553-0976-4a3d-98a4-d97731060018
   make_hostname_fixture "$root"
-  HOSTNAME_LOCAL_IP=192.168.42.1 HOSTNAME_LOCAL_IFACE=wlan0 run run_hostname_script "$root"
+  printf '%s\n' "$boot" >"$root/boot-id"
+  write_hostname_portal_marker "$root" "$boot" wlu-test 192.0.2.10
+
+  HOSTNAME_LOCAL_IP=192.0.2.10 HOSTNAME_LOCAL_IFACE=wlu-test run run_hostname_script "$root"
   [ "$status" -eq 0 ]
   [[ "$output" == *"persisted provisional identity ceralive.local"* ]]
   [[ "$output" == *"index=1"* ]]
@@ -671,6 +684,47 @@ SH
   [[ "$output" == *"published=<missing>"* ]]
   [[ "$output" != *"avahi-set-host-name"* ]]
   printf '%s\n' "$output"
+}
+
+@test "hostname: stale, absent or malformed markers do not exclude a LAN address" {
+  local case root boot=11345553-0976-4a3d-98a4-d97731060018
+  for case in stale absent malformed; do
+    root="$BATS_TEST_TMPDIR/$case"
+    make_hostname_fixture "$root"
+    printf '%s\n' "$boot" >"$root/boot-id"
+    case "$case" in
+      stale)
+        write_hostname_portal_marker "$root" 21345553-0976-4a3d-98a4-d97731060018 wlan0 192.168.42.1
+        ;;
+      malformed)
+        write_hostname_portal_marker "$root" "$boot" wlan0 192.168.42.1
+        printf 'iface=$(touch -- "%s/executed"; printf wlan0)\n' "$root" >>"$root/portal-active"
+        ;;
+    esac
+
+    HOSTNAME_LOCAL_IP=192.168.42.1 HOSTNAME_LOCAL_IFACE=wlan0 run run_hostname_script "$root"
+    printf 'marker=%s\n%s\n' "$case" "$output"
+    [ "$status" -eq 0 ]
+    [ "$( <"$root/avahi/published")" = ceralive ]
+    [ ! -e "$root/executed" ]
+  done
+}
+
+@test "hostname: a current AP marker excludes neither the same gateway on another iface nor another address on the AP iface" {
+  local root boot=11345553-0976-4a3d-98a4-d97731060018 iface address
+  for iface in eth0 wlu-test; do
+    root="$BATS_TEST_TMPDIR/$iface"
+    make_hostname_fixture "$root"
+    printf '%s\n' "$boot" >"$root/boot-id"
+    write_hostname_portal_marker "$root" "$boot" wlu-test 192.0.2.10
+    address=192.0.2.10
+    [[ "$iface" != wlu-test ]] || address=192.0.2.11
+
+    HOSTNAME_LOCAL_IP="$address" HOSTNAME_LOCAL_IFACE="$iface" run run_hostname_script "$root"
+    printf 'iface=%s address=%s\n%s\n' "$iface" "$address" "$output"
+    [ "$status" -eq 0 ]
+    [ "$( <"$root/avahi/published")" = ceralive ]
+  done
 }
 
 @test "hostname: fresh offline allocation persists a reusable provisional identity" {
@@ -1796,9 +1850,9 @@ SH
 @test "boot unit masks: NEVER widen to NetworkManager.service, resolved, udevd or chronyd" {
   # NetworkManager is the only network stack; only its wait-online sibling is
   # structurally unusable. systemd-resolved owns :53 and the resolv.conf stub;
-  # systemd-udevd's BUILT-IN net_setup_link (not networkd) consumes the .link files
-  # that produce eth0/wlan0 for SRTLA's bonding globs; chrony.service is the NTP
-  # daemon itself — only its boot-blocking chrony-wait sibling may be masked.
+  # systemd-udevd's BUILT-IN net_setup_link (not networkd) applies the image's
+  # wired eth0/eth1 .link files and the stock naming policy; chrony.service is the
+  # NTP daemon itself — only its boot-blocking chrony-wait sibling may be masked.
   local bin="$BATS_TEST_TMPDIR/mask-scope-bin"
   local calls="$BATS_TEST_TMPDIR/mask-scope-calls"
   local dir="$BATS_TEST_TMPDIR/mask-scope-units"
@@ -1815,7 +1869,7 @@ SH
   run grep -E '^systemctl mask (NetworkManager|systemd-resolved|systemd-udevd|systemd-networkd-generator|chrony)\.(service|socket)$' "$calls"
   [ "$status" -ne 0 ]
 
-  # The positive half: the units above are still ENABLED and the .link writer intact.
+  # The positive half: the units above are still ENABLED and the wired .link writer intact.
   run grep -E '^\s*for svc in systemd-resolved NetworkManager ModemManager chrony avahi-daemon' "$POSTINST_LIB"
   [ "$status" -eq 0 ]
   run grep -F '/etc/systemd/network/10-ceralive-${role}.link' "$POSTINST_LIB"
