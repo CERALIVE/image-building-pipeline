@@ -49,20 +49,21 @@ make_stub() { local p="${BIN}/$1"; shift; printf '%s\n' '#!/usr/bin/env bash' "$
 make_stub nmcli \
   'echo "nmcli $*" >>"$CALL_LOG"' \
   '{ printf "argv nmcli"; printf " %q" "$@"; printf "\n"; } >>"$CALL_LOG"' \
+  'source "$RECOVERY_FIXTURE"; recovery_nm "$@"' \
   'args="$*"' \
   'case "$args" in' \
   '  *"dev wifi list"*) [ -n "${STUB_SCAN_FILE:-}" ] && cat "$STUB_SCAN_FILE"; exit 0 ;;' \
   '  *"-t -f UUID,TYPE,NAME connection show"*) [ -n "${STUB_UUIDS_FILE:-}" ] && cat "$STUB_UUIDS_FILE"; exit 0 ;;' \
+  '  *"-t -f UUID,TYPE connection show"*) [ -z "${STUB_PROFILE_ROWS:-}" ] || printf "%s\n" "$STUB_PROFILE_ROWS"; exit "${STUB_PROFILE_RC:-0}" ;;' \
+  '  *"-g connection.id connection show uuid"*) printf "ceralive-wifi\n"; exit 0 ;;' \
   '  *"-g connection.interface-name connection show uuid"*) printf "%s\n" "${STUB_PIN-wlan0}"; exit 0 ;;' \
   '  *"-g 802-11-wireless.mac-address connection show uuid"*) printf "%s\n" "${STUB_MAC-}"; exit 0 ;;' \
   '  *"-g 802-11-wireless.mode connection show uuid"*) printf "infrastructure\n"; exit 0 ;;' \
   '  *"-g 802-11-wireless.bssid connection show uuid"*) printf "%s\n" "${STUB_BSSID-}"; exit 0 ;;' \
-  '  *"connection add type wifi ifname"*) exit "${STUB_AP_ADD_RC:-0}" ;;' \
-  '  *"-g 802-11-wireless-security.key-mgmt connection show uuid"*) printf "%s\n" "${STUB_KEY-wpa-psk}"; exit 0 ;;' \
+  '  *"-g 802-11-wireless-security.key-mgmt connection show uuid"*) printf "%s\n" "${STUB_KEY-wpa-psk}"; exit "${STUB_KEY_RC:-0}" ;;' \
   '  *"-f CONNECTIVITY general status"*) printf "%s\n" "${STUB_CONNECTIVITY:-full}"; exit 0 ;;' \
   '  *"802-11-wireless.ssid connection show"*) printf "%s\n" "${STUB_CON_SSID:-HomeNet}"; exit 0 ;;' \
   '  *"-f NAME,TYPE connection show"*) [ -n "${STUB_PROFILES_FILE:-}" ] && cat "$STUB_PROFILES_FILE"; exit 0 ;;' \
-  '  *"connection up"*) case "$args" in *ceralive-ap*) exit "${STUB_AP_UP_RC:-0}" ;; *) exit "${STUB_USER_UP_RC:-0}" ;; esac ;;' \
   'esac' \
   'exit 0'
 
@@ -70,19 +71,40 @@ make_stub ip \
   'echo "ip $*" >>"$CALL_LOG"' \
   '[ -n "${STUB_DEFAULT_ROUTE:-}" ] && echo "default via 10.0.0.1"; exit 0'
 
-# systemd-run: records the transient-unit launch but does NOT execute it (--no-block).
-make_stub systemd-run 'echo "systemd-run $*" >>"$CALL_LOG"; exit 0'
+# Queue the detached worker without executing it on the request's stdin/stdout.
+make_stub systemd-run \
+  'echo "systemd-run $*" >>"$CALL_LOG"' \
+  '[[ "${STUB_QUEUE_RC:-0}" == 0 ]] || exit "$STUB_QUEUE_RC"' \
+  'while [[ "${1:-}" == --* ]]; do shift; done' \
+  'printf "%s\0" "$@" >"$FIXTURE_JOBS/queued-worker"'
 
 # timeout: records, then either simulates a hard timeout (STUB_TIMEOUT_RC) or execs the
 # wrapped command (dropping the duration arg) so the nmcli stub decides success/failure.
 make_stub timeout \
   'echo "timeout $*" >>"$CALL_LOG"' \
   '{ printf "argv timeout"; printf " %q" "$@"; printf "\n"; } >>"$CALL_LOG"' \
-  'if [ -n "${STUB_TIMEOUT_RC:-}" ]; then exit "$STUB_TIMEOUT_RC"; fi' \
+  'if [[ -n "${STUB_TIMEOUT_RC:-}" && ( "$1" == 5 || ( "$1" == --kill-after=1 && "$2" == 5 ) ||' \
+  '    " $* " == *" connection up uuid "*" ifname "* ) ]]; then exit "$STUB_TIMEOUT_RC"; fi' \
+  'if [[ "${STUB_WORKER_CLOCK:-}" == 1 && "$1" == --signal=KILL ]]; then' \
+  '  limit="$2"; read -r time _ <"$CERALIVE_UPTIME_FILE"; now="${time%%.*}"' \
+  '  cost=0' \
+  '  case "${*:3}" in' \
+  '    *"connection up uuid "*" ifname "*) cost=60 ;;' \
+  '    *"connection up uuid "*) cost=12 ;;' \
+  '    *" start ceralive-portal.socket")' \
+  '      if [[ "$(<"$FIXTURE_NM/ap-active")" == wlxUSB ]]; then cost=7; fi ;;' \
+  '  esac' \
+  '  if (( now >= 178 )); then cost="$limit"; fi' \
+  '  if (( cost > limit )); then printf "%s.00 0.00\n" "$((now+limit))" >"$CERALIVE_UPTIME_FILE"; exit 137; fi' \
+  '  printf "%s.00 0.00\n" "$((now+cost))" >"$CERALIVE_UPTIME_FILE"' \
+  'fi' \
   'while [ "${1#-}" != "$1" ]; do shift; done' \
   'shift; exec "$@"'
 
 make_stub logger 'exit 0'
+make_stub sleep \
+  'if [[ "${STUB_UPLINK_AT_DEADLINE:-}" == 1 && "$1" == 1 ]]; then : >"$FIXTURE_NM/uplink"; fi' \
+  'exit 0'
 make_stub hostname 'printf "%s\n" "${STUB_RUNTIME_HOSTNAME:-factory-seed}"'
 make_stub busctl \
   'case "$*" in' \
@@ -92,15 +114,16 @@ make_stub busctl \
   'esac'
 
 # The selected radio is deliberately not wlan0: nothing may depend on that name.
-make_stub wifi-select \
-  '[ -z "${STUB_NO_RADIO:-}" ] || exit 1' \
-  'printf "wlP2p33s0\t4\t02:00:00:00:00:04\n"'
 BOOT_ID="11345553-0976-4a3d-98a4-d97731060018"
+SUBMISSION=81299ffe-2308-433f-8eda-96926cf5e97a
+export SUBMISSION
 printf '%s\n' "${BOOT_ID}" >"${SANDBOX}/boot-id"
+printf '%s\n' "${SUBMISSION}" >"${SANDBOX}/submission-id"
 DROPIN="${SANDBOX}/socket.d/10-bind.conf"
 
 export PATH="${BIN}:${PATH}"
 export CERALIVE_WIFI_SELECT="${BIN}/wifi-select" BOOT_ID_FILE="${SANDBOX}/boot-id"
+export CERALIVE_UUID_FILE="${SANDBOX}/submission-id" SYSFS_NET="${SANDBOX}/net"
 export CERALIVE_PORTAL_SOCKET_DROPIN="${DROPIN}"
 export CERALIVE_PROVISION_ACTIVE_FLAG="${STATE}/portal-active"
 export NMCLI="${BIN}/nmcli" IP_BIN="${BIN}/ip" SYSTEMCTL="${BIN}/systemctl"
@@ -114,9 +137,19 @@ export CERALIVE_HOSTNAME_FILE="${HOSTNAME_FILE}"
 export CERALIVE_HOSTNAME_INDEX_FILE="${HOST_INDEX_FILE}"
 export CERALIVE_HOSTNAME_BIN="${BIN}/hostname"
 export CERALIVE_CONNECT_FLUSH_DELAY=0
-export CALL_LOG STUB_SCAN_FILE="${SCAN_SRC}"
+export CALL_LOG STUB_SCAN_FILE="${SCAN_SRC}" FIXTURE_NM="${SANDBOX}/nm" FIXTURE_JOBS="${SANDBOX}/jobs"
+export RECOVERY_FIXTURE="${HERE}/lib/provision-recovery.sh"
+export CERALIVE_UPTIME_FILE="${SANDBOX}/uptime"
 
-reset_state() { rm -rf "${STATE}" "${DNSDIR}"; mkdir -p "${STATE}"; : >"${CALL_LOG}"; }
+reset_state() {
+  rm -rf "${STATE}" "${DNSDIR}" "${FIXTURE_NM}" "${FIXTURE_JOBS}" "${SYSFS_NET}"
+  rm -f "${DROPIN}"
+  mkdir -p "${STATE}" "${FIXTURE_NM}" "${FIXTURE_JOBS}" "${SYSFS_NET}" "${SANDBOX}/phys"
+  : >"${CALL_LOG}"
+  : >"${FIXTURE_JOBS}/ceralive.service"
+  printf '100.00 100.00\n' >"${CERALIVE_UPTIME_FILE}"
+  seed_recovery_radios
+}
 called()     { grep -qF -- "$1" "${CALL_LOG}"; }
 state_file() { printf '%s/%s' "${STATE}" "$1"; }
 
@@ -124,6 +157,9 @@ state_file() { printf '%s/%s' "${STATE}" "$1"; }
 source "${HERE}/lib/provision-stop.sh" || exit 1
 # shellcheck source=tests/lib/provision-units.sh
 source "${HERE}/lib/provision-units.sh" || exit 1
+# shellcheck source=tests/lib/provision-recovery.sh
+source "${HERE}/lib/provision-recovery.sh" || exit 1
+stub_recovery_radios
 stub_provision_jobs
 
 # ===========================================================================
@@ -181,38 +217,44 @@ called "nmcli connection add type wifi con-name ceralive-wifi" && pass "writes N
 called "con-name ceralive-wifi ifname * ssid HomeNet"  && pass "user network is not tied to a radio name" || fail "user network is not tied to a radio name"
 called "wifi-sec.psk hunter2pass"                && pass "passphrase handed to NM only (not a file)" || fail "passphrase handed to NM only"
 called "systemd-run"                             && pass "detached worker launched"     || fail "detached worker launched"
-called "ceralive-provision.sh connect ceralive-wifi" && pass "handoff = provision connect <con>" || fail "handoff = provision connect <con>"
+called "ceralive-provision.sh connect ${SUBMISSION}" && pass "handoff = provision connect <uuid>" || fail "handoff = provision connect <uuid>"
 grep -qiF 'Connecting' <<<"${POST_OUT}"          && pass "browser gets a connecting page" || fail "browser gets a connecting page"
 grep -qF '<b>ceralive2.local</b>' <<<"${POST_OUT}" && pass "connecting page uses the committed collision name" || fail "connecting page uses the committed collision name"
 ! grep -qF 'selected deterministic address' <<<"${POST_OUT}" && pass "committed collision name does not fall back to deterministic guidance" || fail "committed collision name does not fall back to deterministic guidance"
 export STUB_RUNTIME_HOSTNAME=ceralive2
 export STUB_AVAHI_HOSTNAME=ceralive-2
+printf '%s\n' 8fddbbed-f917-4877-bbb0-1e4488bf66ad >"${CERALIVE_UUID_FILE}"
 STALE_AVAHI_OUT="$(printf 'POST / HTTP/1.1\r\nContent-Length: 28\r\nContent-Type: application/x-www-form-urlencoded\r\n\r\nssid=HomeNet&psk=hunter2pass' | bash "${PORTAL}" serve 2>/dev/null)"
 grep -qF 'selected deterministic address' <<<"${STALE_AVAHI_OUT}" && pass "stale Avahi publication gets deterministic fallback guidance" || fail "stale Avahi publication gets deterministic fallback guidance"
 export STUB_AVAHI_HOSTNAME=ceralive2
 export STUB_AVAHI_STATE=1
+printf '%s\n' 8732583e-c6cb-476f-95ca-6b315dba3c16 >"${CERALIVE_UUID_FILE}"
 REGISTERING_AVAHI_OUT="$(printf 'POST / HTTP/1.1\r\nContent-Length: 28\r\nContent-Type: application/x-www-form-urlencoded\r\n\r\nssid=HomeNet&psk=hunter2pass' | bash "${PORTAL}" serve 2>/dev/null)"
 grep -qF 'selected deterministic address' <<<"${REGISTERING_AVAHI_OUT}" && pass "registering Avahi publication gets deterministic fallback guidance" || fail "registering Avahi publication gets deterministic fallback guidance"
 export STUB_AVAHI_STATE=2
 export STUB_RUNTIME_HOSTNAME=factory-seed
 export STUB_AVAHI_HOSTNAME=ceralive2
+printf '%s\n' 30bd2ea3-5ceb-4030-a977-24c112333075 >"${CERALIVE_UUID_FILE}"
 UNCOMMITTED_OUT="$(printf 'POST / HTTP/1.1\r\nContent-Length: 28\r\nContent-Type: application/x-www-form-urlencoded\r\n\r\nssid=HomeNet&psk=hunter2pass' | bash "${PORTAL}" serve 2>/dev/null)"
 grep -qF 'selected deterministic address' <<<"${UNCOMMITTED_OUT}" && pass "in-flight identity gets deterministic fallback guidance" || fail "in-flight identity gets deterministic fallback guidance"
 # credentials must NOT be persisted anywhere but NM (no temp/state file holds the psk)
 ! grep -rqF 'hunter2pass' "${STATE}" 2>/dev/null && pass "no credential written to /data state" || fail "no credential written to /data state"
+printf '%s\n' "${SUBMISSION}" >"${CERALIVE_UUID_FILE}"
 
 # ===========================================================================
 echo "== Scenario D: connect SUCCESS -> all four MAC6 conditions =="
 reset_state
-printf 'ssid=x\niface=wlP2p33s0\n' >"$(state_file portal-active)"
+setup_recovery_ap
+recovery_post >/dev/null
 : >"$(state_file force-portal)"
 env STUB_USER_UP_RC=0 STUB_CONNECTIVITY=full STUB_CON_SSID=HomeNet \
-    bash "${PROVISION}" connect ceralive-wifi >/dev/null 2>&1
+    bash "${PROVISION}" connect "${SUBMISSION}" >/dev/null 2>&1
 rc=$?
 [ "${rc}" -eq 0 ]                                && pass "connect worker exits 0 on success" || fail "connect worker exits 0 on success"
-called "connection up ceralive-wifi"             && pass "(b) joined target network"     || fail "(b) joined target network"
+called "connection up uuid ${SUBMISSION} ifname wlP2p33s0" && pass "(b) joined target network" || fail "(b) joined target network"
 called "nmcli -t -f CONNECTIVITY general status" && pass "(b) join verified by connectivity" || fail "(b) join verified by connectivity"
-called "nmcli connection delete ceralive-ap"     && pass "(a) AP profile deleted"        || fail "(a) AP profile deleted"
+called "nmcli connection delete uuid ${FIXTURE_AP_UUID}" && [ ! -e "${FIXTURE_NM}/ap-profile" ] &&
+  pass "(a) AP profile deleted" || fail "(a) AP profile deleted"
 called "job blocking stop ceralive-portal.socket" && pass "(c) portal socket stopped (port 80 freed)" || fail "(c) portal socket stopped"
 called "job blocking start ceralive.service"     && pass "(d) CeraUI restarted on new IP" || fail "(d) CeraUI restarted on new IP"
 ! called "nmcli device disconnect"               && pass "(b) radio NOT dropped (keep_link)" || fail "(b) radio NOT dropped (keep_link)"
@@ -223,16 +265,18 @@ called "job blocking start ceralive.service"     && pass "(d) CeraUI restarted o
 # ===========================================================================
 echo "== Scenario E: connect FAILURE (wrong passphrase) -> back to AP mode =="
 reset_state
-printf 'ssid=x\niface=wlP3p1s0\n' >"$(state_file portal-active)"
-env STUB_USER_UP_RC=4 STUB_CON_SSID=HomeNet \
-    bash "${PROVISION}" connect ceralive-wifi >/dev/null 2>&1
+STUB_RADIOS="${OLD_SOLE_ROW}" setup_recovery_ap
+recovery_post >/dev/null
+env STUB_RADIOS="${OLD_SOLE_ROW}" STUB_USER_UP_RC=4 STUB_CON_SSID=HomeNet STUB_CONNECTIVITY=none \
+    bash "${PROVISION}" connect "${SUBMISSION}" >/dev/null 2>&1
 rc=$?
 [ "${rc}" -ne 0 ]                                && pass "connect worker exits non-zero on failure" || fail "connect worker exits non-zero on failure"
-called "nmcli connection delete ceralive-wifi"   && pass "bad profile deleted"           || fail "bad profile deleted"
+called "nmcli connection delete uuid ${SUBMISSION}" && pass "bad profile deleted" || fail "bad profile deleted"
 [ -f "$(state_file last-error)" ]                && pass "error marker written for the portal" || fail "error marker written for the portal"
 grep -qF 'reason=auth_or_timeout' "$(state_file last-error)" && pass "error reason recorded" || fail "error reason recorded"
 called "nmcli connection up ceralive-ap"         && pass "AP re-armed for retry"         || fail "AP re-armed for retry"
 called "ifname wlP3p1s0 con-name ceralive-ap"    && pass "retry keeps the marker's radio" || fail "retry keeps the marker's radio"
+portal_on wlP3p1s0 && pass "sole eligible previous radio serves the portal" || fail "sole eligible previous radio serves the portal"
 called "job blocking start ceralive-portal.socket" && pass "portal restarted for retry"    || fail "portal restarted for retry"
 [ -f "${DNSDIR}/ceralive-portal.conf" ]          && pass "DNS capture re-installed"      || fail "DNS capture re-installed"
 
@@ -247,9 +291,10 @@ grep -qF 'HomeNet'         <<<"${ERR_OUT}"       && pass "failed SSID named in t
 # ===========================================================================
 echo "== Scenario G: hard timeout during join -> back to AP mode (not headless-dead) =="
 reset_state
-printf 'iface=wlP3p1s0\n' >"$(state_file portal-active)"
-env STUB_TIMEOUT_RC=124 STUB_CON_SSID=HomeNet \
-    bash "${PROVISION}" connect ceralive-wifi >/dev/null 2>&1
+STUB_RADIOS="${OLD_SOLE_ROW}" setup_recovery_ap
+recovery_post >/dev/null
+env STUB_RADIOS="${OLD_SOLE_ROW}" STUB_TIMEOUT_RC=124 STUB_CON_SSID=HomeNet STUB_CONNECTIVITY=none \
+    bash "${PROVISION}" connect "${SUBMISSION}" >/dev/null 2>&1
 rc=$?
 [ "${rc}" -ne 0 ]                                && pass "timeout -> connect worker fails closed" || fail "timeout -> connect worker fails closed"
 called "timeout"                                 && pass "outer hard-timeout guard engaged" || fail "outer hard-timeout guard engaged"
@@ -359,6 +404,10 @@ legacy_case "an SAE profile is kept" kept STUB_KEY=sae
 legacy_case "a network literally named like the profile is kept" kept STUB_CON_SSID=ceralive-wifi
 printf 'aaaa:802-11-wireless:ceralive-wifi\ncccc:802-11-wireless:ceralive-wifi\n' >"${UUIDS}"
 legacy_case "two matching profiles are both left alone" kept
+
+check_provision_recovery
+check_review_recovery
+check_initial_handoff
 
 echo
 if [ "${FAILED}" -eq 0 ]; then

@@ -38,13 +38,15 @@ All under `/data/ceralive/provision/`:
 | `last-error` | After a failed join: `ssid=<name>` + `reason=auth_or_timeout` — shown by the portal |
 
 The `portal-active` marker is boot-local, at `/run/ceralive/provision/portal-active`: it
-names a live radio. It is written while the AP is up, `key=value` (`ssid`, `gateway`,
-`iface`, `boot_id`, `con`, `user_con`), and read by the portal, teardown and hostname
-selection (which excludes only that interface and address pair, for this boot).
+names a live radio. It is written while the AP is up as `key=value`. In addition to
+the interface and boot ID, it records the PHY path, ifindex and permanent MAC for
+the join and retry checks. Hostname selection excludes only the marker's interface
+and address pair for this boot.
 
-The WiFi credentials themselves are **never** written here — they go only into
-NetworkManager's own `system-connections` store (`/etc/NetworkManager/system-connections`,
-bind-mounted from `/data/nm/system-connections`, mode `0700`).
+The scripts never write WiFi credentials here. NetworkManager holds the submission
+in memory until the join works, then saves it in its own `system-connections` store
+(`/etc/NetworkManager/system-connections`, bind-mounted from
+`/data/nm/system-connections`, mode `0700`).
 
 ## Trigger (does the portal start this boot?)
 
@@ -52,12 +54,16 @@ Evaluated at runtime by `ceralive-provision start` (the unit cannot express it a
 static `Condition`):
 
 1. `force-portal` flag present → **start** (factory-reset hook).
-2. Else if there is **any** stored non-AP NM WiFi profile on `/data` → **do not start**
-   (the device can rejoin an uplink). This is the **EC4 OTA-safe** property: a RAUC
-   update that preserves `/data` keeps the profiles, so the portal stays down.
+2. Else a saved WiFi profile normally keeps setup down after an OTA. The exception
+   is an infrastructure WPA3-Personal (`sae`) profile pinned to `wlan0` when a
+   successful physical-radio inventory and sysfs both show that `wlan0` is absent.
+   The profile is left intact. Any other non-setup profile, a present `wlan0`, or
+   unreadable profile or radio evidence keeps setup down.
 3. Else wait a **60–90 s grace window** (default 75 s): if NM reports connectivity
    (`full`/`limited`/`portal`) or a default route appears, an uplink exists → **do not
-   start**. Otherwise → **start**.
+   start**. Recheck connectivity and profiles at the deadline before opening setup.
+   On a repeat `start`, unreadable admission evidence does not tear down setup
+   with a current-boot marker.
 
 The device's own `ceralive-ap` profile is excluded from the stored-profile count.
 
@@ -70,10 +76,23 @@ interface pin is cleared. Nothing else is modified. A network whose SSID is lite
 
 ## Bring-up (`bring_up_ap`)
 
-**Radio:** no interface name is assumed. A re-arm keeps the radio in the marker; otherwise
-the first line of `ceralive-wifi-select ap-radios` is used (`CERALIVE_AP_IFACE` overrides it
-in tests). With no eligible radio, nothing starts and CeraUI keeps running. Only that one
-radio is tried.
+**Radio:** cold setup prefers the first row from `ceralive-wifi-select ap-radios`.
+After a failed join it takes a fresh list and prefers an eligible radio on a
+different PHY. It falls back to the previous radio only when its identity still
+matches and no alternate passed the checks. The script checks occupancy before a
+radio-specific scan and immediately before AP activation. After AP-up, automatic
+setup and retry check other interfaces for a default route or positive
+NetworkManager connectivity before stopping CeraUI. The setup AP's own
+shared-mode state does not count. Forced cold start still bypasses the uplink check.
+
+After a retry AP activation or socket bind failure, another PHY may be tried only
+if the listener and handlers have stopped, the socket has no queued job, the
+binding and DNS capture are removed, and the attempt's AP UUID is no longer
+saved or attached to a device. Uncertain cleanup or exhausted work time stops
+the search. The worker reserves 38 seconds of its 120-second limit for cleanup
+and CeraUI recovery, including margin for local work and exit. Restoration is
+best effort if the service manager is unresponsive. `last-error` and any force
+flag survive a failed retry.
 
 1. **Scan + cache** visible SSIDs to `scan.txt`. A single radio cannot scan while in AP
    mode, so this must happen *before* the AP is up.
@@ -97,8 +116,9 @@ The DNS capture file is slot-local; the saved NetworkManager AP profile lives in
 `/data`-backed system-connections store. On `start`, if the capture file exists without a
 marker, the script removes the capture and best-effort requests deletion of the AP profile.
 
-Interrupted or overlapping setup runs get no extra handling: there are no ownership
-receipts, staged profiles or time budgets.
+Radio checks are observations, not reservations. They do not make NetworkManager's
+later activation atomic with inventory or occupancy. Recovery from concurrent
+administrative changes or abrupt termination is outside the normal retry contract.
 
 ## The captive page (`ceralive-portal.sh`)
 
@@ -140,37 +160,50 @@ Joining the target network means switching the radio from AP to client mode, whi
 the operator's connection to the portal. So the join must be **detached** from the HTTP
 request:
 
-1. The `POST` handler writes the user's profile: `nmcli connection add … con-name
-   ceralive-wifi ifname '*' … wifi-sec.psk <psk>` (no radio-name pin; credentials → NM
-   storage only). The PSK is passed
-   as quoted argv, never via a shell string or a file.
+1. The `POST` handler adds an in-memory, non-autoconnecting profile with a fresh
+   UUID and `ifname '*'`. `ceralive-wifi` is only its display name. The scripts
+   do not replace an existing profile with the same name. The PSK is passed in
+   quoted argv to NetworkManager, never to the worker or to a file.
 2. It answers the browser, then fires a detached worker in its own transient unit:
    `systemd-run --no-block --collect --unit=ceralive-provision-connect
-   --property=RuntimeMaxSec=120 ceralive-provision connect ceralive-wifi`. The transient
+   --property=RuntimeMaxSec=120 ceralive-provision connect <uuid>`. The transient
    unit outlives the per-connection portal service (which dies when the AP is torn down).
-3. The worker (`ceralive-provision connect <con>`):
+   An overlapping submission may get a progress page even if the fixed worker
+   unit rejects it. When a failed submission is identifiable, cleanup removes
+   only its UUID. An interrupted handler or unresolved add can leave an unsaved
+   submission in NetworkManager memory until the daemon restarts.
+3. The worker:
    - sleeps briefly so the HTTP response flushes,
+   - checks the setup AP's UUID, AP mode and interface before disturbing it;
+     if those reads cannot identify the AP, it removes only the submission,
    - stops the portal socket and brings the AP connection down (freeing the radio — it
      does **not** `device disconnect`, which would block the client activation),
-   - joins with a bounded `timeout <hard> nmcli --wait <soft> connection up <con>` and
-     verifies connectivity,
-   - **success** → run the four-condition teardown keeping the new client link,
-   - **failure / timeout** → delete the bad profile, write `last-error`, and re-arm the
-     AP (`bring_up_ap`) so the operator reconnects and retries.
+   - activates the submitted UUID on the selected radio with the existing hard
+     and soft timeouts, verifies that UUID on that device, and checks connectivity,
+   - **success**: saves the profile with autoconnect, without persisting an
+     interface-name pin, and tears down setup without dropping the client link,
+   - **failure / timeout**: deletes only that submission UUID, writes `last-error`,
+     and reopens the AP on a safe radio if possible.
+     A completed AP-down error skips the station join. An alternate retry is
+     still possible after independent cleanup checks; unresolved operations
+     or residue block it.
+
+The captive form still supports open and WPA2 networks only. A preserved WPA3
+network is not repaired by submitting its credentials through this form.
 
 ## Teardown — MAC6 end-state (all four)
 
 | # | Condition | How |
 |---|-----------|-----|
 | a | AP mode disabled | `nmcli connection down` + `delete ceralive-ap` |
-| b | Device joined target | `nmcli connection up <con>` activated + connectivity verified |
+| b | Device joined target | Submitted UUID active on the selected radio + connectivity verified |
 | c | Portal no longer reachable | `systemctl stop ceralive-portal.socket` → port 80 freed |
 | d | CeraUI reachable on new IP | `systemctl start ceralive.service` → re-binds port 80 |
 
 Two teardown entry points:
 
-- **`connect` success** → `teardown_ap` with **keep-link** (does *not* `device disconnect`
-  the radio; it is carrying the freshly-joined client connection).
+- **`connect` success** → bounded cleanup of the portal and its AP UUID. It does
+  not disconnect the radio carrying the freshly joined client connection.
 - **`ceralive-provision teardown`** (verb) or a `teardown-requested` flag → `teardown_ap`
   also releases the marker's radio (no client connection in this path) and clears the
   portal-active + force flags.
@@ -256,6 +289,14 @@ reject the retired page colors, and prove the form still serves without artwork.
 `tests/brand-assets-integrity.test.sh` runs in the default shell gate and checks
 the lock, notice and installer wiring, including tamper, orphan and missing-notice
 non-vacuity probes.
+
+The recovery fixture checks saved profile bytes, active radio, socket and CeraUI
+state through isolated files. It covers alternate activation and bind failures,
+incomplete cleanup, deadline exhaustion, unrelated versus AP-only connectivity,
+unknown admission with and without a serving portal, wrong-radio join, and actual
+POST/retry alongside a prior `ceralive-wifi` profile. The fake records the save
+request; NetworkManager `Filename`, `Unsaved` and reboot reconnect are still
+R6/O6 board checks. R5b and O5d also remain board checks.
 
 The unit check uses native `systemctl --root` and `systemd-analyze verify` in
 scratch roots with generators disabled. It compares the installed and preset
