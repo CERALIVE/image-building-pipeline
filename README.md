@@ -879,9 +879,11 @@ architecture, `package[amd64]=version` and `package[arm64]=version` override tha
 generic entry. Resolution remains exact: the selected version is matched against
 the GPG-verified architecture index before its `.deb` is downloaded.
 
-The engine pin is `cerastream=2026.11.1`. It supplies CeraUI v2026.11.7's
-companion preview cleanup and journal severity fixes. The engine still
-provides `cerastream-ipc-1` and depends on `gstreamer1.0-libuvcsrc`.
+The engine pin is `cerastream=2026.11.2`. It carries forward the preview cleanup
+and journal severity fixes for CeraUI v2026.11.7. The engine still provides
+`cerastream-ipc-1` and depends on `gstreamer1.0-libuvcsrc`. The Rust sender is
+pinned to `srtla=4.3.0`; see the
+[December 5 pin receipt](docs/first-party-pin-currency.md#cerastream-and-srtla-pin-receipt-2026-12-05).
 The RK3588 plugin pin is `1.14.4+ceralive.7`, retaining its platform-layer
 URL+SHA route; both the superseded `.6` fork row and the original Radxa row are
 kept commented above it as rollback levers. On top of `.6`'s compositor
