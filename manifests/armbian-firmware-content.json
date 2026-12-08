@@ -1,8 +1,8 @@
 {
   "package": "armbian-firmware-full",
-  "version": "26.11.4",
+  "version": "26.11.6",
   "architecture": "all",
-  "archive_sha256": "1b98097c47a7f08a985686a8ea5d407aff054e9f7f3279a7086f18bf94d63a80",
-  "compressed_bytes": 825109396,
-  "installed_kib": 2510310
+  "archive_sha256": "1c369360954dc1818cf9fd9f519befb9cfc4df614882b2b96092fd3909387109",
+  "compressed_bytes": 826908472,
+  "installed_kib": 2515057
 }
