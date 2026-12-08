@@ -406,13 +406,16 @@ def review(args: argparse.Namespace, work: Path) -> dict[str, str]:
     baseline_waivers: dict[str, dict[str, str | bool]] = {}
     if args.waive_baseline:
         approved = committed_approval(ROOT)
-        approval = json.loads(approved, object_pairs_hook=unique_object)
-        if not isinstance(approval, dict) or approval.keys() != {
-            "package", "architecture", "old_version", "old_archive_sha256", "old_size",
-            "tracks", "owner_decision", "date", "reason",
-        } or type(approval["old_size"]) is not int or not all(
-            isinstance(approval[key], str) and approval[key].strip() for key in ("owner_decision", "date", "reason")
-        ) or date.fromisoformat(approval["date"]).isoformat() != approval["date"]:
+        approvals = json.loads(approved, object_pairs_hook=unique_object)
+        if not isinstance(approvals, list) or any(
+            not isinstance(record, dict) or record.keys() != {
+                "package", "architecture", "old_version", "old_archive_sha256", "old_size",
+                "tracks", "owner_decision", "date", "reason",
+            } or type(record["old_size"]) is not int or not all(
+                isinstance(record[key], str) and record[key].strip() for key in ("owner_decision", "date", "reason")
+            ) or date.fromisoformat(record["date"]).isoformat() != record["date"]
+            for record in approvals
+        ):
             raise StreamError("invalid committed waiver approval record")
         if args.manifests is not None and committed_approval(args.manifests.resolve().parent) != approved:
             raise StreamError("candidate committed waiver approval differs from the tool checkout")
@@ -427,10 +430,11 @@ def review(args: argparse.Namespace, work: Path) -> dict[str, str]:
         if before.sha256 != sha256:
             raise StreamError(f"baseline waiver differs from the old signed archive digest: {name}")
         tracks = sorted({f"{row.board}/{row.variant}" for row in rows.values() if row.package == name})
-        if (approval["package"], approval["architecture"], approval["old_version"],
-            approval["old_archive_sha256"], approval["old_size"], approval["tracks"]) != (
-            name, before.architecture, before.version, before.sha256, before.size, tracks,
-        ):
+        approval = next((record for record in approvals if (
+            record["package"], record["architecture"], record["old_version"],
+            record["old_archive_sha256"], record["old_size"], record["tracks"],
+        ) == (name, before.architecture, before.version, before.sha256, before.size, tracks)), None)
+        if approval is None:
             raise StreamError(f"baseline waiver does not match the committed approval: {name}")
         refuse_present_baseline(before, args.old_debs, args.new_debs)
         baseline_waivers[name] = {

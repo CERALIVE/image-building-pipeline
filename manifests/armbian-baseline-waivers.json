@@ -1,11 +1,35 @@
-{
-  "package": "linux-u-boot-rock-5b-plus-vendor",
-  "architecture": "arm64",
-  "old_version": "26.8.3",
-  "old_archive_sha256": "df85b2ee7d5359adf6fbfae39aa25b0dad266829f4a0c997939e00fa56abbde4",
-  "old_size": 944976,
-  "tracks": ["rock-5b-plus/edge-test"],
-  "owner_decision": "Waive diff, adopt all",
-  "date": "2026-12-02",
-  "reason": "The exact old archive is unavailable; no old/new content diff was possible."
-}
+[
+  {
+    "package": "linux-u-boot-rock-5b-plus-vendor",
+    "architecture": "arm64",
+    "old_version": "26.8.3",
+    "old_archive_sha256": "df85b2ee7d5359adf6fbfae39aa25b0dad266829f4a0c997939e00fa56abbde4",
+    "old_size": 944976,
+    "tracks": ["rock-5b-plus/edge-test"],
+    "owner_decision": "Waive diff, adopt all",
+    "date": "2026-12-02",
+    "reason": "The exact old archive is unavailable; no old/new content diff was possible."
+  },
+  {
+    "package": "linux-u-boot-rock-5b-plus-vendor",
+    "architecture": "arm64",
+    "old_version": "26.11.4",
+    "old_archive_sha256": "49047fd8b5d9ac43da4d19e754ed5d6329e7076da4d3f201891c28fd87094586",
+    "old_size": 945288,
+    "tracks": ["rock-5b-plus/edge-test"],
+    "owner_decision": "Update without comparing",
+    "date": "2026-12-08",
+    "reason": "The exact old archive is unavailable; no old/new content diff was possible."
+  },
+  {
+    "package": "linux-u-boot-orangepi5-plus-vendor",
+    "architecture": "arm64",
+    "old_version": "26.8.3",
+    "old_archive_sha256": "72b9da870c0e108ce6dd2dbfcc0380960c7ef350d11534da5840b5b945aa0e98",
+    "old_size": 1186532,
+    "tracks": ["orangepi5-plus/edge-test"],
+    "owner_decision": "Update without comparing",
+    "date": "2026-12-08",
+    "reason": "The exact old archive is unavailable; no old/new content diff was possible."
+  }
+]
