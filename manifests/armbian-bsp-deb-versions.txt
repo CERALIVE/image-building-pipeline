@@ -1,5 +1,5 @@
-armbian-firmware-full=26.11.4
+armbian-firmware-full=26.11.6
 linux-u-boot-rock-5b-plus-vendor=26.11.4
 linux-u-boot-orangepi5-plus-vendor=26.8.3
-linux-u-boot-rock-5b-plus-edge=26.11.4
-linux-u-boot-orangepi5-plus-edge=26.11.4
+linux-u-boot-rock-5b-plus-edge=26.11.6
+linux-u-boot-orangepi5-plus-edge=26.11.6
