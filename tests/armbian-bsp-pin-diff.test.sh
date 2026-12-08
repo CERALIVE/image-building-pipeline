@@ -99,13 +99,13 @@ for lane, version in (("old", "101.0"), ("new", "102.0")):
             (work / f"{label}-old-sha").write_text(fields["SHA256"])
             if label == "waiver":
                 (work / "waiver-filename").write_text(Path(fields["Filename"]).name)
-                (manifest / "armbian-baseline-waivers.json").write_text(json.dumps({
+                (manifest / "armbian-baseline-waivers.json").write_text(json.dumps([{
                     "package": name, "architecture": fields["Architecture"], "old_version": fields["Version"],
                     "old_archive_sha256": fields["SHA256"], "old_size": int(fields["Size"]),
                     "tracks": ["rock-5b-plus/edge-test"], "owner_decision": "Fixture approval",
                     "date": "2026-12-02",
                     "reason": "The exact old archive is unavailable; no old/new content diff was possible.",
-                }) + "\n")
+                }]) + "\n")
         (manifest / "armbian-bsp-deb-versions.txt").write_text("".join(
             f"{name}={selected[name]}\n" for name in packages))
         archive = dict(line.split(": ", 1) for line in records[firmware].splitlines())
@@ -133,10 +133,18 @@ for lane, version in (("old", "101.0"), ("new", "102.0")):
         (orange_case / "Packages.gz").write_bytes(gzip.compress("\n".join(orange_records.values()).encode()))
         (work / "waiver-new-sha").write_text(next(
             line.split()[1] for line in waived_records[waiver_name].splitlines() if line.startswith("SHA256:")))
+        both_case = work / "both-waiver"
+        both_case.mkdir()
+        both_records = records | {name: make_deb(both_case, name, version) for name in (waiver_name, orange_name)}
+        (both_case / "Packages.gz").write_bytes(gzip.compress("\n".join(both_records.values()).encode()))
+        orange_superseded = next(
+            line.split()[1] for line in records[orange_name].splitlines() if line.startswith("SHA256:"))
         for file in directory.glob("*.deb"):
             (orange_case / file.name).hardlink_to(file)
             if file.stem != superseded_sha:
                 (case / file.name).hardlink_to(file)
+            if file.stem not in (superseded_sha, orange_superseded):
+                (both_case / file.name).hardlink_to(file)
         retained = "linux-u-boot-orangepi5-plus-vendor"
         (work / "retained-sha").write_text(next(
             line.split()[1] for line in records[retained].splitlines() if line.startswith("SHA256:")))
@@ -178,6 +186,7 @@ sign "${work}/old" "${now}" bookworm both
 sign "${work}/new" "${now}" bookworm both
 sign "${work}/waiver" "${now}" bookworm both
 sign "${work}/orange-waiver" "${now}" bookworm both
+sign "${work}/both-waiver" "${now}" bookworm both
 for fault in member unsafe control layout size ambiguous partial respin; do sign "${work}/bad/${fault}" "${now}" bookworm both; done
 for fault in signer date identity digest index-size; do
   mkdir "${work}/bad/${fault}"
@@ -393,7 +402,7 @@ if with_vendor propose "${waiver[@]}" --output "${waiver_bundle}" &&
   mv "${approval}" "${work}/saved-approval.json"
   gate WAIVER.CANDIDATE_RECORD_MISSING 'missing.*armbian-baseline-waivers' \
     with_vendor check "${waiver[@]}" --output "${waiver_bundle}" --manifests manifests
-  jq '.old_size += 1' "${work}/saved-approval.json" >"${approval}"
+  jq '.[0].old_size += 1' "${work}/saved-approval.json" >"${approval}"
   gate WAIVER.CANDIDATE_RECORD_EDITED 'stale.*armbian-baseline-waivers' \
     with_vendor check "${waiver[@]}" --output "${waiver_bundle}" --manifests manifests
   GIT_MASTER=1 git add -- "${approval}"
@@ -413,7 +422,7 @@ if with_vendor propose "${waiver[@]}" --output "${waiver_bundle}" &&
     with_vendor check "${waiver[@]}" --output "${waiver_bundle}" --manifests manifests
   cp "${work}/waiver-review.json" "${waiver_bundle}/review.json"
   cp "${approval}" "${work}/saved-approval.json"
-  jq '.old_size += 1' "${approval}" >"${work}/tool/${approval}"
+  jq '.[0].old_size += 1' "${approval}" >"${work}/tool/${approval}"
   GIT_MASTER=1 git -C "${work}/tool" add -- "${approval}"
   GIT_MASTER=1 git -C "${work}/tool" -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm wrong-approval
   gate WAIVER.WRONG_COMMITTED_ENTRY 'does not match.*committed.*approval' \
@@ -422,6 +431,34 @@ if with_vendor propose "${waiver[@]}" --output "${waiver_bundle}" &&
   cp "${work}/saved-approval.json" "${work}/tool/${approval}"
   GIT_MASTER=1 git -C "${work}/tool" add -- "${approval}"
   GIT_MASTER=1 git -C "${work}/tool" -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm restored-approval
+  commit_tool_approval() {
+    GIT_MASTER=1 git -C "${work}/tool" add -- "${approval}"
+    GIT_MASTER=1 git -C "${work}/tool" -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm "$1"
+  }
+  mv "${work}/old/${orange_sha}.deb" "${work}/held-orange.deb"
+  both=(--replace "${waived}=102.0" --replace "${orange}=102.0" "${waiver[@]}"
+        --waive-baseline "${orange}=${orange_sha}")
+  jq --arg pkg "${orange}" --arg sha "${orange_sha}" --argjson size "$(stat -c %s "${work}/held-orange.deb")" \
+    '. + [.[0] + {package: $pkg, old_archive_sha256: $sha, old_size: $size, tracks: ["orangepi5-plus/edge-test"]}]' \
+    "${work}/saved-approval.json" >"${work}/tool/${approval}"
+  commit_tool_approval two-approvals
+  if run propose "${work}/both-waiver" "${both[@]}" --output "${work}/both-bundle" &&
+     jq -e --arg a "${waived}" --arg b "${orange}" '(.baseline_waivers | keys) == ([$a, $b] | sort)' \
+       "${work}/both-bundle/review.json" >/dev/null; then
+    printf 'WAIVER.TWO_RECORDS: PASS\n'
+  else
+    printf 'WAIVER.TWO_RECORDS: FAIL\n' >&2
+    failed=1
+  fi
+  jq 'del(.[1].reason)' "${work}/tool/${approval}" >"${work}/invalid-approval.json"
+  cp "${work}/invalid-approval.json" "${work}/tool/${approval}"
+  commit_tool_approval invalid-second-approval
+  gate WAIVER.INVALID_SECOND_RECORD 'invalid committed waiver approval' \
+    run propose "${work}/both-waiver" "${both[@]}" --output "${work}/rejected"
+  rm -rf -- "${work}/rejected"
+  cp "${work}/saved-approval.json" "${work}/tool/${approval}"
+  commit_tool_approval single-approval
+  mv "${work}/held-orange.deb" "${work}/old/${orange_sha}.deb"
   GIT_MASTER=1 git -C "${work}/tool" rm -- "${approval}"
   GIT_MASTER=1 git -C "${work}/tool" -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm removed-approval
   cp "${work}/saved-approval.json" "${work}/tool/${approval}"
