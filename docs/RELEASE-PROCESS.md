@@ -682,11 +682,18 @@ On 2026-12-02 the owner approved a baseline waiver for the test-only ROCK 5B+
 `edge-test` vendor U-Boot, which never ships. The signed `26.8.3` archive body
 was unavailable, so no old/new content diff was possible. For this refresh,
 pass `--waive-baseline linux-u-boot-rock-5b-plus-vendor=df85b2ee7d5359adf6fbfae39aa25b0dad266829f4a0c997939e00fa56abbde4`
-to both `propose` and `check`. Keep the `WAIVED` record in `review.json`
-and disclose it in the PR. The exact old signed row and the new signed archive,
-bootloader layout and member identity are still required. Both commands require
-the exact [committed approval record](../manifests/armbian-baseline-waivers.json);
-`check` also requires that same record in the candidate commit. A `default` or
+to both `propose` and `check`.
+
+On 2026-12-08, after Armbian removed more archives, the owner approved the same
+waiver for two test-only vendor U-Boot baselines: ROCK 5B+ `26.11.4` and Orange
+Pi 5 Plus `26.8.3`. Pass one `--waive-baseline` per replaced package.
+
+Keep each `WAIVED` record in `review.json` and disclose it in the PR. The exact
+old signed row and the new signed archive, bootloader layout and member identity
+are still required. Both commands require the exact
+[committed approval records](../manifests/armbian-baseline-waivers.json), a list
+with one record per waived baseline; `check` also requires the same list in the
+candidate commit. A `default` or
 `edge` consumer rules out a waiver, as does finding the old signed size and
 digest under any filename in either supplied archive directory.
 Use dedicated archive directories with no symlinks in their paths or contents.
