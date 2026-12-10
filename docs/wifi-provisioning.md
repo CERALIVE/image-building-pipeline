@@ -149,11 +149,13 @@ Both paths attempt to remove the portal DNS snippet and deactivate
 `ceralive-ap` without deleting the AP profile or clearing provisioning flags.
 
 * **Manual unit stop:** queues the listener and handler stops, attempts DNS
-  and AP cleanup, then queues CeraUI startup without waiting. Systemd orders
-  the portal stop jobs before CeraUI startup, so a slow drain can finish
-  after provisioning's `ExecStop` returns. A stop command returning does not
-  mean CeraUI is ready yet. The explicit `ceralive-provision stop` command
-  still waits for portal stops before requesting CeraUI startup.
+  and AP cleanup, then queues CeraUI startup without waiting. The portal
+  stops replace any reversible pending portal starts. Systemd runs the
+  accepted stop jobs before CeraUI starts, even after `ExecStop` returns.
+  If the manager rejects a job, `ExecStop` reports the failure and still
+  attempts the remaining jobs unless shutdown intervenes. A stop command
+  returning does not mean CeraUI is ready yet. The explicit
+  `ceralive-provision stop` still waits for portal stops before requesting CeraUI.
 * **Shutdown cleanup:** only the manager output `stopping` selects this path.
   It requests both portal stops without waiting for the jobs to complete and
   never requests a CeraUI start. Failure to queue a stop does not prevent the

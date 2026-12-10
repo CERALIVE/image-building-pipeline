@@ -4,13 +4,13 @@ stub_provision_jobs() {
   export INVALID_JOB_LOG="${SANDBOX}/invalid-jobs"
   : >"${INVALID_JOB_LOG}"
   make_stub systemctl \
-    'mode=blocking verb= options=1; targets=()' \
+    'mode=blocking job_mode=replace verb= options=1; targets=()' \
     'for arg; do' \
     '  case "$options:$arg" in' \
     '    1:--) options=0; continue ;;' \
     '    1:--quiet|1:-q) continue ;;' \
     '    1:--no-block) mode=async; continue ;;' \
-    '    1:--job-mode=fail) continue ;;' \
+    '    1:--job-mode=fail|1:--job-mode=replace) job_mode="${arg#*=}"; continue ;;' \
     '    1:-*) printf "%s\n" "$arg" >>"$INVALID_JOB_LOG"; exit 99 ;;' \
     '  esac' \
     '  if [[ -z "$verb" ]]; then verb="$arg"; else targets+=("$arg"); fi' \
@@ -23,9 +23,16 @@ stub_provision_jobs() {
     '    printf "%s\n" "${STUB_SYSTEM_STATE-running}"; exit "${STUB_SYSTEM_RC:-0}" ;;' \
     '  start|stop)' \
     '    for target in "${targets[@]}"; do' \
+    '      if [[ "$verb:$target" == "${STUB_REJECT_REQUEST:-}" ]]; then' \
+    '        echo "manager rejected $verb $target" >&2; exit 98' \
+    '      fi' \
     '      if [[ -n "${STUB_JOB_DIR:-}" ]]; then' \
     '        case "$verb:$target" in' \
-    '          stop:ceralive-portal.socket) rm -f "$STUB_JOB_DIR/listening" ;;' \
+    '          stop:ceralive-portal.socket)' \
+    '            if [[ "$job_mode" == fail && -e "$STUB_JOB_DIR/listener-start-pending" ]]; then' \
+    '              echo "pending portal start conflicts with stop" >&2; exit 98' \
+    '            fi' \
+    '            rm -f "$STUB_JOB_DIR/listener-start-pending" "$STUB_JOB_DIR/listening" ;;' \
     '          stop:ceralive-portal@\*.service)' \
     '            touch "$STUB_JOB_DIR/drain-queued"' \
     '            if [[ "$mode" == blocking ]]; then sleep "$STUB_DRAIN_DELAY"; fi ;;' \
@@ -96,6 +103,48 @@ manual_cleanup_precedes_start() {
     /^job async start ceralive\.service$/ {start = NR}
     END {exit !(last_stop && last_stop < ap && ap < start && dns && dns < start)}
   ' "${CALL_LOG}"
+}
+
+settle_portal_jobs() {
+  local jobs="$1"
+  if [[ -e "${jobs}/listener-start-pending" ]]; then
+    mv "${jobs}/listener-start-pending" "${jobs}/listening"
+  fi
+  if [[ -e "${jobs}/drain-queued" ]]; then rm -f "${jobs}/handler-active"; fi
+  if [[ ! -e "${jobs}/listening" && ! -e "${jobs}/handler-active" &&
+        -e "${jobs}/restore-queued" ]]; then
+    touch "${jobs}/ceraui-active"
+  fi
+}
+
+check_pending_portal_jobs() {
+  local stop_verb="$1" jobs="${SANDBOX}/pending-stop-jobs" rc=0 request output
+  reset_state
+  seed_stop_cleanup
+  mkdir -p "${jobs}"
+  touch "${jobs}/listener-start-pending"
+  STUB_JOB_DIR="${jobs}" STUB_SYSTEM_STATE=running \
+    bash "${PROVISION}" "${stop_verb}" >/dev/null 2>&1 || rc=$?
+  settle_portal_jobs "${jobs}"
+  [[ "${rc}" == 0 && ! -e "${jobs}/listening" && -e "${jobs}/ceraui-active" ]] &&
+    pass "manual stop wins over a pending portal start and restores CeraUI" ||
+    fail "manual stop wins over a pending portal start and restores CeraUI (exit=${rc})"
+
+  for request in 'stop:ceralive-portal.socket' 'stop:ceralive-portal@*.service' 'start:ceralive.service'; do
+    reset_state
+    seed_stop_cleanup
+    rc=0
+    output="$(STUB_REJECT_REQUEST="${request}" STUB_SYSTEM_STATE=running \
+      bash "${PROVISION}" "${stop_verb}" 2>&1)" || rc=$?
+    [[ "${rc}" != 0 && "${output}" == *"manager rejected ${request/:/ }"* ]] &&
+      pass "manual stop surfaces manager rejection of ${request}" ||
+      fail "manual stop surfaces manager rejection of ${request} (exit=${rc})"
+    if [[ "${request}" == stop:* ]]; then
+      called 'job async start ceralive.service' &&
+        pass "manual stop still queues restoration after ${request} is rejected" ||
+        fail "manual stop still queues restoration after ${request} is rejected"
+    fi
+  done
 }
 
 check_provision_stop() {
@@ -193,6 +242,7 @@ check_provision_stop() {
   check_stop_dns "unit shutdown after a rejected stop request"
   check_stop_nm_ledger "unit shutdown after rejection"
   stop_markers_retained && pass "unit shutdown after rejection retains provisioning flags" || fail "unit shutdown after rejection retains provisioning flags"
+  check_pending_portal_jobs "${stop_verb}"
   [ ! -s "${INVALID_JOB_LOG}" ] && pass "all systemctl requests were classified" || fail "all systemctl requests were classified"
 }
 
@@ -212,11 +262,7 @@ check_provision_stop_deadline() {
   local delay=$(( ${deadline%s} + 1 ))
   (
     sleep "${delay}"
-    if [[ -e "${jobs}/drain-queued" ]]; then rm "${jobs}/handler-active"; fi
-    if [[ ! -e "${jobs}/listening" && ! -e "${jobs}/handler-active" &&
-          -e "${jobs}/restore-queued" ]]; then
-      touch "${jobs}/ceraui-active"
-    fi
+    settle_portal_jobs "${jobs}"
   ) &
   drain_pid=$!
   STUB_SYSTEM_STATE=running STUB_JOB_DIR="${jobs}" STUB_DRAIN_DELAY="${delay}" \

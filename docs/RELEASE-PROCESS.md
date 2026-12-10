@@ -251,6 +251,16 @@ the prior untagged proof used the old checkout-time master comparison, create
 a new release branch at the updated commit, build and hand-test again, then
 tag that proven commit.
 
+PR CI does not run the protected candidate job and cannot prove that GitHub
+populates `job.workflow_sha` there. On the first owner-authorized `release/**`
+push after the fix lands on master, check attempt 1 of `Release candidate
+build` at the intended source SHA. For both board jobs, record the run ID,
+source SHA and the same nonempty 40-hex SHA from `Verified reusable build
+workflow at …` in the successful proof step. This is evidence from the
+actual candidate jobs, not from a separate probe. If either proof step is
+absent or fails, stop before tagging or publishing. Resolve the identity
+failure and prove a new release branch; do not substitute `origin/master`.
+
 There is no version-bump automation in this repo. Section 1 defines the OS CalVer
 input and tag rule; the resulting rootfs stamp is distinct from the bundle's
 `BUNDLE_VERSION` diagnostic (§4).
