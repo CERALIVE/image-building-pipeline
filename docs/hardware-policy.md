@@ -40,6 +40,8 @@ resolves empty sweep/module/Kconfig lists, retaining integrated GPU firmware.
 The platform calls `firmware_sweep <root>` after installing firmware packages.
 It removes a candidate only when installed modules and built-in driver metadata
 have no matching reference, and logs the driver that blocks a deletion.
+Directory candidates protect the declared prefix; named-file candidates also
+match basename patterns using the same grammar as the firmware closure gate.
 The proof is all-or-nothing: any unreadable module, incomplete tree walk or
 unusable built-in metadata keeps every candidate, and an orphan empty metadata
 file is not an inventory.

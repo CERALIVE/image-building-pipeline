@@ -311,7 +311,7 @@ def test_slot_firmware_follows_installed_and_builtin_consumers_and_preserves_roo
                     for path in ("ath11k/*/board.bin", "ath11k/**", "ath11k/../*",
                                  "ath11k//name*", "ath11k/board?.bin", "intel/*"):
                         try:
-                            image_verify.candidate_consumers(["ath11k"], [f"{path}\tother.ko"])
+                            image_verify.candidate_consumers({"ath11k": "directory"}, [f"{path}\tother.ko"])
                         except StreamError:
                             pass
                         else:
@@ -340,6 +340,107 @@ def test_slot_firmware_follows_installed_and_builtin_consumers_and_preserves_roo
                     assert "nvidia" not in omitted["retention_scan"]["present"]
                     altered["slots"][0].update(omitted)
                     reject_firmware_receipt(altered, expected, domain, "omitted referenced candidate after scanning")
+
+
+def test_tar_and_slot_firmware_agree_on_declaration_syntax_and_targets() -> None:
+    rom = "r8a779x_usb3_rom.mem"
+    # Each row supplies the declaration, package-owned file, its presence, and
+    # both verdicts. Directory retention is deliberately coarser than closure.
+    cases = [
+        (rom, rom, True, True, True),
+        ("r8a779x_usb3_*.mem", rom, True, True, True),
+        ("r8a779x_usb3_*.mem", rom, False, False, False),
+        ("r8a779x_usb3_*rom.*", rom, True, True, True),
+        ("r8a779x_usb3_*.mem", rom + ".xz", False, False, False),
+        ("r8a779x_usb3_*.mem", "unrelated.mem", False, True, True),
+        ("ath11k/board:*.bin", "ath11k/board:alpha.bin", True, True, True),
+        ("ath11k/hw2.0/*", "ath11k/hw2.0/board.bin", True, True, True),
+        ("ath11k/board alpha.bin", "ath11k/board alpha.bin", True, True, True),
+        ("ath11k/board*.bin", "ath11k/board0.bin.zst", True, True, True),
+        ("ath11k/board*.bin", "ath11k/board0.bin", False, False, True),
+        ("ath*/board.bin", "ath11k/board.bin", True, False, False),
+        ("ath11k/board**.bin", "ath11k/board.bin", True, False, False),
+        ("ath11k/board?.bin", "ath11k/board0.bin", True, False, False),
+        ("ath11k/board[0].bin", "ath11k/board0.bin", True, False, False),
+        ("ath11k/board\\*.bin", "ath11k/board.bin", True, False, False),
+        ("ath11k/board *.bin", "ath11k/board alpha.bin", True, False, False),
+        ("ath11k/../board.bin", "ath11k/board.bin", True, False, False),
+        ("ath11k//board.bin", "ath11k/board.bin", True, False, False),
+        # A basename wildcard must not cross a parent boundary or match a
+        # listed structural directory as though it were a package-owned file.
+        ("ath11k/*", "ath11k/hw2.0/board.bin", False, True, True),
+        ("board*.bin", "ath11k/board0.bin", False, True, True),
+    ]
+    failures = []
+    for declaration, owned, present, expect_tar, expect_slot in cases:
+        with tempfile.TemporaryDirectory() as temporary:
+            work = pathlib.Path(temporary)
+            root = work / "root"
+            firmware = root / "usr/lib/firmware"
+            modules = root / "usr/lib/modules/fixture"
+            modules.mkdir(parents=True)
+            (modules / "modules.builtin").write_text("kernel/drivers/fixture.ko\n")
+            (modules / "modules.builtin.modinfo").write_bytes(
+                f"fixture.file=drivers/fixture\0fixture.firmware={declaration}\0".encode())
+            claims = root / "var/lib/dpkg/info/armbian-firmware-full.list"
+            claims.parent.mkdir(parents=True)
+            parents = [str(p) for p in pathlib.PurePosixPath(owned).parents if p.parts]
+            if owned == rom + ".xz":
+                # A different package's merged-/lib claim still blocks removal.
+                claims.touch()
+                (claims.parent / "other-firmware.list").write_text(f"/lib/firmware/{owned}\n")
+            else:
+                claims.write_text("".join(f"/usr/lib/firmware/{path}\n" for path in [owned, *parents]))
+            for name in (*image_verify.FIRMWARE_FLOOR, *parents):
+                (firmware / name).mkdir(parents=True, exist_ok=True)
+            (firmware / "brcm/fixture.bin").touch()
+            (work / "mkosi").symlink_to(ROOT / "mkosi", target_is_directory=True)
+            (work / "manifests").mkdir()
+            (work / "manifests/rk3588-bluetooth-firmware-roots.txt").write_text(
+                "runtime-composed fixture brcm/fixture*.bin # fixture\n")
+            if present:
+                (firmware / owned).write_bytes(b"firmware")
+            params = {
+                "FIRMWARE_SWEEP_PREFIXES": "ath11k ath11k/hw2.0 unused",
+                "FIRMWARE_SWEEP_FILES": rom,
+                "FIRMWARE_PRESERVED_ROOTS": "",
+            }
+            if declaration == "board*.bin":
+                (firmware / "ath11k").rmdir()
+            if declaration == "ath11k/*":
+                (firmware / "ath11k/hw2.0").rmdir()
+            (root / "lib").symlink_to("usr/lib")
+            archive = work / "rootfs.tar"
+            with tarfile.open(archive, "w") as tar:
+                tar.add(root, arcname=".")
+            exceptions = work / "exceptions"
+            exceptions.touch()
+            closure = subprocess.run(
+                ["bash", str(ROOT / "lib/check-firmware-closure.sh"), str(archive), str(exceptions)],
+                capture_output=True, text=True, timeout=30)
+            try:
+                proof = image_verify.check_firmware(work, root, params, os.environ.copy(), False)
+                slot = True
+            except StreamError as error:
+                slot = False
+                proof_error = str(error)
+            if (closure.returncode == 0, slot) != (expect_tar, expect_slot):
+                failures.append((declaration, owned, present, closure.returncode,
+                                 closure.stderr.strip(), slot, proof if slot else proof_error))
+            if slot and expect_slot:
+                resolved = work / "resolved.json"
+                resolved.write_text(json.dumps(params))
+                resolved.chmod(0o600)
+                domain = image_vm.verified_firmware_policy(resolved, hashlib.sha256(resolved.read_bytes()).hexdigest())
+                receipt = {
+                    "schema": 1, "verified": True, "build_identity": asdict(IDENTITY), "artifacts": {},
+                    "slots": [proof | {"slot": label, "reserve": "fixture"} for label in ("rootfs_a", "rootfs_b")],
+                }
+                image_vm.validate_verification(receipt, IDENTITY, {}, [], domain)
+                if owned == rom and present:
+                    assert proof["candidate_consumers"][rom] == ["fixture"], declaration
+                    assert proof["retention_scan"]["candidate_rows"][rom] == [declaration + "\tfixture (built-in)"]
+    assert not failures, failures
 
 
 def reject_firmware_receipt(receipt: dict, modules: list[str], policy: tuple[dict[str, str], set[str]], case) -> None:
@@ -1901,6 +2002,24 @@ def assemble_image_payload(root: pathlib.Path) -> None:
             patch.object(vm, "IMAGE_SHA", hashlib.sha256(image).hexdigest()), \
             patch.object(vm, "run", run), patch.object(vm, "boot"):
         assert vm.main(vm.Cancellation()) == 0
+
+
+def test_generated_image_payload_imports_the_shared_firmware_matcher() -> None:
+    with tempfile.TemporaryDirectory() as temporary:
+        root = pathlib.Path(temporary)
+        assemble_image_payload(root)
+        child = """
+import sys
+sys.path.insert(0, sys.argv[1])
+from image_verify import candidate_consumers
+proof = candidate_consumers(
+    {"r8a779x_usb3_rom.mem": "file"},
+    ["r8a779x_usb3_*.mem\\tdriver (built-in)"],
+)
+assert proof == {"r8a779x_usb3_rom.mem": ["driver"]}, proof
+"""
+        subprocess.run([sys.executable, "-IB", "-c", child, str(root / "usr/local/lib/ceralive-kernel-runner")],
+                       cwd=root, check=True, timeout=30)
 
 
 def test_generated_image_payload_starts_mirror_and_reports_http_outcomes() -> None:

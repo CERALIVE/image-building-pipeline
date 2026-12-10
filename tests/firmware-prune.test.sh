@@ -146,6 +146,21 @@ printf 'r8a779x_usb3_rom.mem\n' >"${WORK}/refs-r8a"
 OUT="$(run_prune "${ROOT}" "${WORK}/refs-r8a")"
 check "yes" "$(present "${ROOT}" r8a779x_usb3_rom.mem)" "a referenced single FILE is refused too"
 
+ROOT="${WORK}/r8a-pattern"
+seed_root "${ROOT}"
+mkdir -p "${WORK}/mkosi-src/lib"
+cp "${PIPELINE_DIR}/lib/firmware_closure_paths.py" "${WORK}/mkosi-src/lib/"
+printf 'r8a779x_usb3_*.mem\n' >"${WORK}/refs-r8a-pattern"
+OUT="$(SRCDIR="${WORK}/mkosi-src" run_prune "${ROOT}" "${WORK}/refs-r8a-pattern")"
+check "yes" "$(present "${ROOT}" r8a779x_usb3_rom.mem)" "a basename wildcard protects a named file"
+check "no" "$(present "${ROOT}" qcom)" "a named-file wildcard does not inhibit unrelated pruning"
+
+seed_root "${ROOT}"
+printf 'r8a779x_usb3_**.mem\n' >"${WORK}/refs-invalid"
+OUT="$(SRCDIR="${WORK}/mkosi-src" run_prune "${ROOT}" "${WORK}/refs-invalid")"
+check "yes" "$(present "${ROOT}" r8a779x_usb3_rom.mem)" "an invalid pattern cannot authorize named-file deletion"
+check "yes" "$(present "${ROOT}" qcom)" "a failed declaration proof keeps unrelated candidates too"
+
 # Policy inputs must reach the real sweep, including nested prefixes.
 ROOT="${WORK}/policy"
 seed_root "${ROOT}"

@@ -17,7 +17,7 @@ import sys
 import tarfile
 import tempfile
 
-from firmware_closure_paths import ClosureError, FirmwareOwnership, dpkg_list_records, read_exceptions
+from firmware_closure_paths import ClosureError, FirmwareOwnership, package_firmware_paths, read_exceptions
 
 
 @dataclass(frozen=True, slots=True)
@@ -220,12 +220,9 @@ def check(artifact: Path, exceptions_file: Path) -> None:
         for name in lists:
             inventory = work / "package.list"
             tree.copy(name, inventory)
-            for path in dpkg_list_records(inventory.read_bytes(), name):
-                path = path.removeprefix("/")
-                if path.startswith("usr/lib/firmware/"):
-                    owned.add(path.removeprefix("usr/lib/firmware/"))
-                elif path.startswith("lib/firmware/"):
-                    legacy.add(path.removeprefix("lib/firmware/"))
+            paths, aliases = package_firmware_paths(inventory.read_bytes(), name)
+            owned.update(paths)
+            legacy.update(aliases)
         if legacy:
             tree.require_merged_lib()
         firmware = FirmwareOwnership.from_package_paths(owned | legacy)

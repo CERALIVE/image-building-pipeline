@@ -2,7 +2,7 @@
 
 import re
 from collections.abc import Set
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from fnmatch import fnmatchcase
 from pathlib import PurePosixPath
 from typing import NewType, Self
@@ -34,6 +34,34 @@ def firmware_name(value: str) -> FirmwareName:
     return FirmwareName(relative_path(value.removesuffix(".zst").removesuffix(".xz")))
 
 
+@dataclass(frozen=True, slots=True)
+class FirmwareReference:
+    path: str
+    pattern: bool = field(init=False)
+
+    def __post_init__(self) -> None:
+        pattern = "*" in self.path
+        if pattern:
+            parent, _, leaf = self.path.rpartition("/")
+            if "*" in parent or "**" in leaf or "\\" in self.path or " " in self.path:
+                raise ClosureError(f"invalid object path: {self.path!r}")
+        relative_path(self.path.replace("*", "x") if pattern else self.path)
+        object.__setattr__(self, "pattern", pattern)
+
+    def matches_file(self, target: str) -> bool:
+        if not self.pattern:
+            return self.path == target
+        parent, _, basename = self.path.rpartition("/")
+        directory, _, leaf = target.rpartition("/")
+        return directory == parent and fnmatchcase(leaf, basename)
+
+    def matches_candidate(self, name: str, *, directory: bool) -> bool:
+        if directory:
+            # Protect the whole prefix even when the referenced leaf never shipped.
+            return self.path == name or self.path.startswith(name + "/")
+        return self.matches_file(name)
+
+
 def read_exceptions(data: bytes) -> dict[str, str]:
     exceptions: dict[str, str] = {}
     for line in data.replace(b"\r\n", b"\n").decode().split("\n"):
@@ -60,6 +88,18 @@ def dpkg_list_records(data: bytes, name: str) -> list[str]:
     return text.split("\n")[:-1]
 
 
+def package_firmware_paths(data: bytes, name: str) -> tuple[set[str], set[str]]:
+    """Keep legacy claims separate so closure can check the /lib alias."""
+    paths, legacy = set(), set()
+    for path in dpkg_list_records(data, name):
+        path = path.removeprefix("/")
+        if path.startswith("usr/lib/firmware/"):
+            paths.add(path.removeprefix("usr/lib/firmware/"))
+        elif path.startswith("lib/firmware/"):
+            legacy.add(path.removeprefix("lib/firmware/"))
+    return paths, legacy
+
+
 @dataclass(frozen=True, slots=True)
 class FirmwareOwnership:
     shipped: frozenset[FirmwareName]
@@ -80,17 +120,7 @@ class FirmwareOwnership:
 
     def targets(self, ref: str) -> tuple[str, ...]:
         """Return exact runtime names; an empty tuple means never shipped."""
-        if "*" not in ref:
-            relative_path(ref)
+        declaration = FirmwareReference(ref)
+        if not declaration.pattern:
             return (ref,) if firmware_name(ref) in self.shipped else ()
-
-        parent, _, basename = ref.rpartition("/")
-        if "*" in parent or "**" in basename or "\\" in ref or " " in ref:
-            raise ClosureError(f"invalid object path: {ref!r}")
-        relative_path(ref.replace("*", "x"))
-        matches = []
-        for name in self.leaves:
-            directory, _, leaf = name.rpartition("/")
-            if directory == parent and fnmatchcase(leaf, basename):
-                matches.append(name)
-        return tuple(sorted(matches))
+        return tuple(sorted(name for name in self.leaves if declaration.matches_file(name)))

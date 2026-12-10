@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+from collections.abc import Mapping
 from dataclasses import asdict
 import hashlib
 import json
@@ -12,7 +13,13 @@ import re
 import runpy
 import stat
 import subprocess
+import sys
 import tarfile
+
+_LIB = Path(__file__).resolve().parents[2] / "lib"
+if (_LIB / "firmware_closure_paths.py").is_file():
+    sys.path.insert(0, str(_LIB))
+from firmware_closure_paths import ClosureError, FirmwareOwnership, FirmwareReference, package_firmware_paths
 
 from image_capsule import Capsule, digest_file
 from image_stream import Identity, StreamError, list_directory, listed_entry, retry_check, unique_object
@@ -139,22 +146,25 @@ def firmware_path(path: str) -> bool:
             and not {"", ".", ".."}.intersection(path.split("/")))
 
 
-def firmware_reference_path(path: str) -> bool:
-    """Allow the closure gate's basename stars in declarations, not object names."""
-    directory, _, basename = path.rpartition("/")
-    return "*" not in directory and "**" not in basename and firmware_path(path.replace("*", "x"))
+def firmware_reference(row: str) -> FirmwareReference:
+    try:
+        return FirmwareReference(row.partition("\t")[0])
+    except ClosureError as error:
+        raise StreamError("invalid candidate firmware reference") from error
 
 
-def candidate_consumers(candidates: list[str], references: list[str]) -> dict[str, list[str]]:
+def candidate_consumers(candidates: Mapping[str, str], references: list[str]) -> dict[str, list[str]]:
     """Project exact reader rows to the module names responsible for each candidate."""
     consumers: dict[str, set[str]] = {candidate: set() for candidate in candidates}
     for row in references:
-        path, _, owner = row.partition("\t")
+        ref = firmware_reference(row)
+        _, _, owner = row.partition("\t")
         leaf = owner.rsplit("/", 1)[-1]
         module = re.fullmatch(r"([A-Za-z0-9_-]+)\.ko(?:\.(?:xz|zst|gz))?", leaf)
         builtin = re.fullmatch(r"([A-Za-z0-9_]+(?::[A-Za-z0-9_]+)*) \(built-in\)", owner)
-        matched = [name for name in candidates if path == name or path.startswith(name + "/")]
-        if not firmware_reference_path(path) or not matched or not ((module and firmware_path(owner)) or builtin):
+        matched = [name for name, kind in candidates.items()
+                   if ref.matches_candidate(name, directory=kind == "directory")]
+        if not matched or not ((module and firmware_path(owner)) or builtin):
             raise StreamError("invalid candidate firmware reference")
         names = [module[1]] if module else builtin[1].split(":")
         for candidate in matched:
@@ -168,14 +178,25 @@ def check_nouveau_evidence(expected: bool, references: list[str]) -> None:
         raise StreamError("Nouveau firmware proof differs from the approved module inventory")
 
 
-def firmware_rows(refs: list[str], candidates: list[str]) -> list[str]:
+def firmware_rows(refs: list[str], candidates: Mapping[str, str]) -> list[str]:
     """Select the flat receipt rows directly from the reader output."""
     rows = []
     for row in refs:
-        path = row.partition("\t")[0]
-        if any(path == name or path.startswith(name + "/") for name in candidates):
+        ref = firmware_reference(row)
+        if any(ref.matches_candidate(name, directory=kind == "directory") for name, kind in candidates.items()):
             rows.append(row)
     return sorted(rows)
+
+
+def slot_firmware_ownership(info: Path) -> FirmwareOwnership:
+    """Read package claims from the slot, not from the tar verdict."""
+    owned: set[str] = set()
+    for name in list_directory(info):
+        if name.endswith(".list"):
+            paths, legacy = package_firmware_paths((info / name).read_bytes(), name)
+            # Count legacy claims conservatively; the tar gate verifies the merged /lib alias.
+            owned.update(paths | legacy)
+    return FirmwareOwnership.from_package_paths(owned)
 
 
 def check_firmware(source: Path, slot: Path, params: dict[str, str],
@@ -202,7 +223,7 @@ def check_firmware(source: Path, slot: Path, params: dict[str, str],
     owners = (slot / "var/lib/dpkg/info/armbian-firmware-full.list").read_text().splitlines()
     owned = {line.removeprefix("/usr/lib/firmware/").removesuffix(".zst").removesuffix(".xz")
              for line in owners if line.startswith("/usr/lib/firmware/")}
-    references = [(line.split("\t", 1)[0], line) for line in refs]
+    references = [(firmware_reference(line), line) for line in refs]
     # The existing RK3588 retention floor includes Marvell and six populated
     # roots. The registry may also protect roots not shipped by this archive.
     retained = set(FIRMWARE_FLOOR)
@@ -219,19 +240,20 @@ def check_firmware(source: Path, slot: Path, params: dict[str, str],
     removed = set()
     sweep_rows = {}
     candidate_types = {}
-    prefixes = set(params["FIRMWARE_SWEEP_PREFIXES"].split())
-    candidates = (params["FIRMWARE_SWEEP_PREFIXES"] + " " + params["FIRMWARE_SWEEP_FILES"]).split()
-    for name in candidates:
-        matched = [(path, line) for path, line in references if path == name or path.startswith(name + "/")]
+    candidates = (dict.fromkeys(params["FIRMWARE_SWEEP_PREFIXES"].split(), "directory")
+                  | dict.fromkeys(params["FIRMWARE_SWEEP_FILES"].split(), "file"))
+    slot_ownership = None
+    for name, expected in candidates.items():
+        directory = expected == "directory"
+        matched = [(ref, line) for ref, line in references if ref.matches_candidate(name, directory=directory)]
         sweep_rows[name] = sorted(line for _, line in matched)
-        runtime = any(path == name or path.startswith(name + "/") for path in bluetooth)
+        runtime = any(path == name or (directory and path.startswith(name + "/")) for path in bluetooth)
         info = listed_entry(firmware, name)
         present = info is not None
         decisions[name] = present
         if info is not None:
             kind = ("directory" if stat.S_ISDIR(info.st_mode)
                     else "file" if stat.S_ISREG(info.st_mode) else "other")
-            expected = "directory" if name in prefixes else "file"
             if kind != expected:
                 raise StreamError(f"retained firmware candidate is not a {expected}: {name}")
             candidate_types[name] = kind
@@ -239,19 +261,26 @@ def check_firmware(source: Path, slot: Path, params: dict[str, str],
                 raise StreamError(f"firmware sweep left an unreferenced candidate: {name}")
             retained.add(name)
         else:
-            # The sweep protects the whole candidate, even if the particular
-            # requested file was never packaged.
-            if runtime or (matched and any(path == name or path.startswith(name + "/") for path in owned)):
+            required = False
+            if matched:
+                if directory:
+                    # Protect the prefix even if the particular requested leaf never shipped.
+                    required = any(path == name or path.startswith(name + "/") for path in owned)
+                else:
+                    if slot_ownership is None:
+                        slot_ownership = slot_firmware_ownership(slot / "var/lib/dpkg/info")
+                    required = any(name in slot_ownership.targets(ref.path) for ref, _ in matched)
+            if runtime or required:
                 raise StreamError(f"firmware sweep removed a referenced candidate: {name}")
             removed.add(name)
-    consumers = {name: candidate_consumers([name], rows)[name] for name, rows in sweep_rows.items()}
+    consumers = {name: candidate_consumers({name: candidates[name]}, rows)[name] for name, rows in sweep_rows.items()}
     evidence = firmware_rows(refs, candidates)
     check_nouveau_evidence(nouveau_present, evidence)
     return {"removed": sorted(removed), "retained": sorted(retained), "firmware_references": evidence,
             "candidate_consumers": consumers, "nouveau_present": nouveau_present,
             "examined_firmware_references": len(refs), "examined_modules": modules,
             "retention_scan": {"candidate_rows": sweep_rows, "present": decisions, "candidate_types": candidate_types,
-                               "examined_firmware_references": len({row for _, row in references})}}
+                               "examined_firmware_references": len(set(refs))}}
 
 
 def kernel_receipt(kernel: tuple[str, str, str], digest: str) -> dict[str, str]:

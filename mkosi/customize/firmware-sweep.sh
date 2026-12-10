@@ -115,21 +115,14 @@ firmware_sweep_module_refs() (
   printf '%s' "${refs}" | awk 'NF' | sort -u
 )
 
-firmware_sweep_blocker() {
-  local name="$1" refs="$2" ref module
+firmware_sweep_bluetooth_blocker() {
+  local name="$1" kind="$2" ref
   for ref in "${BT_FW_OBJECTS[@]}"; do
-    if [[ "${ref}" == "${name}" || "${ref}" == "${name}/"* ]]; then
+    if [[ "${ref}" == "${name}" || ( "${kind}" == directory && "${ref}" == "${name}/"* ) ]]; then
       printf 'Bluetooth closure: %s' "${ref}"
       return 0
     fi
   done
-  while IFS=$'\t' read -r ref module; do
-    [[ -n "${ref}" ]] || continue
-    if [[ "${ref}" == "${name}" || "${ref}" == "${name}/"* ]]; then
-      printf '%s: %s' "${module}" "${ref}"
-      return 0
-    fi
-  done <<<"${refs}"
 }
 
 firmware_sweep() {
@@ -169,11 +162,38 @@ firmware_sweep() {
     return 0
   fi
 
+  local matcher blockers blocked
+  if [[ -n "${SRCDIR:-}" ]]; then
+    matcher="${SRCDIR}/lib"
+  else
+    matcher="$(dirname -- "${BASH_SOURCE[0]}")/../../lib"
+  fi
+  if ! blockers="$(python3 -IB -c '
+import sys
+sys.path.insert(0, sys.argv[1])
+from firmware_closure_paths import FirmwareReference
+rows = [line.rstrip("\n").split("\t", 1) for line in sys.stdin if line != "\n"]
+references = [(FirmwareReference(path), owner) for path, owner in rows]
+candidates = int(sys.argv[2])
+for ix, name in enumerate(sys.argv[3:]):
+    for ref, owner in references:
+        if ref.matches_candidate(name, directory=ix < candidates):
+            print(f"{name}\t{owner}: {ref.path}")
+            break
+' "${matcher}" "${#candidates[@]}" "${candidates[@]}" "${candidate_files[@]}" <<<"${refs}")"; then
+    log "WARNING: firmware declarations could not be matched — NOTHING is pruned"
+    return 0
+  fi
+  local -A driver_blockers=()
+  while IFS=$'\t' read -r name blocked; do
+    [[ -n "${name}" ]] && driver_blockers["${name}"]="${blocked}"
+  done <<<"${blockers}"
+
   local -a pruned=() kept=()
-  local name blocked
   for name in "${candidates[@]}"; do
     [[ -e "${fw}/${name}" ]] || continue
-    blocked="$(firmware_sweep_blocker "${name}" "${refs}")"
+    blocked="$(firmware_sweep_bluetooth_blocker "${name}" directory)"
+    blocked="${blocked:-${driver_blockers[${name}]:-}}"
     if [[ -n "${blocked}" ]]; then
       kept+=("${name} (referenced by an installed module: ${blocked})")
       continue
@@ -183,7 +203,8 @@ firmware_sweep() {
   done
   for name in "${candidate_files[@]}"; do
     [[ -e "${fw}/${name}" ]] || continue
-    blocked="$(firmware_sweep_blocker "${name}" "${refs}")"
+    blocked="$(firmware_sweep_bluetooth_blocker "${name}" file)"
+    blocked="${blocked:-${driver_blockers[${name}]:-}}"
     if [[ -n "${blocked}" ]]; then
       kept+=("${name} (referenced by an installed module: ${blocked})")
       continue

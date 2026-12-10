@@ -361,6 +361,7 @@ run_mkosi_build() {
   mkdir -p "${MKOSI_DIR}/lib/fetch"
   cp "${HERE}/fetch-debs-auth.sh" "${MKOSI_DIR}/lib/fetch-debs-auth.sh"
   cp "${HERE}/fetch/index.sh" "${MKOSI_DIR}/lib/fetch/index.sh"
+  cp "${HERE}/firmware_closure_paths.py" "${MKOSI_DIR}/lib/firmware_closure_paths.py"
 
   # Per-board, per-privilege-domain mkosi cache leaf (paths.sh::
   # ceralive_mkosi_cache_domain), computed HERE — before env_names — so it can be

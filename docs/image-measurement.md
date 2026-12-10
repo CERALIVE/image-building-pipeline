@@ -31,6 +31,8 @@ base installs the managed mirror's five files under
 the provisioned Python, Bash, GnuPG and system utilities with the capsule's
 inventory, trust policy and digest-named metadata. An approved older source
 bundle still supplies the build, but the base supplies the mirror.
+The image-profile base also installs `firmware_closure_paths.py` alongside
+`image_verify.py`; the verifier does not import the matcher from the capsule.
 The existing SHA-verified cloud image and create-only publication remain in
 use. This **trusted preparation** has networking for public tools; it installs
 no Actions runner. Do not start Docker Desktop for preparation. `build-base`
@@ -932,11 +934,17 @@ from the reader output and reports the removed and retained sets and scan count.
 The consumer map comes from the retention rows, not the emitted rows. The host
 requires exact agreement on candidate rows, consumers, paths and count, including
 a positive count when no references match candidates.
-Driver declarations keep their literal `*` basename patterns in both views.
-The verifier and host use the literal candidate prefix to attribute the
-consumer; the tar's firmware closure gate checks the concrete package-owned
-targets. Patterns are not allowed in candidate names, module paths or reference
-directory components.
+The tar gate, build sweep, verifier, and host share the declaration grammar and
+basename matching. Both receipt views preserve the original declaration. A
+directory candidate still protects its entire prefix, even for a declaration
+whose exact leaf was never shipped. A named-file candidate matches the concrete
+policy name, including when a declaration selects it with a basename pattern.
+The slot verifier reads its own dpkg claims when checking removal of a referenced
+named file. It independently checks candidate presence and type, Bluetooth
+requirements and preserved roots; the tar gate separately requires each
+package-owned target to exist, with its compression and exception rules.
+Patterns are not allowed in candidate names, module paths or reference directory
+components.
 
 | Firmware fact | First source | Host cross-check |
 |---|---|---|
