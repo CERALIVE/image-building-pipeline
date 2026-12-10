@@ -1,11 +1,14 @@
 """Parse firmware names and select targets using dpkg ownership, not filesystem state."""
 
+import os
 import re
+import stat
 from collections.abc import Callable, Iterable, Mapping, Set
 from dataclasses import dataclass, field
 from enum import Enum
 from fnmatch import fnmatchcase
-from pathlib import PurePosixPath
+from functools import cache
+from pathlib import Path, PurePosixPath
 from typing import NewType, Self
 
 
@@ -31,7 +34,17 @@ class RootfsPaths:
     entry: Callable[[str], Entry]
     children: Callable[[str], Iterable[str]]
 
-    def resolve(self, name: str) -> str:
+    def literal_entry(self, name: str) -> Entry | None:
+        """A sweep may unlink a leaf, but must not traverse a linked parent."""
+        parent = name.rpartition("/")[0]
+        try:
+            if self.resolve(parent) != parent or not self.entry(parent).directory:
+                raise ClosureError(f"non-directory or linked sweep parent: {name}")
+            return self.entry(name)
+        except FileNotFoundError:
+            return None
+
+    def resolve(self, name: str, trace: set[str] | None = None) -> str:
         """Resolve absolute links inside the observed rootfs, not against the host."""
         pending = name.split("/")
         parts: list[str] = []
@@ -48,6 +61,8 @@ class RootfsPaths:
             parts.append(part)
             current = "/".join(parts)
             entry = self.entry(current)
+            if trace is not None:
+                trace.add(current)
             if entry.link is not None:
                 links += 1
                 if links > 40:
@@ -98,6 +113,28 @@ class RootfsPaths:
         raise ClosureError("legacy firmware ownership requires a merged /lib alias")
 
 
+def directory_paths(
+    root: Path, names: Callable[[Path], Iterable[str]] = os.listdir,
+) -> RootfsPaths:
+    """Observe directory entries without following the observed leaf."""
+    @cache
+    def children(name: str) -> frozenset[str]:
+        return frozenset(names(root / name))
+
+    @cache
+    def entry(name: str) -> Entry:
+        if name:
+            parent, _, leaf = name.rpartition("/")
+            if leaf not in children(parent):
+                raise FileNotFoundError(name)
+        path = root / name
+        mode = path.lstat().st_mode
+        return Entry(directory=stat.S_ISDIR(mode), regular=stat.S_ISREG(mode),
+                     link=os.readlink(path) if stat.S_ISLNK(mode) else None)
+
+    return RootfsPaths(entry, children)
+
+
 def relative_path(value: str) -> str:
     """Require an exact relative object name, without patterns or traversal."""
     if (
@@ -142,7 +179,7 @@ class FirmwareReference:
         if directory:
             # Protect the whole prefix even when the referenced leaf never shipped.
             return self.path == name or self.path.startswith(name + "/")
-        return self.matches_file(name)
+        return self.matches_file(name) or (not self.pattern and self.path in representations(name))
 
 
 def read_exceptions(data: bytes) -> dict[str, str]:
@@ -231,12 +268,73 @@ class TargetState(Enum):
     MISSING = "missing"
 
 
-def firmware_target(
-    paths: RootfsPaths, name: str, *, required: bool, exceptions: Mapping[str, str],
-) -> TargetState:
-    """Decide an exact runtime target, after ownership selects that target."""
-    if any(paths.regular(f"{FIRMWARE_ROOT}/{name}{suffix}") for suffix in FIRMWARE_SUFFIXES):
-        return TargetState.PRESENT
-    if not required:
-        return TargetState.UNOWNED
-    return TargetState.EXCEPTED if name in exceptions else TargetState.MISSING
+def representations(name: str, *, directory: bool = False) -> tuple[str, ...]:
+    return (name,) if directory else tuple(name + suffix for suffix in FIRMWARE_SUFFIXES)
+
+
+def firmware_backing_paths(paths: RootfsPaths, references: Iterable[FirmwareReference]) -> set[str]:
+    """Keep links and backing files a declared target resolves through, even across candidates."""
+    def targets(ref: FirmwareReference) -> Iterable[str]:
+        if not ref.pattern:
+            return (ref.path,)
+        parent = ref.path.rpartition("/")[0]
+        try:
+            resolved = paths.resolve(f"{FIRMWARE_ROOT}/{parent}")
+            if not paths.entry(resolved).directory:
+                return ()
+        except FileNotFoundError:
+            return ()
+        names = (firmware_name(f"{parent}/{leaf}" if parent else leaf) for leaf in paths.children(resolved))
+        return {name for name in names if ref.matches_file(name)}
+
+    protected: set[str] = set()
+    for ref in references:
+        for name in targets(ref):
+            for member in representations(name):
+                trace: set[str] = set()
+                try:
+                    resolved = paths.resolve(f"{FIRMWARE_ROOT}/{member}", trace)
+                    if paths.entry(resolved).regular:
+                        protected.update(
+                            path.removeprefix(FIRMWARE_ROOT + "/")
+                            for path in trace if path.startswith(FIRMWARE_ROOT + "/")
+                        )
+                except FileNotFoundError:
+                    continue
+    return protected
+
+
+@dataclass(frozen=True, slots=True)
+class CandidateDecision:
+    members: tuple[str, ...]
+    keep: bool
+    state: TargetState
+
+
+def firmware_candidate(
+    paths: RootfsPaths, name: str, *, directory: bool = False,
+    references: Iterable[FirmwareReference] = (), protected: Iterable[str] = (),
+    required: Iterable[str] = (), exceptions: Mapping[str, str] | None = None,
+) -> CandidateDecision:
+    """Plan retention and check the selected runtime targets using the same representations."""
+    relative_path(name)
+    members = representations(name, directory=directory)
+    required = tuple(required)
+    keep = bool(required) or any(ref.matches_candidate(name, directory=directory) for ref in references) or any(
+        path in members or (directory and path.startswith(name + "/")) for path in protected
+    )
+
+    def present(target: str) -> bool:
+        if directory:
+            node = paths.literal_entry(f"{FIRMWARE_ROOT}/{target}")
+            return node is not None and node.directory
+        return any(paths.regular(f"{FIRMWARE_ROOT}/{path}") for path in representations(target))
+
+    missing = {target for target in required if not present(target)}
+    if missing - (exceptions or {}).keys():
+        state = TargetState.MISSING
+    elif present(name) or set(required) - missing:
+        state = TargetState.PRESENT
+    else:
+        state = TargetState.EXCEPTED if missing else TargetState.UNOWNED
+    return CandidateDecision(members, keep, state)

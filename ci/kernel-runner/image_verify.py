@@ -5,7 +5,6 @@ from __future__ import annotations
 from contextlib import contextmanager
 from collections.abc import Mapping
 from dataclasses import asdict
-from functools import cache
 import hashlib
 import json
 import os
@@ -21,8 +20,8 @@ _LIB = Path(__file__).resolve().parents[2] / "lib"
 if (_LIB / "firmware_closure_paths.py").is_file():
     sys.path.insert(0, str(_LIB))
 from firmware_closure_paths import (
-    ClosureError, Entry, FirmwareReference, RootfsPaths, TargetState,
-    firmware_ownership, firmware_target, read_exceptions,
+    ClosureError, FIRMWARE_ROOT, FirmwareReference, TargetState,
+    directory_paths, firmware_backing_paths, firmware_candidate, firmware_ownership, read_exceptions, representations,
 )
 
 from image_capsule import Capsule, digest_file
@@ -192,26 +191,6 @@ def firmware_rows(refs: list[str], candidates: Mapping[str, str]) -> list[str]:
     return sorted(rows)
 
 
-def mounted_paths(slot: Path) -> RootfsPaths:
-    """Observe the immutable mount directly; the shared resolver follows the links."""
-    @cache
-    def children(name: str) -> frozenset[str]:
-        return frozenset(list_directory(slot / name))
-
-    @cache
-    def entry(name: str) -> Entry:
-        if name:
-            parent, _, leaf = name.rpartition("/")
-            if leaf not in children(parent):
-                raise FileNotFoundError(name)
-        path = slot / name
-        mode = path.lstat().st_mode
-        return Entry(directory=stat.S_ISDIR(mode), regular=stat.S_ISREG(mode),
-                     link=os.readlink(path) if stat.S_ISLNK(mode) else None)
-
-    return RootfsPaths(entry, children)
-
-
 def check_firmware(source: Path, slot: Path, params: dict[str, str],
                    env: dict[str, str], nouveau_present: bool) -> dict:
     """Check sweep results; the tar closure gate checks individual firmware objects."""
@@ -255,7 +234,15 @@ def check_firmware(source: Path, slot: Path, params: dict[str, str],
     candidate_types = {}
     candidates = (dict.fromkeys(params["FIRMWARE_SWEEP_PREFIXES"].split(), "directory")
                   | dict.fromkeys(params["FIRMWARE_SWEEP_FILES"].split(), "file"))
-    paths = mounted_paths(slot)
+    paths = directory_paths(slot, list_directory)
+    try:
+        for name, expected in candidates.items():
+            literal = paths.literal_entry(f"{FIRMWARE_ROOT}/{name}")
+            if literal is not None and not (literal.directory if expected == "directory" else literal.regular):
+                raise StreamError(f"retained firmware candidate is not a {expected}: {name}")
+        protected = set(bluetooth) | firmware_backing_paths(paths, (ref for ref, _ in references))
+    except ClosureError as error:
+        raise StreamError(str(error)) from error
     slot_ownership = None
     exceptions = None
 
@@ -270,35 +257,35 @@ def check_firmware(source: Path, slot: Path, params: dict[str, str],
         directory = expected == "directory"
         matched = [(ref, line) for ref, line in references if ref.matches_candidate(name, directory=directory)]
         sweep_rows[name] = sorted(line for _, line in matched)
-        runtime = any(path == name or (directory and path.startswith(name + "/")) for path in bluetooth)
-        info = listed_entry(firmware, name)
-        if info is not None:
-            if not (stat.S_ISDIR if directory else stat.S_ISREG)(info.st_mode):
-                raise StreamError(f"retained firmware candidate is not a {expected}: {name}")
-        if directory:
-            present = info is not None
-            required = matched and any(path == name or path.startswith(name + "/") for path in owned)
-        else:
-            try:
+        try:
+            required: set[str] = set()
+            if directory:
+                if matched and any(path == name or path.startswith(name + "/") for path in owned):
+                    required.add(name)
+            else:
                 if matched and slot_ownership is None:
                     slot_ownership = firmware_ownership(paths, read_package_list)
                     exceptions = read_exceptions((source / "manifests/firmware-closure-exceptions.txt").read_bytes())
-                selected = slot_ownership is not None and any(
-                    name in slot_ownership.targets(ref.path) for ref, _ in matched)
-                state = firmware_target(paths, name, required=selected, exceptions=exceptions or {})
-            except ClosureError as error:
-                raise StreamError(str(error)) from error
-            present = state is TargetState.PRESENT
-            required = state is TargetState.MISSING
+                if slot_ownership is not None:
+                    members = representations(name)
+                    required.update(target for ref, _ in matched for target in slot_ownership.targets(ref.path)
+                                    if target in members)
+            decision = firmware_candidate(
+                paths, name, directory=directory, references=(ref for ref, _ in matched),
+                protected=protected, required=required, exceptions=None if directory else exceptions,
+            )
+        except ClosureError as error:
+            raise StreamError(str(error)) from error
+        if decision.state is TargetState.MISSING:
+            raise StreamError(f"firmware sweep removed a referenced candidate: {name}")
+        present = decision.state is TargetState.PRESENT
         decisions[name] = present
         if present:
             candidate_types[name] = expected
-            if not matched and not runtime:
+            if not decision.keep:
                 raise StreamError(f"firmware sweep left an unreferenced candidate: {name}")
             retained.add(name)
         else:
-            if runtime or required:
-                raise StreamError(f"firmware sweep removed a referenced candidate: {name}")
             removed.add(name)
     consumers = {name: candidate_consumers({name: candidates[name]}, rows)[name] for name, rows in sweep_rows.items()}
     evidence = firmware_rows(refs, candidates)

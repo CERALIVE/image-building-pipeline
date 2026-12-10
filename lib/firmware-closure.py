@@ -17,7 +17,7 @@ import tarfile
 import tempfile
 
 from firmware_closure_paths import (
-    ClosureError, Entry, RootfsPaths, TargetState, firmware_ownership, firmware_target, read_exceptions,
+    ClosureError, Entry, RootfsPaths, TargetState, firmware_candidate, firmware_ownership, read_exceptions,
 )
 
 
@@ -160,7 +160,7 @@ def check(artifact: Path, exceptions_file: Path) -> None:
                 never_shipped += 1
                 print(f"firmware closure: never-shipped {module}: {ref}")
             for target in targets:
-                state = firmware_target(tree.paths, target, required=True, exceptions=exceptions)
+                state = firmware_candidate(tree.paths, target, required=(target,), exceptions=exceptions).state
                 if state is TargetState.EXCEPTED:
                     print(f"firmware closure: exception {module}: {target}: {exceptions[target]}")
                 elif state is TargetState.MISSING:

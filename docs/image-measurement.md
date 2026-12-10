@@ -939,15 +939,22 @@ declaration refers to the prefix and the Armbian firmware package owns anything
 under it, even when the particular requested leaf never shipped. Bluetooth can
 also block removal independently of package ownership.
 
-The tar gate and slot verifier use the same dpkg ownership parser, merged-`/lib`
-check, rooted link resolver and concrete target decision. An owned runtime name
-is present if its plain, `.zst` or `.xz` representation resolves to a regular
-file. Otherwise it is missing unless listed as an exception. The tar gate
-checks all owned targets in the tar. The verifier uses the mounted slot's own
-records and files for referenced named-file sweep candidates; it does not trust
-the tar verdict as evidence of presence. The tar gate does not require unowned
-targets. A slot still observes them so a present candidate without a driver or
-Bluetooth consumer can be rejected as a sweep leftover.
+The build sweep, tar gate and slot verifier use the same candidate decision.
+It enumerates the plain, `.zst` and `.xz` representations of a named file, or
+the one prefix of a directory candidate. The sweep removes every installed
+representation of an unused file candidate, without following links during
+deletion. It keeps the paths that a driver or Bluetooth needs, including
+backing files reached through rooted driver links in another candidate.
+
+The tar gate and slot verifier use the same dpkg ownership parser and
+merged-`/lib` check. An owned runtime target is present if one of its supported
+representations resolves to a regular file. Otherwise it is missing unless
+listed as an exception. The tar gate checks all owned targets in the tar.
+The verifier uses the mounted slot's own records and files for referenced
+named-file sweep candidates; it does not trust the tar verdict as evidence
+of presence. The tar gate does not require unowned targets. A slot still
+observes them, so a present candidate without a driver, backing link or
+Bluetooth use can be rejected as a sweep leftover.
 
 The verifier separately checks the type of the literal policy path without
 following links: an existing named-file node must itself be regular, and a

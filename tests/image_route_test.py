@@ -537,6 +537,125 @@ def test_named_firmware_presence_matches_tar_across_representations() -> None:
     assert not failures, (f"{len(failures)}/{count} target decisions disagree", failures[:12])
 
 
+def test_firmware_sweep_output_passes_both_gates() -> None:
+    closure = runpy.run_path(str(ROOT / "lib/firmware-closure.py"))
+    failures = []
+    forms = ("literal", "wildcard", "punctuation", "stored-name")
+    cases = list(product(forms, ("", ".xz", ".zst"), ("regular", "link", "cross-candidate"), (False, True),
+                         (False, True), (False, True)))
+    controls = 0
+    with tempfile.TemporaryDirectory() as temporary:
+        work = pathlib.Path(temporary)
+        (work / "mkosi").symlink_to(ROOT / "mkosi", target_is_directory=True)
+        manifests = work / "manifests"
+        manifests.mkdir()
+        bluetooth = manifests / "rk3588-bluetooth-firmware-roots.txt"
+        bluetooth.write_text("runtime-composed fixture brcm/fixture*.bin # fixture\n")
+        exceptions = manifests / "firmware-closure-exceptions.txt"
+        exceptions.touch()
+        archive = work / "rootfs.tar"
+        for index, case in enumerate(cases):
+            form, suffix, shape, owned, consumed, directory = case
+            root = work / str(index)
+            firmware = root / "usr/lib/firmware"
+            for name in image_verify.FIRMWARE_FLOOR:
+                (firmware / name).mkdir(parents=True, exist_ok=True)
+            (firmware / "brcm/fixture.bin").touch()
+            (root / "lib").symlink_to("usr/lib")
+            modules = root / "usr/lib/modules/fixture"
+            modules.mkdir(parents=True)
+            (modules / "modules.builtin").write_text("kernel/drivers/fixture.ko\n")
+            logical = "board+,alpha.bin" if form == "punctuation" else "r8a779x_usb3_rom.mem"
+            name = ("ath11k/" if directory else "") + logical
+            installed = firmware / (name + suffix)
+            installed.parent.mkdir(parents=True, exist_ok=True)
+            if shape != "regular":
+                backing = firmware / "backing"
+                backing.mkdir()
+                (backing / "blob").write_bytes(b"firmware")
+                (backing / "relay").symlink_to("/usr/lib/firmware/backing/blob")
+                installed.symlink_to(os.path.relpath(backing / "relay", installed.parent))
+            else:
+                installed.write_bytes(b"firmware")
+            claims = root / "var/lib/dpkg/info/armbian-firmware-full.list"
+            claims.parent.mkdir(parents=True)
+            claims.write_text(f"/usr/lib/firmware/{name}{suffix}\n" if owned else "")
+            ref = name
+            if form in {"wildcard", "punctuation"}:
+                ref = name.replace("rom.mem", "*.mem").replace("alpha.bin", "*.bin")
+            if form == "stored-name":
+                ref += suffix
+            if not consumed:
+                ref = f"unrelated/{ref}"
+            (modules / "modules.builtin.modinfo").write_bytes(
+                f"fixture.file=drivers/fixture\0fixture.firmware={ref}\0".encode())
+            candidate = "ath11k" if directory else name
+            params = {
+                "FIRMWARE_SWEEP_PREFIXES": "ath11k" if directory else "unused",
+                "FIRMWARE_SWEEP_FILES": "" if directory else name,
+                "FIRMWARE_PRESERVED_ROOTS": "brcm",
+            }
+            if shape == "cross-candidate":
+                params["FIRMWARE_SWEEP_PREFIXES"] += " backing"
+            env = os.environ | params
+            sweep = subprocess.run(
+                ["bash", "-euo", "pipefail", "-c",
+                 'log() { printf "%s\\n" "$*"; }; source "$1"; source "$2"; '
+                 'bluetooth_firmware_load "$3"; bluetooth_firmware_snapshot "$4/usr/lib/firmware"; '
+                 'firmware_sweep "$4"', "_", str(ROOT / "mkosi/customize/firmware-sweep.sh"),
+                 str(ROOT / "mkosi/customize/bluetooth-firmware.sh"), str(bluetooth), str(root)],
+                env=env, capture_output=True, text=True, timeout=30)
+
+            def verdicts() -> tuple[bool, str]:
+                with tarfile.open(archive, "w") as tar:
+                    tar.add(root, arcname=".")
+                with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                    try:
+                        closure["check"](archive, exceptions)
+                        tar_ok = True
+                    except closure["ClosureError"]:
+                        tar_ok = False
+                try:
+                    proof = image_verify.check_firmware(work, root, params, env, False)
+                except StreamError as error:
+                    return tar_ok, str(error)
+                return tar_ok, "retained" if candidate in proof["retained"] else "removed"
+
+            accepted = verdicts()
+            expected_slot = "retained" if consumed else "removed"
+            if consumed and shape != "regular" and not suffix and not directory:
+                # Intentionally invalid: a literal file candidate must itself be regular.
+                expected_slot = f"retained firmware candidate is not a file: {candidate}"
+            missing_backing = shape == "cross-candidate" and (firmware / "backing").is_dir() != consumed
+            if (sweep.returncode or os.path.lexists(installed) != consumed or missing_backing
+                    or accepted != (True, expected_slot)):
+                failures.append((case, sweep.returncode, os.path.lexists(installed), accepted,
+                                 (True, expected_slot), sweep.stderr.strip()))
+                continue
+            if consumed and owned and expected_slot == "retained":
+                installed.unlink()
+                controls += 1
+                corrupt = verdicts()
+                if shape == "cross-candidate":
+                    expected_corrupt = (False, "firmware sweep left an unreferenced candidate: backing")
+                elif directory:
+                    # Directory retention is intentionally coarser than tar leaf closure.
+                    expected_corrupt = (False, "retained")
+                else:
+                    expected_corrupt = (False, f"firmware sweep removed a referenced candidate: {candidate}")
+                if corrupt != expected_corrupt:
+                    failures.append((case, "deleted required target", corrupt, expected_corrupt))
+            elif not consumed:
+                installed.parent.mkdir(parents=True, exist_ok=True)
+                installed.write_bytes(b"reinserted unused firmware")
+                controls += 1
+                corrupt = verdicts()
+                if corrupt != (True, f"firmware sweep left an unreferenced candidate: {candidate}"):
+                    failures.append((case, "reinserted unused target", corrupt))
+    assert not failures, (len(failures), len(cases), failures[:12])
+    print(f"firmware sweep → tar → slot: {len(cases)} cases, {controls} post-sweep corruption controls")
+
+
 def reject_firmware_receipt(receipt: dict, modules: list[str], policy: tuple[dict[str, str], set[str]], case) -> None:
     try:
         image_vm.validate_verification(receipt, IDENTITY, {}, modules, policy)

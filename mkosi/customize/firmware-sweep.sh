@@ -115,16 +115,6 @@ firmware_sweep_module_refs() (
   printf '%s' "${refs}" | awk 'NF' | sort -u
 )
 
-firmware_sweep_bluetooth_blocker() {
-  local name="$1" kind="$2" ref
-  for ref in "${BT_FW_OBJECTS[@]}"; do
-    if [[ "${ref}" == "${name}" || ( "${kind}" == directory && "${ref}" == "${name}/"* ) ]]; then
-      printf 'Bluetooth closure: %s' "${ref}"
-      return 0
-    fi
-  done
-}
-
 firmware_sweep() {
   local root="${1:?firmware root is required}"
   local fw="${root}/usr/lib/firmware"
@@ -162,57 +152,66 @@ firmware_sweep() {
     return 0
   fi
 
-  local matcher blockers blocked
+  local matcher plan action member detail
   if [[ -n "${SRCDIR:-}" ]]; then
     matcher="${SRCDIR}/lib"
   else
     matcher="$(dirname -- "${BASH_SOURCE[0]}")/../../lib"
   fi
-  if ! blockers="$(python3 -IB -c '
+  if ! plan="$(python3 -IB -c '
 import sys
+from pathlib import Path
 sys.path.insert(0, sys.argv[1])
-from firmware_closure_paths import FirmwareReference
+from firmware_closure_paths import (
+    ClosureError, FIRMWARE_ROOT, FirmwareReference, directory_paths, firmware_backing_paths, firmware_candidate,
+)
+paths = directory_paths(Path(sys.argv[2]))
+prefixes, count = map(int, sys.argv[3:5])
+policy, protected = sys.argv[5:5 + count], sys.argv[5 + count:]
 rows = [line.rstrip("\n").split("\t", 1) for line in sys.stdin if line != "\n"]
 references = [(FirmwareReference(path), owner) for path, owner in rows]
-candidates = int(sys.argv[2])
-for ix, name in enumerate(sys.argv[3:]):
-    for ref, owner in references:
-        if ref.matches_candidate(name, directory=ix < candidates):
-            print(f"{name}\t{owner}: {ref.path}")
-            break
-' "${matcher}" "${#candidates[@]}" "${candidates[@]}" "${candidate_files[@]}" <<<"${refs}")"; then
+protected = set(protected) | firmware_backing_paths(paths, (ref for ref, _ in references))
+for ix, name in enumerate(policy):
+    directory = ix < prefixes
+    matched = [(ref, owner) for ref, owner in references if ref.matches_candidate(name, directory=directory)]
+    decision = firmware_candidate(paths, name, directory=directory,
+                                  references=(ref for ref, _ in matched), protected=protected)
+    observed = [(path, paths.literal_entry(f"{FIRMWARE_ROOT}/{path}")) for path in decision.members]
+    if not any(entry is not None for _, entry in observed):
+        continue
+    if decision.keep:
+        if matched:
+            ref, owner = matched[0]
+            print(f"keep\t{name}\t{owner}: {ref.path}")
+        else:
+            print(f"keep\t{name}\tfirmware link or Bluetooth closure")
+        continue
+    for path, entry in observed:
+        if entry is None:
+            continue
+        if entry.directory and not directory:
+            raise ClosureError(f"file candidate representation is a directory: {path}")
+        action = "tree" if entry.directory else "file"
+        print(f"{action}\t{path}\t{name}")
+' "${matcher}" "${root}" "${#candidates[@]}" "$(( ${#candidates[@]} + ${#candidate_files[@]} ))" \
+      "${candidates[@]}" "${candidate_files[@]}" "${BT_FW_OBJECTS[@]}" <<<"${refs}")"; then
     log "WARNING: firmware declarations could not be matched — NOTHING is pruned"
     return 0
   fi
-  local -A driver_blockers=()
-  while IFS=$'\t' read -r name blocked; do
-    [[ -n "${name}" ]] && driver_blockers["${name}"]="${blocked}"
-  done <<<"${blockers}"
 
-  local -a pruned=() kept=()
-  for name in "${candidates[@]}"; do
-    [[ -e "${fw}/${name}" ]] || continue
-    blocked="$(firmware_sweep_bluetooth_blocker "${name}" directory)"
-    blocked="${blocked:-${driver_blockers[${name}]:-}}"
-    if [[ -n "${blocked}" ]]; then
-      kept+=("${name} (referenced by an installed module: ${blocked})")
-      continue
-    fi
-    rm -rf "${fw:?}/${name}"
-    pruned+=("${name}")
-  done
-  for name in "${candidate_files[@]}"; do
-    [[ -e "${fw}/${name}" ]] || continue
-    blocked="$(firmware_sweep_bluetooth_blocker "${name}" file)"
-    blocked="${blocked:-${driver_blockers[${name}]:-}}"
-    if [[ -n "${blocked}" ]]; then
-      kept+=("${name} (referenced by an installed module: ${blocked})")
-      continue
-    fi
-    rm -f "${fw:?}/${name}"
-    pruned+=("${name}")
-  done
-  log "firmware prune: removed ${#pruned[@]} family/families with zero installed consumers${pruned[0]+: ${pruned[*]}}"
+  local -A pruned=()
+  local -a kept=()
+  while IFS=$'\t' read -r action member detail; do
+    case "${action}" in
+      "") continue ;;
+      keep) kept+=("${member} (referenced by an installed module: ${detail})"); continue ;;
+      tree) rm -rf -- "${fw:?}/${member}" || return 1 ;;
+      file) rm -f -- "${fw:?}/${member}" || return 1 ;;
+      *) return 1 ;;
+    esac
+    pruned["${detail}"]=1
+  done <<<"${plan}"
+  log "firmware prune: removed ${#pruned[@]} family/families with zero installed consumers${pruned[*]+: ${!pruned[*]}}"
   for name in "${kept[@]}"; do log "firmware prune: KEPT ${name}"; done
   if declare -F bluetooth_firmware_assert_retained >/dev/null; then
     bluetooth_firmware_assert_retained "${fw}" || return 1
