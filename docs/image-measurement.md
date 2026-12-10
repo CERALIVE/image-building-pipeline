@@ -867,6 +867,11 @@ signed unstable RAUC source path, and six approved repositories are unchanged.
 The sealed slot writer requires the preloaded builder's `e2fsprogs` tools and
 does not install them over APT.
 
+Each mkosi layer deduplicates the verified Debian index and resolves its
+installed package identities in one batch. A missing or ambiguous match still
+fails at that package, before any later receipt is written. The capture runs
+from the capsule source, not from the mirror baked into the guest base.
+
 Run `tests/apt-lib.test.sh` for the offline shell contracts. Set `SEALED_APT_GET`,
 `SEALED_APT_CONFIG`, and `SEALED_APT_METHODS` to the APT executables and method
 directory to also run the signed loopback acquisition fixture; the shell suite
