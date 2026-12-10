@@ -1,3 +1,6 @@
+[Unit]
+Before=ceralive.service
+
 [Service]
 ExecStart=/usr/local/sbin/ceralive-portal serve
 StandardInput=socket

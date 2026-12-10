@@ -292,19 +292,33 @@ bring_up_ap() {
 # --- clean link-down only (service ExecStop / shutdown) ------------------------
 # The AP profile + the /data flags are RETAINED so the next boot re-evaluates the
 # trigger; the factory-reset force flag is NOT cleared here. The portal listener is
-# stopped and the explicit manual `stop` verb restores CeraUI to port 80.
-# The service ExecStop selects shutdown cleanup when the manager is stopping.
+# stopped and a manual stop restores CeraUI to port 80.
 stop_ap() {
-  local shutdown="${1:-0}"
-  log "stopping provisioning AP link (profile + flags retained; shutdown=${shutdown})"
-  if [[ "$shutdown" == 1 ]]; then
-    "${SYSTEMCTL}" --no-block stop "${PORTAL_SOCKET}" "${PORTAL_SERVICE_GLOB}" >/dev/null 2>&1 || true
-  else
-    stop_portal_socket
-  fi
+  local mode="${1:-direct}"
+  log "stopping provisioning AP link (profile + flags retained; mode=${mode})"
+  case "${mode}" in
+    shutdown)
+      "${SYSTEMCTL}" --no-block stop "${PORTAL_SOCKET}" "${PORTAL_SERVICE_GLOB}" >/dev/null 2>&1 || true ;;
+    unit-stop)
+      # Schedule the listener stop before systemctl enumerates its handlers.
+      "${SYSTEMCTL}" --no-block --job-mode=fail stop "${PORTAL_SOCKET}" >/dev/null 2>&1 \
+        || log "WARN: could not queue ${PORTAL_SOCKET} stop"
+      "${SYSTEMCTL}" --no-block --job-mode=fail stop "${PORTAL_SERVICE_GLOB}" >/dev/null 2>&1 \
+        || log "WARN: could not queue portal handler stops" ;;
+    direct) stop_portal_socket ;;
+  esac
   remove_dns_capture
-  "${TIMEOUT_BIN}" 5 "${NMCLI}" --wait 3 connection down "${AP_CON_NAME}" >/dev/null 2>&1 || true
-  if [[ "$shutdown" != 1 ]]; then start_ceraui; fi
+  "${TIMEOUT_BIN}" --kill-after=1 5 "${NMCLI}" --wait 3 connection down "${AP_CON_NAME}" >/dev/null 2>&1 || true
+  case "${mode}" in
+    unit-stop)
+      # PID 1 orders the portal stop jobs before the start, even after ExecStop exits.
+      # Recheck after AP cleanup and don't replace a concurrently queued shutdown job.
+      if [[ "$("${SYSTEMCTL}" is-system-running 2>/dev/null || true)" != stopping ]]; then
+        "${SYSTEMCTL}" --no-block --job-mode=fail start "${CERAUI_SERVICE}" >/dev/null 2>&1 \
+          || log "WARN: could not queue ${CERAUI_SERVICE} restoration"
+      fi ;;
+    direct) start_ceraui ;;
+  esac
 }
 
 # --- TEARDOWN: full provisioning-mode exit (MAC6 end-state) --------------------
@@ -395,11 +409,11 @@ main() {
       # A manual unit stop restores the control plane; a shutdown transaction
       # must never synchronously start jobs it is trying to stop.
       case "$("${SYSTEMCTL}" is-system-running 2>/dev/null || true)" in
-        stopping) stop_ap 1 ;;
-        *) stop_ap ;;
+        stopping) stop_ap shutdown ;;
+        *) stop_ap unit-stop ;;
       esac
       exit 0 ;;
-    shutdown) stop_ap 1;     exit 0 ;;
+    shutdown) stop_ap shutdown; exit 0 ;;
     stop)     stop_ap;       exit 0 ;;
     teardown) teardown_ap 0; exit 0 ;;
     connect)  connect_target "${2:-}" ;;   # exits inside (success 0 / failure 1)

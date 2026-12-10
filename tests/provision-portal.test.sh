@@ -250,6 +250,7 @@ called "job blocking start ceralive.service"     && pass "(d) CeraUI restored"  
 [ ! -e "$(state_file teardown-requested)" ]      && pass "teardown-requested flag cleared" || fail "teardown-requested flag cleared"
 
 check_provision_stop
+check_provision_stop_deadline || fail "exercise delayed cleanup under the installed stop deadline"
 check_provision_stop_mutations
 
 echo

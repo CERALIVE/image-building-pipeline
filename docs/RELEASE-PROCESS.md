@@ -241,12 +241,15 @@ uses the `release` environment. Nested `release/a/b` names match the trigger;
 there is no build environment branch policy restricting them.
 
 Immediately after the full-history checkout, the build compares
-`.github/workflows/release-candidate-build.yml` at `GITHUB_SHA` with
-`origin/master`. Different bytes fail before the build. Any later change to
-that file on master invalidates an untagged release branch's proof: create a
-new release branch at the updated commit, build and hand-test again, then tag
-that proven commit. This keeps tag execution on the same build steps proven
-on the release branch even though the reusable workflow is read from master.
+`.github/workflows/release-candidate-build.yml` at `GITHUB_SHA` with the
+immutable `job.workflow_sha` that GitHub selected for the running job. A
+missing revision or file, or different bytes, fails before the build. The
+step logs the checked workflow SHA. Both the release-branch and tag builds
+must match the workflow recorded in the same source commit; a newer master
+commit is harmless if those workflow bytes are unchanged. If they differ, or
+the prior untagged proof used the old checkout-time master comparison, create
+a new release branch at the updated commit, build and hand-test again, then
+tag that proven commit.
 
 There is no version-bump automation in this repo. Section 1 defines the OS CalVer
 input and tag rule; the resulting rootfs stamp is distinct from the bundle's
