@@ -40,12 +40,16 @@ auth_keyring_has_exact_fingerprints() {
   [[ "${actual}" == "${expected}" ]]
 }
 
-auth_lookup_package() {
-  # identity output adds exact Architecture/Size for metadata-only discovery.
-  local index="$1" package="$2" version="$3" arch="$4" format="${5:-legacy}" rows
-  rows="$(awk -v want_pkg="${package}" -v want_version="${version}" -v want_arch="${arch}" \
-      -v format="${format}" '
+auth_scan_package_index() {
+  local index="$1" matcher="$2"
+  shift 2
+  awk "$@" '
     BEGIN { RS=""; FS="\n" }
+    function matches(want_pkg, want_version, want_arch) {
+      return pkg==want_pkg && (a==want_arch || a=="all") &&
+             (want_version=="" || ver==want_version) && filename!="" && sha!=""
+    }
+    function legacy_row() { return filename "\t" sha "\t" ver }
     {
       pkg=""; ver=""; a=""; filename=""; sha=""; size=""; delete fields
       for (i=1; i<=NF; i++) {
@@ -60,21 +64,66 @@ auth_lookup_package() {
         else if (key=="sha256") sha=value
         else if (key=="size") size=value
       }
+      match_stanza()
+    }
+  '"${matcher}" "${index}"
+}
+
+auth_lookup_package() {
+  # identity output adds exact Architecture/Size for metadata-only discovery.
+  local index="$1" package="$2" version="$3" arch="$4" format="${5:-legacy}" rows
+  rows="$(auth_scan_package_index "${index}" '
+    function match_stanza() {
       if (format=="identity")
         for (key in fields) if (fields[key]>1) invalid=1
-      if (pkg==want_pkg && (a==want_arch || a=="all") && (want_version=="" || ver==want_version) && filename!="" && sha!="") {
-        if (format=="identity") {
-          if (sha !~ /^[0-9a-f]{64}$/ || size !~ /^[1-9][0-9]*$/ ||
-              filename ~ /[[:space:]]/) invalid=1
-          printf "%s\t%s\t%s\t%s\t%s\n", filename, sha, ver, a, size
-        } else
-        printf "%s\t%s\t%s\n", filename, sha, ver
+      if (!matches(want_pkg, want_version, want_arch)) return
+      if (format=="identity") {
+        if (sha !~ /^[0-9a-f]{64}$/ || size !~ /^[1-9][0-9]*$/ ||
+            filename ~ /[[:space:]]/) invalid=1
+        printf "%s\t%s\t%s\t%s\t%s\n", filename, sha, ver, a, size
+      } else {
+        print legacy_row()
       }
     }
     END { if (invalid) exit 1 }
-  ' "${index}")" || return 1
+  ' -v want_pkg="${package}" -v want_version="${version}" -v want_arch="${arch}" \
+      -v format="${format}")" || return 1
   [[ "$(grep -c . <<<"${rows}")" -eq 1 ]] || return 1
   printf '%s\n' "${rows}"
+}
+
+# One legacy row per dpkg-query TSV line, in input order. A blank denotes a
+# missing or ambiguous match so the caller can fail at the original position.
+auth_lookup_package_status() {
+  local index="$1" status="$2"
+  AUTH_PACKAGE_STATUS="${status}" auth_scan_package_index "${index}" '
+    BEGIN {
+      status=ENVIRON["AUTH_PACKAGE_STATUS"]
+      RS="\n"
+      while ((rc=(getline line < status)) > 0) {
+        split(line, request, "\t")
+        id=++requests
+        version[id]=request[2]
+        arch[id]=request[3]
+        following[id]=head[request[1]]
+        head[request[1]]=id
+      }
+      if (rc < 0) exit 1
+      close(status)
+      RS=""
+    }
+    function match_stanza(   id) {
+      if (!(pkg in head)) return
+      for (id=head[pkg]; id; id=following[id]) {
+        if (matches(pkg, version[id], arch[id]) && ++count[id]==1)
+          row[id]=legacy_row()
+      }
+    }
+    END {
+      for (id=1; id<=requests; id++)
+        print (count[id]==1 ? row[id] : "")
+    }
+  '
 }
 
 auth_release_has_identity() {

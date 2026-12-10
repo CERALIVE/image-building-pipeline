@@ -10,7 +10,6 @@ source_dir="${SRCDIR:-${CHROOT_SRCDIR:-}}"
 : "${APT_SUITE_UPDATES:?updates suite must be forwarded by orchestrator}"
 : "${APT_SUITE_SECURITY:?security suite must be forwarded by orchestrator}"
 source "${source_dir}/lib/fetch-debs-auth.sh"
-source "${source_dir}/lib/fetch/index.sh"
 log_error() { printf 'packages lock: %s\n' "$*" >&2; }
 
 receipts=/usr/lib/ceralive/build-lock
@@ -102,7 +101,9 @@ cat "$excluded_marker" >>"$previous"
 output="$receipts/$layer.jsonl"
 : >"$output"
 dpkg-query -W -f='${Package}\t${Version}\t${Architecture}\t${Status}\n' >"$work/status"
+line=-1
 while IFS=$'\t' read -r name version arch status; do
+  line=$((line + 1))
   [[ "$status" == *' ok installed' ]] || continue
   skip=0
   for excluded in "$@"; do
@@ -116,7 +117,17 @@ while IFS=$'\t' read -r name version arch status; do
       '$1==n && $2==v && $3==a {found=1} END {exit !found}' "$previous"; then
     continue
   fi
-  row="$(index_lookup_optional "$index" "$name" "$version" "$arch")" || {
+  # Resolve once, on the first real lookup. Keep receipt and exclusion writes
+  # in dpkg order, including the partial output before a failed lookup.
+  if [[ ! -v rows ]]; then
+    if [[ ! -s "$index" ]]; then
+      log_error "index lookup for ${name}: index is missing or empty: ${index}"
+    elif auth_lookup_package_status "$index" "$work/status" >"$work/matches"; then
+      mapfile -t rows <"$work/matches"
+    fi
+  fi
+  row="${rows[line]:-}"
+  [[ -n "$row" ]] || {
     log_error "$layer: newly installed $name=$version/$arch has no verified Debian Packages SHA256"
     exit 1
   }

@@ -106,6 +106,7 @@ tests/fetch-retry-flags.test.sh	shell	unit	default-shell	all build curl retry fl
 tests/fetch-debs-apt-sandbox.test.sh	shell	integration	default-shell	real apt-get against a signed fixture repo, privileged and unprivileged
 tests/debcache.test.sh	shell	integration	default-shell	verified .deb cache: hit/miss/corrupt/eviction plus live concurrency legs
 tests/packages-lock.test.sh	shell	integration	default-shell	verified apt/fetch/generated receipts, source-built kernel and unaccounted-package refusal
+tests/packages-lock-capture.test.sh	shell	integration	default-shell	mkosi Debian receipt parity, fail-closed lookup and bounded index scans
 tests/bsp-auth-contract.test.sh	shell	integration	default-shell	Armbian archive-key set, InRelease identity, per-package SHA-256
 tests/firmware-content.test.sh	shell	unit	default-shell	strict firmware pin, authenticated-index lockstep and kernel-only no-spec calls
 tests/bsp-package-resolution.test.sh	shell	unit	default-shell	exact BSP package/version resolution and fail-closed misses
