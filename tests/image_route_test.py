@@ -319,6 +319,87 @@ def test_slot_firmware_follows_installed_and_builtin_consumers_and_preserves_roo
                     reject_firmware_receipt(altered, expected, domain, "omitted referenced candidate after scanning")
 
 
+def test_tar_and_slot_firmware_declaration_matching() -> None:
+    rom = "r8a779x_usb3_rom.mem"
+    pattern = "r8a779x_usb3_*.mem"
+    # Declaration, claimed object, installed object, tar verdict, slot error.
+    cases = [
+        (pattern, rom, rom, True, ""),
+        (pattern, rom, None, False, "removed a referenced candidate"),
+        ("other/" + pattern, rom, rom, True, "left an unreferenced candidate"),
+        ("ath11k/board:*.bin", "ath11k/board:alpha.bin", "ath11k/board:alpha.bin", True, ""),
+        ("ath11k/board alpha.bin", "ath11k/board alpha.bin", "ath11k/board alpha.bin", True, ""),
+        ("ath11k/*/board.bin", "ath11k/hw/board.bin", "ath11k/hw/board.bin", False, "invalid candidate"),
+        ("ath11k/board**.bin", "ath11k/board0.bin", "ath11k/board0.bin", False, "invalid candidate"),
+        ("ath11k/board?.bin", "ath11k/board0.bin", "ath11k/board0.bin", False, "invalid candidate"),
+        ("ath11k/board[0].bin", "ath11k/board0.bin", "ath11k/board0.bin", False, "invalid candidate"),
+        ("ath11k/../board.bin", None, None, False, "invalid candidate"),
+        ("ath11k/board*.bin", "ath11k/board0.bin", None, False, ""),
+        (rom, rom + ".xz", rom + ".xz", True, "removed a referenced candidate"),
+        (pattern, rom + ".xz", rom + ".xz", True, ""),
+        (pattern, rom + ".xz", None, False, ""),
+        (pattern + ".xz", rom + ".xz", rom + ".xz", True, ""),
+        ("brcm/fixture.bin", rom + ".zst", rom + ".zst", True, ""),
+    ]
+    failures = []
+    for declaration, owned, installed, expect_tar, expect_error in cases:
+        with tempfile.TemporaryDirectory() as temporary:
+            work = pathlib.Path(temporary)
+            root = work / "root"
+            firmware = root / "usr/lib/firmware"
+            modules = root / "usr/lib/modules/fixture"
+            modules.mkdir(parents=True)
+            (modules / "modules.builtin").write_text("kernel/drivers/fixture.ko\n")
+            (modules / "modules.builtin.modinfo").write_bytes(
+                f"fixture.file=drivers/fixture\0fixture.firmware={declaration}\0".encode())
+            claims = root / "var/lib/dpkg/info/armbian-firmware-full.list"
+            claims.parent.mkdir(parents=True)
+            claims.write_text(f"/usr/lib/firmware/{owned}\n" if owned else "")
+            for name in (*image_verify.FIRMWARE_FLOOR, "ath11k"):
+                (firmware / name).mkdir(parents=True, exist_ok=True)
+            (firmware / "brcm/fixture.bin").touch()
+            (work / "mkosi").symlink_to(ROOT / "mkosi", target_is_directory=True)
+            (work / "manifests").mkdir()
+            (work / "manifests/rk3588-bluetooth-firmware-roots.txt").write_text(
+                "runtime-composed fixture brcm/fixture*.bin # fixture\n")
+            if installed is not None:
+                target = firmware / installed
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.touch()  # Both checks inspect node presence, not firmware bytes.
+            params = {
+                "FIRMWARE_SWEEP_PREFIXES": "ath11k unused" if declaration.startswith("ath11k/") else "unused",
+                "FIRMWARE_SWEEP_FILES": rom,
+                "FIRMWARE_PRESERVED_ROOTS": "",
+            }
+            archive = work / "rootfs.tar"
+            with tarfile.open(archive, "w") as tar:
+                tar.add(root, arcname=".")
+            exceptions = work / "exceptions"
+            exceptions.touch()
+            closure = subprocess.run(
+                ["bash", str(ROOT / "lib/check-firmware-closure.sh"), str(archive), str(exceptions)],
+                capture_output=True, text=True, timeout=30)
+            error = ""
+            try:
+                proof = image_verify.check_firmware(work, root, params, os.environ.copy(), False)
+            except StreamError as failure:
+                error = str(failure)
+            if ((closure.returncode == 0) != expect_tar
+                    or bool(error) != bool(expect_error) or expect_error not in error):
+                failures.append((declaration, owned, installed, closure.returncode, error))
+            if not error and not expect_error:
+                receipt = {
+                    "schema": 1, "verified": True, "build_identity": asdict(IDENTITY), "artifacts": {},
+                    "slots": [proof | {"slot": label, "reserve": "fixture"} for label in ("rootfs_a", "rootfs_b")],
+                }
+                types = dict.fromkeys(params["FIRMWARE_SWEEP_PREFIXES"].split(), "directory") | {rom: "file"}
+                image_vm.validate_verification(receipt, IDENTITY, {}, [], (types, set()))
+                if installed == rom:
+                    assert proof["candidate_consumers"][rom] == ["fixture"], declaration
+                    assert proof["retention_scan"]["candidate_rows"][rom] == [declaration + "\tfixture (built-in)"]
+    assert not failures, failures
+
+
 def reject_firmware_receipt(receipt: dict, modules: list[str], policy: tuple[dict[str, str], set[str]], case) -> None:
     try:
         image_vm.validate_verification(receipt, IDENTITY, {}, modules, policy)
@@ -1878,6 +1959,24 @@ def assemble_image_payload(root: pathlib.Path) -> None:
             patch.object(vm, "IMAGE_SHA", hashlib.sha256(image).hexdigest()), \
             patch.object(vm, "run", run), patch.object(vm, "boot"):
         assert vm.main(vm.Cancellation()) == 0
+
+
+def test_generated_image_payload_imports_the_firmware_matcher() -> None:
+    with tempfile.TemporaryDirectory() as temporary:
+        root = pathlib.Path(temporary)
+        assemble_image_payload(root)
+        child = """
+import sys
+sys.path.insert(0, sys.argv[1])
+from image_verify import candidate_consumers
+proof = candidate_consumers(
+    {"r8a779x_usb3_rom.mem": "file"},
+    ["r8a779x_usb3_*.mem\\tdriver (built-in)"],
+)
+assert proof == {"r8a779x_usb3_rom.mem": ["driver"]}, proof
+"""
+        subprocess.run([sys.executable, "-IB", "-c", child, str(root / "usr/local/lib/ceralive-kernel-runner")],
+                       cwd=root, check=True, timeout=30)
 
 
 def test_generated_image_payload_starts_mirror_and_reports_http_outcomes() -> None:

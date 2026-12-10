@@ -920,11 +920,18 @@ does no mount, filesystem repair, chroot, package installation or tar extraction
 The same locked unit then starts a fresh no-network verifier overlay using
 the approved source/base and public metadata. It rechecks tar size, boot,
 firmware closure/inventory, package identities, kernel metadata and actual
-clean ext4 reserves. A missing sweep candidate fails if Bluetooth needs it or
-if a module or built-in references that candidate and the firmware package
-owns anything at or below it. The requested file need not be one the package
-ships. The verifier also checks preserved roots and rejects leftover sweep
-candidates with neither a driver reference nor Bluetooth use. Each slot reports
+clean ext4 reserves. Driver declarations use the tar closure gate's grammar,
+including punctuation and basename `*` patterns. A named-file candidate
+matches only in the declaration's exact parent; a directory candidate retains
+its whole prefix. A missing candidate fails if Bluetooth needs it or if a
+matching declaration and the Armbian ownership list require it. For a named
+file matched only by a wildcard, the slot requires an exact, unsuffixed
+package leaf claim to infer removal. The build sweep is unchanged, and the
+slot still observes only the configured literal candidate, not `.xz` or
+`.zst` alternatives. The tar gate still checks individual package-owned
+targets across all packages, including compressed representations. The
+verifier also checks preserved roots and rejects leftover sweep candidates
+with neither a driver reference nor Bluetooth use. Each slot reports
 two views of the firmware check. The retention view records the reference rows
 that informed each candidate decision, path presence, and the count of distinct
 rows read. The emitted view separately selects the flat candidate reference rows
@@ -932,6 +939,11 @@ from the reader output and reports the removed and retained sets and scan count.
 The consumer map comes from the retention rows, not the emitted rows. The host
 requires exact agreement on candidate rows, consumers, paths and count, including
 a positive count when no references match candidates.
+
+The image-profile base must bake `firmware_closure_paths.py` beside
+`image_verify.py`. A new, separately approved base and base digest are needed
+to use this verifier; changing the capsule's source checkout alone does not
+replace the installed verifier or its helper.
 
 | Firmware fact | First source | Host cross-check |
 |---|---|---|

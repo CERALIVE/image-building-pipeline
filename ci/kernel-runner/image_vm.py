@@ -33,7 +33,7 @@ from image_stream import (
     list_directory, listed_entry, read_header, retry_check, unique_object, verify_sidecar,
 )
 from image_verify import (FIRMWARE_FLOOR, approved_modules, candidate_consumers, check_kernel_lock, checked_lock,
-                          check_nouveau_evidence, firmware_path, kernel_receipt)
+                          check_nouveau_evidence, firmware_path, firmware_reference, kernel_receipt, matches_candidate)
 from vm_process import Cancelled, Cancellation, run
 
 IMAGE_ERRORS = (ValueError, KeyError, TypeError, RuntimeError, AdmissionError,
@@ -283,28 +283,29 @@ def verify_released_receipts(artifacts: Path, inventory: dict, identity: Identit
     return reserves
 
 
-def check_retention_scan(slot: dict, references: list[str], candidates: set[str], preserved: set[str]) -> None:
+def check_retention_scan(slot: dict, references: list[str], types: dict[str, str], preserved: set[str]) -> None:
     """Reconcile emitted firmware rows with the observations used to decide retention."""
     scan = slot["retention_scan"]
     if type(scan) is not dict or scan.keys() != {
         "candidate_rows", "present", "candidate_types", "examined_firmware_references",
     }:
         raise StreamError("invalid firmware retention scan")
-    rows = {name: [row for row in references if (path := row.partition("\t")[0]) == name
-                   or path.startswith(name + "/")] for name in candidates}
+    parsed = [(row, firmware_reference(row)) for row in references]
+    rows = {name: [row for row, ref in parsed if matches_candidate(ref, name, kind)]
+            for name, kind in types.items()}
     if not exact_json(scan["candidate_rows"], rows):
         raise StreamError("candidate references disagree with the retention scan")
     present = scan["present"]
     if (type(present) is not dict or any(type(value) is not bool for value in present.values())
             or any(not firmware_path(name) for name in present)):
         raise StreamError("invalid firmware retention inventory")
-    if present.keys() != candidates | preserved | FIRMWARE_FLOOR:
+    if present.keys() != types.keys() | preserved | FIRMWARE_FLOOR:
         raise StreamError("firmware decisions do not cover the approved policy domain")
     if not all(present[name] for name in FIRMWARE_FLOOR):
         raise StreamError("required preserved firmware is absent from the retention scan")
     if not exact_json(slot["retained"], sorted(name for name, exists in present.items() if exists)):
         raise StreamError("retained firmware disagrees with the retention scan")
-    if not exact_json(slot["removed"], sorted(name for name in candidates if not present[name])):
+    if not exact_json(slot["removed"], sorted(name for name in types if not present[name])):
         raise StreamError("removed firmware disagrees with the retention scan")
     if not exact_json(slot["examined_firmware_references"], scan["examined_firmware_references"]):
         raise StreamError("firmware count disagrees with the retention scan")
@@ -353,12 +354,12 @@ def validate_verification(row, identity: Identity, inventory: dict, modules: lis
         if (not removed <= consumers.keys() or not consumers.keys() <= removed | retained
                 or any(type(name) is not str or not firmware_path(name) for name in consumers)
                 or len(references) != len(set(references))
-                or not exact_json(consumers, candidate_consumers(list(consumers), references))):
+                or not exact_json(consumers, candidate_consumers(types, references))):
             raise StreamError("invalid candidate firmware consumers")
         check_nouveau_evidence(nouveau_present, references)
         if not exact_json(slot["examined_modules"], modules):
             raise StreamError("examined modules disagree with the approved module inventory")
-        check_retention_scan(slot, references, candidates, preserved)
+        check_retention_scan(slot, references, types, preserved)
         if not exact_json(slot["retention_scan"]["candidate_types"],
                           {name: types[name] for name in candidates & retained}):
             raise StreamError("retained firmware candidate types disagree with the approved policy")

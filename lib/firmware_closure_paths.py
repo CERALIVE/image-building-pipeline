@@ -34,6 +34,29 @@ def firmware_name(value: str) -> FirmwareName:
     return FirmwareName(relative_path(value.removesuffix(".zst").removesuffix(".xz")))
 
 
+@dataclass(frozen=True, slots=True)
+class FirmwareReference:
+    path: str
+
+    @property
+    def pattern(self) -> bool:
+        return "*" in self.path
+
+    def __post_init__(self) -> None:
+        if self.pattern:
+            parent, _, leaf = self.path.rpartition("/")
+            if "*" in parent or "**" in leaf or "\\" in self.path or " " in self.path:
+                raise ClosureError(f"invalid object path: {self.path!r}")
+        relative_path(self.path.replace("*", "x"))
+
+    def matches_file(self, target: str) -> bool:
+        if not self.pattern:
+            return self.path == target
+        parent, _, basename = self.path.rpartition("/")
+        directory, _, leaf = target.rpartition("/")
+        return directory == parent and fnmatchcase(leaf, basename)
+
+
 def read_exceptions(data: bytes) -> dict[str, str]:
     exceptions: dict[str, str] = {}
     for line in data.replace(b"\r\n", b"\n").decode().split("\n"):
@@ -80,17 +103,7 @@ class FirmwareOwnership:
 
     def targets(self, ref: str) -> tuple[str, ...]:
         """Return exact runtime names; an empty tuple means never shipped."""
-        if "*" not in ref:
-            relative_path(ref)
+        declaration = FirmwareReference(ref)
+        if not declaration.pattern:
             return (ref,) if firmware_name(ref) in self.shipped else ()
-
-        parent, _, basename = ref.rpartition("/")
-        if "*" in parent or "**" in basename or "\\" in ref or " " in ref:
-            raise ClosureError(f"invalid object path: {ref!r}")
-        relative_path(ref.replace("*", "x"))
-        matches = []
-        for name in self.leaves:
-            directory, _, leaf = name.rpartition("/")
-            if directory == parent and fnmatchcase(leaf, basename):
-                matches.append(name)
-        return tuple(sorted(matches))
+        return tuple(sorted(name for name in self.leaves if declaration.matches_file(name)))
