@@ -852,9 +852,14 @@ The temporary build sources use `.list` syntax because APT 3.0.3 ignores
 `InRelease-Path` in deb822. The mkosi overlay also supplies `mkosi.sources` to
 suppress automatic source generation.
 The sandbox uses absolute HTTP requests through the guest-local proxy; the
-runtime uses the same mirror's `/HTTPS///` remap from its first APT update.
+runtime contacts that same mirror directly using its `/HTTPS///` remap from
+the first APT update through later runtime package installs. The build-only
+runtime APT config bypasses mkosi's inherited proxy for the loopback mirror
+address only, so the mirror sees the remapped path, not a request to proxy itself.
 There is no live CA probe or bootstrap in that mode. The regular package install
 retains `ca-certificates` and checks the local CA store afterwards.
+The runtime MediaMTX setup requires its sealed object to match the recipe pin;
+missing sealed input cannot fall back to a download.
 
 The shared `gz xz lz4` order selects the capsule's `Packages.gz` for the base
 suite and `Packages.xz` for updates and security. Those are the advertised
@@ -876,8 +881,8 @@ Run `tests/apt-lib.test.sh` for the offline shell contracts. Set `SEALED_APT_GET
 `SEALED_APT_CONFIG`, and `SEALED_APT_METHODS` to the APT executables and method
 directory to also run the signed loopback acquisition fixture; the shell suite
 prints `SKIP` if the real APT leg was not enabled. The fixture loads the runtime's
-actual generated `99ceralive` and checks that the install resolves from the
-stored lists. An optional
+actual generated `99ceralive`, inherits mkosi-style proxy variables, and
+checks that the install resolves from the stored lists. An optional
 `SEALED_APT_INVENTORY` points at the extracted public `inventory.json` for an
 exact URL-set comparison; the test does not read package payloads from it.
 
