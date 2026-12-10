@@ -1,8 +1,9 @@
 """Parse firmware names and select targets using dpkg ownership, not filesystem state."""
 
 import re
-from collections.abc import Set
+from collections.abc import Callable, Iterable, Mapping, Set
 from dataclasses import dataclass, field
+from enum import Enum
 from fnmatch import fnmatchcase
 from pathlib import PurePosixPath
 from typing import NewType, Self
@@ -13,6 +14,88 @@ class ClosureError(RuntimeError):
 
 
 FirmwareName = NewType("FirmwareName", str)
+FIRMWARE_ROOT = "usr/lib/firmware"
+FIRMWARE_SUFFIXES = ("", ".zst", ".xz")
+
+
+@dataclass(frozen=True, slots=True)
+class Entry:
+    directory: bool = False
+    regular: bool = False
+    link: str | None = None
+    hardlink: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class RootfsPaths:
+    entry: Callable[[str], Entry]
+    children: Callable[[str], Iterable[str]]
+
+    def resolve(self, name: str) -> str:
+        """Resolve absolute links inside the observed rootfs, not against the host."""
+        pending = name.split("/")
+        parts: list[str] = []
+        links = 0
+        while pending:
+            part = pending.pop(0)
+            if part in {"", "."}:
+                continue
+            if part == "..":
+                if not parts:
+                    raise ClosureError(f"symlink escapes rootfs: {name}")
+                parts.pop()
+                continue
+            parts.append(part)
+            current = "/".join(parts)
+            entry = self.entry(current)
+            if entry.link is not None:
+                links += 1
+                if links > 40:
+                    raise ClosureError(f"symlink cycle: {name}")
+                target = entry.link
+                parts.pop()
+                if target.startswith("/") or entry.hardlink:
+                    parts = []
+                pending = target.split("/") + pending
+            elif pending and not entry.directory:
+                raise ClosureError(f"non-directory path component: {current}")
+        return "/".join(parts)
+
+    def files(
+        self, directory: str, ancestors: tuple[str, ...] = (), *, module_inventory: bool = False,
+    ) -> list[str]:
+        resolved = self.resolve(directory)
+        if resolved in ancestors:
+            raise ClosureError(f"directory cycle: {directory}")
+        if not self.entry(resolved).directory:
+            raise ClosureError(f"inventory is not a directory: {directory}")
+        result: list[str] = []
+        for child in sorted(self.children(resolved)):
+            # Kernel development links are not part of the installed driver tree.
+            if module_inventory and len(ancestors) == 1 and child in {"build", "source"}:
+                if self.entry(f"{resolved}/{child}").link is not None:
+                    continue
+            logical = f"{directory}/{child}"
+            if self.entry(self.resolve(logical)).directory:
+                result.extend(self.files(logical, (*ancestors, resolved), module_inventory=module_inventory))
+            else:
+                result.append(logical)
+        return result
+
+    def regular(self, name: str) -> bool:
+        try:
+            return self.entry(self.resolve(name)).regular
+        except FileNotFoundError:
+            return False
+
+    def require_merged_lib(self) -> None:
+        try:
+            lib = self.resolve("lib")
+            if lib == self.resolve("usr/lib") and self.entry(lib).directory:
+                return
+        except FileNotFoundError as error:
+            raise ClosureError("legacy firmware ownership requires a merged /lib alias") from error
+        raise ClosureError("legacy firmware ownership requires a merged /lib alias")
 
 
 def relative_path(value: str) -> str:
@@ -124,3 +207,36 @@ class FirmwareOwnership:
         if not declaration.pattern:
             return (ref,) if firmware_name(ref) in self.shipped else ()
         return tuple(sorted(name for name in self.leaves if declaration.matches_file(name)))
+
+
+def firmware_ownership(paths: RootfsPaths, read: Callable[[str], bytes]) -> FirmwareOwnership:
+    lists = [name for name in paths.files("var/lib/dpkg/info") if name.endswith(".list")]
+    if not lists:
+        raise ClosureError("no dpkg *.list inventory")
+    owned: set[str] = set()
+    legacy: set[str] = set()
+    for name in lists:
+        current, aliases = package_firmware_paths(read(name), name)
+        owned.update(current)
+        legacy.update(aliases)
+    if legacy:
+        paths.require_merged_lib()
+    return FirmwareOwnership.from_package_paths(owned | legacy)
+
+
+class TargetState(Enum):
+    PRESENT = "present"
+    UNOWNED = "unowned"
+    EXCEPTED = "excepted"
+    MISSING = "missing"
+
+
+def firmware_target(
+    paths: RootfsPaths, name: str, *, required: bool, exceptions: Mapping[str, str],
+) -> TargetState:
+    """Decide an exact runtime target, after ownership selects that target."""
+    if any(paths.regular(f"{FIRMWARE_ROOT}/{name}{suffix}") for suffix in FIRMWARE_SUFFIXES):
+        return TargetState.PRESENT
+    if not required:
+        return TargetState.UNOWNED
+    return TargetState.EXCEPTED if name in exceptions else TargetState.MISSING

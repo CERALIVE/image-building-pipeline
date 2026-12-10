@@ -21,10 +21,11 @@ import tempfile
 import tarfile
 import time
 import threading
-from contextlib import contextmanager
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from copy import deepcopy
 from dataclasses import asdict
 from datetime import datetime, timezone
+from itertools import product
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -202,6 +203,7 @@ def test_slot_firmware_follows_installed_and_builtin_consumers_and_preserves_roo
             policy = root / "manifests/rk3588-bluetooth-firmware-roots.txt"
             policy.parent.mkdir()
             policy.write_text("runtime-composed fixture intel/ibt-* # fixture\n")
+            policy.with_name("firmware-closure-exceptions.txt").touch()
             if revision == 8 and not case:
                 customize = root / "mkosi/customize"
                 customize.mkdir(parents=True)
@@ -398,6 +400,7 @@ def test_tar_and_slot_firmware_agree_on_declaration_syntax_and_targets() -> None
             (work / "manifests").mkdir()
             (work / "manifests/rk3588-bluetooth-firmware-roots.txt").write_text(
                 "runtime-composed fixture brcm/fixture*.bin # fixture\n")
+            (work / "manifests/firmware-closure-exceptions.txt").touch()
             if present:
                 (firmware / owned).write_bytes(b"firmware")
             params = {
@@ -441,6 +444,97 @@ def test_tar_and_slot_firmware_agree_on_declaration_syntax_and_targets() -> None
                     assert proof["candidate_consumers"][rom] == ["fixture"], declaration
                     assert proof["retention_scan"]["candidate_rows"][rom] == [declaration + "\tfixture (built-in)"]
     assert not failures, failures
+
+
+def test_named_firmware_presence_matches_tar_across_representations() -> None:
+    closure = runpy.run_path(str(ROOT / "lib/firmware-closure.py"))
+    declarations = (
+        ("r8a779x_usb3_rom.mem", "r8a779x_usb3_rom.mem"),
+        ("r8a779x_usb3_rom.mem", "r8a779x_usb3_*.mem"),
+        ("ath11k/board+,alpha.bin", "ath11k/board+,alpha.bin"),
+        ("ath11k/board+,alpha.bin", "ath11k/board+,*.bin"),
+    )
+    suffixes = ("", ".xz", ".zst")
+    shapes = ("regular", "link", "directory", "dangling", "directory-link")
+    failures = []
+    count = 0
+    with tempfile.TemporaryDirectory() as temporary:
+        work = pathlib.Path(temporary)
+        root = work / "root"
+        firmware = root / "usr/lib/firmware"
+        for name in image_verify.FIRMWARE_FLOOR:
+            (firmware / name).mkdir(parents=True, exist_ok=True)
+        (firmware / "brcm/fixture.bin").touch()
+        (root / "lib").symlink_to("usr/lib")
+        (work / "mkosi").symlink_to(ROOT / "mkosi", target_is_directory=True)
+        (work / "manifests").mkdir()
+        (work / "manifests/rk3588-bluetooth-firmware-roots.txt").write_text(
+            "runtime-composed fixture brcm/fixture*.bin # fixture\n")
+        exceptions = work / "manifests/firmware-closure-exceptions.txt"
+        exceptions.touch()
+        modules = root / "usr/lib/modules/fixture"
+        modules.mkdir(parents=True)
+        (modules / "modules.builtin").write_text("kernel/drivers/fixture.ko\n")
+        claims = root / "var/lib/dpkg/info/armbian-firmware-full.list"
+        claims.parent.mkdir(parents=True)
+        backing = firmware / "backing"
+        backing.mkdir()
+        (backing / "blob").write_bytes(b"fixture")
+        (backing / "relay").symlink_to("/usr/lib/firmware/backing/blob")
+        (backing / "absent").symlink_to("/usr/lib/firmware/backing/not-installed")
+        (backing / "directory").symlink_to("/usr/lib/firmware/backing")
+        archive = work / "rootfs.tar"
+        for (name, ref), suffix, shape, owned, exists in product(
+                declarations, suffixes, shapes, (None, *suffixes), (True, False)):
+            count += 1
+            path = firmware / (name + suffix)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            if exists:
+                match shape:
+                    case "regular":
+                        path.write_bytes(b"fixture")
+                    case "directory":
+                        path.mkdir()
+                    case _:
+                        leaf = {"link": "relay", "dangling": "absent", "directory-link": "directory"}[shape]
+                        path.symlink_to(os.path.relpath(backing / leaf, path.parent))
+            claims.write_text("" if owned is None else f"/usr/lib/firmware/{name}{owned}\n")
+            (modules / "modules.builtin.modinfo").write_bytes(
+                f"fixture.file=drivers/fixture\0fixture.firmware={ref}\0".encode())
+            with tarfile.open(archive, "w") as tar:
+                tar.add(root, arcname=".")
+            installed = exists and shape in {"regular", "link"}
+            expected_tar = "never-shipped" if owned is None else "present" if installed else "missing"
+            # A literal candidate node must itself be regular; alternate
+            # representations use the closure gate's rooted regular-file rule.
+            expected_slot = ("wrong-type" if exists and not suffix and shape != "regular"
+                             else "retained" if installed else "removed" if owned is None else "missing")
+            with redirect_stdout(io.StringIO()) as log, redirect_stderr(io.StringIO()) as errors:
+                try:
+                    closure["check"](archive, exceptions)
+                except closure["ClosureError"]:
+                    tar_result = "missing" if "firmware closure: MISSING " in errors.getvalue() else "error"
+                else:
+                    tar_result = "never-shipped" if "never-shipped fixture (built-in):" in log.getvalue() else "present"
+            params = {"FIRMWARE_SWEEP_PREFIXES": "unused", "FIRMWARE_SWEEP_FILES": name,
+                      "FIRMWARE_PRESERVED_ROOTS": ""}
+            try:
+                proof = image_verify.check_firmware(work, root, params, os.environ.copy(), False)
+            except StreamError as error:
+                message = str(error)
+                slot_result = ("wrong-type" if "not a file" in message else
+                               "missing" if "removed a referenced candidate" in message else message)
+            else:
+                slot_result = ("retained" if name in proof["retained"] else
+                               "removed" if name in proof["removed"] else "unclassified")
+                if proof["retention_scan"]["present"][name] != (slot_result == "retained"):
+                    slot_result = "inconsistent presence"
+            if (tar_result, slot_result) != (expected_tar, expected_slot):
+                failures.append((ref, suffix, shape, owned, exists, tar_result, slot_result,
+                                 expected_tar, expected_slot))
+            if exists:
+                path.rmdir() if shape == "directory" else path.unlink()
+    assert not failures, (f"{len(failures)}/{count} target decisions disagree", failures[:12])
 
 
 def reject_firmware_receipt(receipt: dict, modules: list[str], policy: tuple[dict[str, str], set[str]], case) -> None:

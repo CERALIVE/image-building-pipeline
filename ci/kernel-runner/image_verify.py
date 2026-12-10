@@ -5,6 +5,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 from collections.abc import Mapping
 from dataclasses import asdict
+from functools import cache
 import hashlib
 import json
 import os
@@ -19,7 +20,10 @@ import tarfile
 _LIB = Path(__file__).resolve().parents[2] / "lib"
 if (_LIB / "firmware_closure_paths.py").is_file():
     sys.path.insert(0, str(_LIB))
-from firmware_closure_paths import ClosureError, FirmwareOwnership, FirmwareReference, package_firmware_paths
+from firmware_closure_paths import (
+    ClosureError, Entry, FirmwareReference, RootfsPaths, TargetState,
+    firmware_ownership, firmware_target, read_exceptions,
+)
 
 from image_capsule import Capsule, digest_file
 from image_stream import Identity, StreamError, list_directory, listed_entry, retry_check, unique_object
@@ -188,15 +192,24 @@ def firmware_rows(refs: list[str], candidates: Mapping[str, str]) -> list[str]:
     return sorted(rows)
 
 
-def slot_firmware_ownership(info: Path) -> FirmwareOwnership:
-    """Read package claims from the slot, not from the tar verdict."""
-    owned: set[str] = set()
-    for name in list_directory(info):
-        if name.endswith(".list"):
-            paths, legacy = package_firmware_paths((info / name).read_bytes(), name)
-            # Count legacy claims conservatively; the tar gate verifies the merged /lib alias.
-            owned.update(paths | legacy)
-    return FirmwareOwnership.from_package_paths(owned)
+def mounted_paths(slot: Path) -> RootfsPaths:
+    """Observe the immutable mount directly; the shared resolver follows the links."""
+    @cache
+    def children(name: str) -> frozenset[str]:
+        return frozenset(list_directory(slot / name))
+
+    @cache
+    def entry(name: str) -> Entry:
+        if name:
+            parent, _, leaf = name.rpartition("/")
+            if leaf not in children(parent):
+                raise FileNotFoundError(name)
+        path = slot / name
+        mode = path.lstat().st_mode
+        return Entry(directory=stat.S_ISDIR(mode), regular=stat.S_ISREG(mode),
+                     link=os.readlink(path) if stat.S_ISLNK(mode) else None)
+
+    return RootfsPaths(entry, children)
 
 
 def check_firmware(source: Path, slot: Path, params: dict[str, str],
@@ -242,34 +255,48 @@ def check_firmware(source: Path, slot: Path, params: dict[str, str],
     candidate_types = {}
     candidates = (dict.fromkeys(params["FIRMWARE_SWEEP_PREFIXES"].split(), "directory")
                   | dict.fromkeys(params["FIRMWARE_SWEEP_FILES"].split(), "file"))
+    paths = mounted_paths(slot)
     slot_ownership = None
+    exceptions = None
+
+    def read_package_list(name: str) -> bytes:
+        resolved = paths.resolve(name)
+        node = slot / resolved
+        if not paths.entry(resolved).regular or node.lstat().st_mode & 0o444 == 0:
+            raise ClosureError(f"unreadable package inventory file: {name}")
+        return node.read_bytes()
+
     for name, expected in candidates.items():
         directory = expected == "directory"
         matched = [(ref, line) for ref, line in references if ref.matches_candidate(name, directory=directory)]
         sweep_rows[name] = sorted(line for _, line in matched)
         runtime = any(path == name or (directory and path.startswith(name + "/")) for path in bluetooth)
         info = listed_entry(firmware, name)
-        present = info is not None
-        decisions[name] = present
         if info is not None:
-            kind = ("directory" if stat.S_ISDIR(info.st_mode)
-                    else "file" if stat.S_ISREG(info.st_mode) else "other")
-            if kind != expected:
+            if not (stat.S_ISDIR if directory else stat.S_ISREG)(info.st_mode):
                 raise StreamError(f"retained firmware candidate is not a {expected}: {name}")
-            candidate_types[name] = kind
+        if directory:
+            present = info is not None
+            required = matched and any(path == name or path.startswith(name + "/") for path in owned)
+        else:
+            try:
+                if matched and slot_ownership is None:
+                    slot_ownership = firmware_ownership(paths, read_package_list)
+                    exceptions = read_exceptions((source / "manifests/firmware-closure-exceptions.txt").read_bytes())
+                selected = slot_ownership is not None and any(
+                    name in slot_ownership.targets(ref.path) for ref, _ in matched)
+                state = firmware_target(paths, name, required=selected, exceptions=exceptions or {})
+            except ClosureError as error:
+                raise StreamError(str(error)) from error
+            present = state is TargetState.PRESENT
+            required = state is TargetState.MISSING
+        decisions[name] = present
+        if present:
+            candidate_types[name] = expected
             if not matched and not runtime:
                 raise StreamError(f"firmware sweep left an unreferenced candidate: {name}")
             retained.add(name)
         else:
-            required = False
-            if matched:
-                if directory:
-                    # Protect the prefix even if the particular requested leaf never shipped.
-                    required = any(path == name or path.startswith(name + "/") for path in owned)
-                else:
-                    if slot_ownership is None:
-                        slot_ownership = slot_firmware_ownership(slot / "var/lib/dpkg/info")
-                    required = any(name in slot_ownership.targets(ref.path) for ref, _ in matched)
             if runtime or required:
                 raise StreamError(f"firmware sweep removed a referenced candidate: {name}")
             removed.add(name)

@@ -7,7 +7,6 @@
 """Check final firmware closure, sharing the sweep's installed/built-in reader."""
 
 from contextlib import ExitStack
-from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 import os
 import shutil
@@ -17,15 +16,9 @@ import sys
 import tarfile
 import tempfile
 
-from firmware_closure_paths import ClosureError, FirmwareOwnership, package_firmware_paths, read_exceptions
-
-
-@dataclass(frozen=True, slots=True)
-class Entry:
-    directory: bool = False
-    regular: bool = False
-    link: str | None = None
-    hardlink: bool = False
+from firmware_closure_paths import (
+    ClosureError, Entry, RootfsPaths, TargetState, firmware_ownership, firmware_target, read_exceptions,
+)
 
 
 class Rootfs:
@@ -57,10 +50,11 @@ class Rootfs:
                     link=member.linkname if member.issym() or member.islnk() else None,
                     hardlink=member.islnk(),
                 )
-        for name in tuple(self.entries):
+        for name in self.entries:
             if name:
-                parent = str(PurePosixPath(name).parent)
-                self.children.setdefault("" if parent == "." else parent, set()).add(name)
+                parent, _, leaf = name.rpartition("/")
+                self.children.setdefault(parent, set()).add(leaf)
+        self.paths = RootfsPaths(self.entry, lambda directory: self.children.get(directory, ()))
 
     def scan(self, directory: Path, prefix: str) -> None:
         """scandir propagates traversal failures, unlike permissive glob helpers."""
@@ -77,64 +71,14 @@ class Rootfs:
                 if stat.S_ISDIR(mode):
                     self.scan(Path(item.path), name)
 
-    def resolve(self, name: str) -> str:
-        """Resolve runtime absolute links inside the rootfs, never against the host."""
-        pending = name.split("/")
-        parts: list[str] = []
-        links = 0
-        while pending:
-            part = pending.pop(0)
-            if part in {"", "."}:
-                continue
-            if part == "..":
-                if not parts:
-                    raise ClosureError(f"symlink escapes rootfs: {name}")
-                parts.pop()
-                continue
-            parts.append(part)
-            current = "/".join(parts)
-            entry = self.entries.get(current)
-            if entry is None:
-                raise FileNotFoundError(current)
-            if entry.link is not None:
-                links += 1
-                if links > 40:
-                    raise ClosureError(f"symlink cycle: {name}")
-                target = entry.link
-                parts.pop()
-                if target.startswith("/") or entry.hardlink:
-                    parts = []
-                pending = target.split("/") + pending
-            elif pending and not entry.directory:
-                raise ClosureError(f"non-directory path component: {current}")
-        return "/".join(parts)
-
-    def files(
-        self, directory: str, ancestors: tuple[str, ...] = (), *, module_inventory: bool = False,
-    ) -> list[str]:
-        """Enumerate runtime directory aliases while refusing loops and lost entries."""
-        resolved = self.resolve(directory)
-        if resolved in ancestors:
-            raise ClosureError(f"directory cycle: {directory}")
-        if not self.entries[resolved].directory:
-            raise ClosureError(f"inventory is not a directory: {directory}")
-        result: list[str] = []
-        for child in sorted(self.children.get(resolved, ())):
-            leaf = PurePosixPath(child).name
-            # Kernel development links do not contain the installed driver tree.
-            if module_inventory and len(ancestors) == 1 and leaf in {"build", "source"} and self.entries[child].link is not None:
-                continue
-            logical = f"{directory}/{leaf}"
-            canonical = self.resolve(logical)
-            if self.entries[canonical].directory:
-                result.extend(self.files(logical, (*ancestors, resolved), module_inventory=module_inventory))
-            else:
-                result.append(logical)
-        return result
+    def entry(self, name: str) -> Entry:
+        if name not in self.entries:
+            raise FileNotFoundError(name)
+        return self.entries[name]
 
     def copy(self, name: str, destination: Path) -> None:
         """Read only a resolved regular file; no archive paths become host paths."""
-        resolved = self.resolve(name)
+        resolved = self.paths.resolve(name)
         if not self.entries[resolved].regular:
             raise ClosureError(f"not a regular rootfs file: {name}")
         with ExitStack() as stack:
@@ -152,23 +96,6 @@ class Rootfs:
             with destination.open("wb") as output:
                 shutil.copyfileobj(handle, output)
 
-    def present(self, name: str) -> bool:
-        """A dangling link is absent, whereas traversal and cycles are fatal."""
-        try:
-            return self.entries[self.resolve(name)].regular
-        except FileNotFoundError:
-            return False
-
-    def require_merged_lib(self) -> None:
-        try:
-            lib = self.resolve("lib")
-            if lib == self.resolve("usr/lib") and self.entries[lib].directory:
-                return
-        except FileNotFoundError as error:
-            raise ClosureError("legacy firmware ownership requires a merged /lib alias") from error
-        raise ClosureError("legacy firmware ownership requires a merged /lib alias")
-
-
 def check(artifact: Path, exceptions_file: Path) -> None:
     """Check every static reference against all dpkg-owned firmware paths."""
     exceptions = read_exceptions(exceptions_file.read_bytes())
@@ -178,14 +105,14 @@ def check(artifact: Path, exceptions_file: Path) -> None:
         module_root = "usr/lib/modules"
         if module_root not in tree.entries:
             module_root = "lib/modules"
-        module_root = tree.resolve(module_root)
+        module_root = tree.paths.resolve(module_root)
         try:
-            legacy_root = tree.resolve("lib/modules")
+            legacy_root = tree.paths.resolve("lib/modules")
         except FileNotFoundError:
             legacy_root = module_root
         if legacy_root != module_root:
             raise ClosureError("conflicting /lib/modules and /usr/lib/modules inventories")
-        modules = tree.files(module_root, module_inventory=True)
+        modules = tree.paths.files(module_root, module_inventory=True)
         releases = {PurePosixPath(name).relative_to(module_root).parts[0] for name in modules}
         for release in releases:
             if not any(f"{module_root}/{release}/{leaf}" in modules for leaf in ("modules.builtin", "modules.builtin.modinfo")):
@@ -212,20 +139,12 @@ def check(artifact: Path, exceptions_file: Path) -> None:
         )
         if refs.returncode:
             raise ClosureError(f"incomplete or unreadable module inventory: {refs.stderr.decode().strip()}")
-        lists = [name for name in tree.files("var/lib/dpkg/info") if name.endswith(".list")]
-        if not lists:
-            raise ClosureError("no dpkg *.list inventory")
-        owned: set[str] = set()
-        legacy: set[str] = set()
-        for name in lists:
+        def read_package_list(name: str) -> bytes:
             inventory = work / "package.list"
             tree.copy(name, inventory)
-            paths, aliases = package_firmware_paths(inventory.read_bytes(), name)
-            owned.update(paths)
-            legacy.update(aliases)
-        if legacy:
-            tree.require_merged_lib()
-        firmware = FirmwareOwnership.from_package_paths(owned | legacy)
+            return inventory.read_bytes()
+
+        firmware = firmware_ownership(tree.paths, read_package_list)
         checked = never_shipped = missing = 0
         records = refs.stdout.decode().split("\n")
         if records[-1]:
@@ -241,11 +160,10 @@ def check(artifact: Path, exceptions_file: Path) -> None:
                 never_shipped += 1
                 print(f"firmware closure: never-shipped {module}: {ref}")
             for target in targets:
-                if any(tree.present(f"usr/lib/firmware/{target}{suffix}") for suffix in ("", ".zst", ".xz")):
-                    continue
-                if target in exceptions:
+                state = firmware_target(tree.paths, target, required=True, exceptions=exceptions)
+                if state is TargetState.EXCEPTED:
                     print(f"firmware closure: exception {module}: {target}: {exceptions[target]}")
-                else:
+                elif state is TargetState.MISSING:
                     missing += 1
                     print(f"firmware closure: MISSING {module}: {target}", file=sys.stderr)
         print(f"firmware closure: checked={checked} never-shipped={never_shipped} missing={missing}")

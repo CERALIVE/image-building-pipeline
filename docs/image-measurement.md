@@ -922,11 +922,9 @@ does no mount, filesystem repair, chroot, package installation or tar extraction
 The same locked unit then starts a fresh no-network verifier overlay using
 the approved source/base and public metadata. It rechecks tar size, boot,
 firmware closure/inventory, package identities, kernel metadata and actual
-clean ext4 reserves. A missing sweep candidate fails if Bluetooth needs it or
-if a module or built-in references that candidate and the firmware package
-owns anything at or below it. The requested file need not be one the package
-ships. The verifier also checks preserved roots and rejects leftover sweep
-candidates with neither a driver reference nor Bluetooth use. Each slot reports
+clean ext4 reserves. The verifier also checks preserved roots and rejects
+leftover sweep candidates with neither a driver reference nor Bluetooth use.
+Each slot reports
 two views of the firmware check. The retention view records the reference rows
 that informed each candidate decision, path presence, and the count of distinct
 rows read. The emitted view separately selects the flat candidate reference rows
@@ -936,21 +934,34 @@ requires exact agreement on candidate rows, consumers, paths and count, includin
 a positive count when no references match candidates.
 The tar gate, build sweep, verifier, and host share the declaration grammar and
 basename matching. Both receipt views preserve the original declaration. A
-directory candidate still protects its entire prefix, even for a declaration
-whose exact leaf was never shipped. A named-file candidate matches the concrete
-policy name, including when a declaration selects it with a basename pattern.
-The slot verifier reads its own dpkg claims when checking removal of a referenced
-named file. It independently checks candidate presence and type, Bluetooth
-requirements and preserved roots; the tar gate separately requires each
-package-owned target to exist, with its compression and exception rules.
-Patterns are not allowed in candidate names, module paths or reference directory
-components.
+directory candidate still protects its entire prefix: removal fails if a
+declaration refers to the prefix and the Armbian firmware package owns anything
+under it, even when the particular requested leaf never shipped. Bluetooth can
+also block removal independently of package ownership.
+
+The tar gate and slot verifier use the same dpkg ownership parser, merged-`/lib`
+check, rooted link resolver and concrete target decision. An owned runtime name
+is present if its plain, `.zst` or `.xz` representation resolves to a regular
+file. Otherwise it is missing unless listed as an exception. The tar gate
+checks all owned targets in the tar. The verifier uses the mounted slot's own
+records and files for referenced named-file sweep candidates; it does not trust
+the tar verdict as evidence of presence. The tar gate does not require unowned
+targets. A slot still observes them so a present candidate without a driver or
+Bluetooth consumer can be rejected as a sweep leftover.
+
+The verifier separately checks the type of the literal policy path without
+following links: an existing named-file node must itself be regular, and a
+directory candidate must be a real directory. Alternate compressed
+representations use the shared rooted regular-file check. Bluetooth,
+preserved roots, module inventory, and agreement of the two receipt views
+remain separate checks. Patterns are not allowed in candidate names, module
+paths or reference directory components.
 
 | Firmware fact | First source | Host cross-check |
 |---|---|---|
 | Complete candidate domain | Per-candidate slot decisions and consumer keys | The exact `resolved.json` bytes in the verified artifact inventory: the verifier checks these against the approved source's resolver before scanning either slot. Every declared prefix and file needs a decision even with no references. |
 | Removed and retained paths | Flat path lists | The retention scan's path-presence decisions; every candidate is covered, the fixed RK3588 floor is present, and optional preserved entries are limited to resolver policy. |
-| Retained candidate type | Type observed without following symlinks in the mounted slot | Bound `resolved.json` requires a real directory for a sweep prefix and a regular file for a single-file candidate. The type map must cover exactly the retained candidates. |
+| Retained candidate type | Literal node type or resolved compressed regular-file representation in the mounted slot | Bound `resolved.json` requires a real directory for a sweep prefix and a regular file for a single-file candidate. The type map must cover exactly the retained candidates. |
 | Candidate reference rows and consumers | Flat emitted request rows | The per-candidate rows that informed retention, and the consumer names derived from those rows. |
 | Total inspected references | Positive flat scan count | Distinct rows counted in the retention scan, including noncandidate rows. |
 | Examined installed modules | Independent walk of the mounted slot's installed module files | Digest-pinned `built-modules.txt` basenames, with installed compression suffixes removed. Older source readers, including `9d74a7de`, need no inventory-reporting option. |
