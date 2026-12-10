@@ -139,6 +139,12 @@ def firmware_path(path: str) -> bool:
             and not {"", ".", ".."}.intersection(path.split("/")))
 
 
+def firmware_reference_path(path: str) -> bool:
+    """Allow the closure gate's basename stars in declarations, not object names."""
+    directory, _, basename = path.rpartition("/")
+    return "*" not in directory and "**" not in basename and firmware_path(path.replace("*", "x"))
+
+
 def candidate_consumers(candidates: list[str], references: list[str]) -> dict[str, list[str]]:
     """Project exact reader rows to the module names responsible for each candidate."""
     consumers: dict[str, set[str]] = {candidate: set() for candidate in candidates}
@@ -148,7 +154,7 @@ def candidate_consumers(candidates: list[str], references: list[str]) -> dict[st
         module = re.fullmatch(r"([A-Za-z0-9_-]+)\.ko(?:\.(?:xz|zst|gz))?", leaf)
         builtin = re.fullmatch(r"([A-Za-z0-9_]+(?::[A-Za-z0-9_]+)*) \(built-in\)", owner)
         matched = [name for name in candidates if path == name or path.startswith(name + "/")]
-        if not firmware_path(path) or not matched or not ((module and firmware_path(owner)) or builtin):
+        if not firmware_reference_path(path) or not matched or not ((module and firmware_path(owner)) or builtin):
             raise StreamError("invalid candidate firmware reference")
         names = [module[1]] if module else builtin[1].split(":")
         for candidate in matched:

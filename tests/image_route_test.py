@@ -164,6 +164,7 @@ def test_slot_firmware_follows_installed_and_builtin_consumers_and_preserves_roo
         (9, "no-refs", "found no installed-module or built-in firmware references"),
         (9, "only-noncandidate-refs", ""),
         (9, "other-candidate", ""),
+        (9, "wildcard-candidate", ""),
         *((8, kind, "not a directory: nvidia") for kind in wrong_prefix_types),
         (9, "regular-file-candidate", ""),
         *((9, kind, f"not a file: {single_file}") for kind in wrong_file_types),
@@ -176,6 +177,7 @@ def test_slot_firmware_follows_installed_and_builtin_consumers_and_preserves_roo
             (modules / "modules.builtin").write_text("kernel/drivers/fixture.ko\n")
             builtin_ref = ("brcm/fixture.bin" if case in ("no-refs", "only-noncandidate-refs")
                            else "nvidia/retained.bin" if case == "suppressed-nouveau"
+                           else "tegra/retained*.bin" if case == "wildcard-candidate"
                            else "tegra/retained.bin")
             (modules / "modules.builtin.modinfo").write_bytes(
                 b"fixture.file=drivers/fixture\0" +
@@ -190,6 +192,7 @@ def test_slot_firmware_follows_installed_and_builtin_consumers_and_preserves_roo
             nouveau_output = ":" if case == "suppressed-nouveau" else f"printf '{nvidia_ref}\\n'"
             other_output = (
                 "printf 'nvidia/retained.bin\\n'" if case == "other-candidate"
+                else "printf 'ath11k/QCA6390/hw2.0/*\\n'" if case == "wildcard-candidate"
                 else f"printf '{single_file}\\n'" if case in named_file_cases
                 else ":"
             )
@@ -215,6 +218,8 @@ def test_slot_firmware_follows_installed_and_builtin_consumers_and_preserves_roo
             roots = ("brcm", "rtl_bt", "rtw88", "rtw89", "rockchip", "mediatek", "iwlwifi", "mrvl/prestera")
             supplied = ("tegra/retained.bin", "nvidia/retained.bin", "intel/ibt-fixture",
                         *(name + "/fixture.bin" for name in roots))
+            if case == "wildcard-candidate":
+                supplied += ("ath11k/QCA6390/hw2.0/board.bin",)
             if case in named_file_cases:
                 supplied += (single_file,)
             if case == "never-shipped-nvidia":
@@ -254,6 +259,8 @@ def test_slot_firmware_follows_installed_and_builtin_consumers_and_preserves_roo
                 "FIRMWARE_SWEEP_PREFIXES": "tegra nvidia intel amdgpu radeon i915 xe mellanox netronome intel/ipu intel/vsc",
                 "FIRMWARE_SWEEP_FILES": "r8a779x_usb3_rom.mem",
             }
+            if case == "wildcard-candidate":
+                params["FIRMWARE_SWEEP_PREFIXES"] += " ath11k"
             module_list = (b"drivers/gpu/drm/nouveau/nouveau.ko\n" if revision == 8
                            else b"drivers/net/other.ko\n")
             expected = image_verify.approved_modules(module_list, hashlib.sha256(module_list).hexdigest())
@@ -283,7 +290,14 @@ def test_slot_firmware_follows_installed_and_builtin_consumers_and_preserves_roo
                     assert f"{nvidia_ref}\t7.2.0-ceralive-rk3588/nouveau.ko" in proof["firmware_references"]
                     assert proof["candidate_consumers"]["nvidia"] == ["nouveau"]
                 assert proof["examined_firmware_references"] == (
-                    2 if revision == 8 or case in ("other-candidate", "regular-file-candidate") else 1)
+                    2 if revision == 8 or case in ("other-candidate", "regular-file-candidate", "wildcard-candidate") else 1)
+                if case == "wildcard-candidate":
+                    row = "ath11k/QCA6390/hw2.0/*\t7.2.0-ceralive-rk3588/other.ko"
+                    assert "ath11k" in proof["retained"] and "ath11k" not in proof["removed"]
+                    assert proof["candidate_consumers"]["ath11k"] == ["other"]
+                    assert proof["candidate_consumers"]["tegra"] == ["fixture"]
+                    assert row in proof["firmware_references"]
+                    assert proof["retention_scan"]["candidate_rows"]["ath11k"] == [row]
                 if case == "regular-file-candidate":
                     assert single_file in proof["retained"]
                     assert proof["retention_scan"]["candidate_types"][single_file] == "file"
@@ -293,6 +307,15 @@ def test_slot_firmware_follows_installed_and_builtin_consumers_and_preserves_roo
                     "slots": [proof | {"slot": slot, "reserve": "fixture"} for slot in ("rootfs_a", "rootfs_b")],
                 }
                 image_vm.validate_verification(receipt, IDENTITY, {}, expected, domain)
+                if case == "wildcard-candidate":
+                    for path in ("ath11k/*/board.bin", "ath11k/**", "ath11k/../*",
+                                 "ath11k//name*", "ath11k/board?.bin", "intel/*"):
+                        try:
+                            image_verify.candidate_consumers(["ath11k"], [f"{path}\tother.ko"])
+                        except StreamError:
+                            pass
+                        else:
+                            raise AssertionError(f"accepted invalid candidate firmware reference: {path}")
                 if (revision, case) in ((8, ""), (9, "other-candidate"), (9, "only-noncandidate-refs"),
                                          (9, "regular-file-candidate")):
                     assert_single_firmware_faults_are_rejected(receipt, expected, domain)

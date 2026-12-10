@@ -932,6 +932,11 @@ from the reader output and reports the removed and retained sets and scan count.
 The consumer map comes from the retention rows, not the emitted rows. The host
 requires exact agreement on candidate rows, consumers, paths and count, including
 a positive count when no references match candidates.
+Driver declarations keep their literal `*` basename patterns in both views.
+The verifier and host use the literal candidate prefix to attribute the
+consumer; the tar's firmware closure gate checks the concrete package-owned
+targets. Patterns are not allowed in candidate names, module paths or reference
+directory components.
 
 | Firmware fact | First source | Host cross-check |
 |---|---|---|
