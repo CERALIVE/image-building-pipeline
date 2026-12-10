@@ -263,12 +263,12 @@ mapfile -t install_calls <"${RUN_DIR}/mkosi-install.calls"
 # The prune now issues ONE removal per family it has proved has no consumer, in
 # candidate order, and must issue none at all for a preserved family. Asserting
 # the exact call list keeps both halves honest: a widened candidate list and a
-# silently-skipped prune each fail here.
+# silently-skipped prune each fail here. Require the end-of-options marker too.
 _expected_rm=""
 for _fw in qcom intel ath10k ath11k ath12k updates microchip nvidia tegra renesas; do
-	_expected_rm+="-rf ${RUN_DIR}/buildroot/usr/lib/firmware/${_fw}"$'\n'
+	_expected_rm+="-rf -- ${RUN_DIR}/buildroot/usr/lib/firmware/${_fw}"$'\n'
 done
-_expected_rm+="-f ${RUN_DIR}/buildroot/usr/lib/firmware/r8a779x_usb3_rom.mem"
+_expected_rm+="-f -- ${RUN_DIR}/buildroot/usr/lib/firmware/r8a779x_usb3_rom.mem"
 [[ "$(<"${RUN_DIR}/rm.calls")" == "${_expected_rm}" ]] || {
 	printf 'FAIL firmware prune issued unexpected removals:\n%s\n---- expected ----\n%s\n' \
 		"$(<"${RUN_DIR}/rm.calls")" "${_expected_rm}" >&2
