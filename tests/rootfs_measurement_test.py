@@ -139,10 +139,11 @@ systemctl() { printf 'FORBIDDEN HOST SERVICE CALL\\n' >&2; exit 99; }
 source "$1/mkosi/customize/postinst.d/services.sh"
 enable_service() { printf '%s\\n' "$1" >"${MEDIAMTX_DESTROOT}/enabled"; }
 CERALIVE_RUNTIME_SRC="$2/runtime"; MEDIAMTX_ARCH=arm64; MEDIAMTX_DESTROOT="$2/result"
+CERALIVE_SEALED_APT=1
 CERALIVE_SEALED_MEDIAMTX_SHA256="$3"
 setup_rtmp_gateway
 '''
-        for selected in (digest, "c" * 64):
+        for selected in (digest, "c" * 64, ""):
             result = subprocess.run(["bash", "-euo", "pipefail", "-c", script, "_",
                                      str(ROOT), str(work), selected],
                                     env={"PATH": os.environ["PATH"], "HOME": str(work), "TMPDIR": str(work)},
