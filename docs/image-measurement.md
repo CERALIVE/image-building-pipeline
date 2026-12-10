@@ -941,10 +941,17 @@ also block removal independently of package ownership.
 
 The build sweep, tar gate and slot verifier use the same candidate decision.
 It enumerates the plain, `.zst` and `.xz` representations of a named file, or
-the one prefix of a directory candidate. The sweep removes every installed
-representation of an unused file candidate, without following links during
-deletion. It keeps the paths that a driver or Bluetooth needs, including
-backing files reached through rooted driver links in another candidate.
+the one prefix of a directory candidate. A wildcard matches either the logical
+firmware name or the stored suffix spelling; the ownership check uses that
+same rule.
+
+Before deleting anything, the sweep traces every retained firmware symlink,
+including Bluetooth aliases and links in preserved families. It protects
+intermediate hops and backing files, then repeats the check for links in any
+newly retained candidate. A directory link protects the subtree it exposes.
+An unsafe plan fails before the first deletion. A safe plan removes every
+installed representation of an unused file candidate, without following
+links during deletion.
 
 The tar gate and slot verifier use the same dpkg ownership parser and
 merged-`/lib` check. An owned runtime target is present if one of its supported

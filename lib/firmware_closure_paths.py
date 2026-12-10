@@ -179,7 +179,13 @@ class FirmwareReference:
         if directory:
             # Protect the whole prefix even when the referenced leaf never shipped.
             return self.path == name or self.path.startswith(name + "/")
-        return self.matches_file(name) or (not self.pattern and self.path in representations(name))
+        return any(self.matches_file(member) for member in representations(name))
+
+    def wildcard_target(self, stored: str) -> str | None:
+        logical = firmware_name(stored)
+        if self.matches_file(logical):
+            return logical
+        return stored if self.matches_file(stored) else None
 
 
 def read_exceptions(data: bytes) -> dict[str, str]:
@@ -224,6 +230,7 @@ def package_firmware_paths(data: bytes, name: str) -> tuple[set[str], set[str]]:
 class FirmwareOwnership:
     shipped: frozenset[FirmwareName]
     leaves: frozenset[FirmwareName]
+    stored_leaves: frozenset[str]
 
     @classmethod
     def from_package_paths(cls, paths: Set[str]) -> Self:
@@ -236,6 +243,7 @@ class FirmwareOwnership:
         return cls(
             frozenset(names.values()),
             frozenset(name for path, name in names.items() if path not in directories),
+            frozenset(paths - directories),
         )
 
     def targets(self, ref: str) -> tuple[str, ...]:
@@ -243,7 +251,8 @@ class FirmwareOwnership:
         declaration = FirmwareReference(ref)
         if not declaration.pattern:
             return (ref,) if firmware_name(ref) in self.shipped else ()
-        return tuple(sorted(name for name in self.leaves if declaration.matches_file(name)))
+        return tuple(sorted({target for stored in self.stored_leaves
+                             if (target := declaration.wildcard_target(stored)) is not None}))
 
 
 def firmware_ownership(paths: RootfsPaths, read: Callable[[str], bytes]) -> FirmwareOwnership:
@@ -284,8 +293,8 @@ def firmware_backing_paths(paths: RootfsPaths, references: Iterable[FirmwareRefe
                 return ()
         except FileNotFoundError:
             return ()
-        names = (firmware_name(f"{parent}/{leaf}" if parent else leaf) for leaf in paths.children(resolved))
-        return {name for name in names if ref.matches_file(name)}
+        names = (f"{parent}/{leaf}" if parent else leaf for leaf in paths.children(resolved))
+        return {target for name in names if (target := ref.wildcard_target(name)) is not None}
 
     protected: set[str] = set()
     for ref in references:
@@ -302,6 +311,61 @@ def firmware_backing_paths(paths: RootfsPaths, references: Iterable[FirmwareRefe
                 except FileNotFoundError:
                     continue
     return protected
+
+
+def firmware_retained_paths(
+    paths: RootfsPaths, candidates: Mapping[str, bool], references: Iterable[FirmwareReference],
+    protected: Iterable[str], preserved: Iterable[str],
+) -> set[str]:
+    """Close the deletion plan over successfully resolved links before exposing it to the writer."""
+    refs = tuple(references)
+    preserved = tuple(preserved)
+    keep = set(protected)
+    keep.update(firmware_backing_paths(paths, refs))
+    root = paths.literal_entry(FIRMWARE_ROOT)
+    if root is None or not root.directory:
+        raise ClosureError(f"firmware root is not a literal directory: {FIRMWARE_ROOT}")
+    directories = [FIRMWARE_ROOT]
+    links: set[str] = set()
+    while directories:
+        parent = directories.pop()
+        for leaf in paths.children(parent):
+            child = f"{parent}/{leaf}"
+            node = paths.entry(child)
+            if node.directory:
+                directories.append(child)
+            elif node.link is not None:
+                links.add(child.removeprefix(FIRMWARE_ROOT + "/"))
+
+    while links:
+        removed_files: set[str] = set()
+        removed_prefixes: list[str] = []
+        for name, directory in candidates.items():
+            decision = firmware_candidate(paths, name, directory=directory, references=refs, protected=keep)
+            if not decision.keep:
+                removed_files.update(decision.members)
+                if directory:
+                    removed_prefixes.append(name + "/")
+        retained = {link for link in links
+                    if link not in removed_files and not link.startswith(tuple(removed_prefixes))}
+        if not retained:
+            break
+        links.difference_update(retained)
+        for link in sorted(retained):
+            trace: set[str] = set()
+            try:
+                target = paths.resolve(f"{FIRMWARE_ROOT}/{link}", trace)
+                if paths.entry(target).directory:
+                    if target.startswith(FIRMWARE_ROOT + "/"):
+                        keep.add(target.removeprefix(FIRMWARE_ROOT + "/") + "/")
+                    elif target == FIRMWARE_ROOT or FIRMWARE_ROOT.startswith(target + "/") or not target:
+                        keep.add("/")
+            except FileNotFoundError as error:
+                if any(link.startswith(prefix + "/") for prefix in preserved):
+                    raise ClosureError(f"dangling link in preserved firmware: {link}") from error
+            keep.update(path.removeprefix(FIRMWARE_ROOT + "/")
+                        for path in trace if path.startswith(FIRMWARE_ROOT + "/"))
+    return keep
 
 
 @dataclass(frozen=True, slots=True)
@@ -321,7 +385,8 @@ def firmware_candidate(
     members = representations(name, directory=directory)
     required = tuple(required)
     keep = bool(required) or any(ref.matches_candidate(name, directory=directory) for ref in references) or any(
-        path in members or (directory and path.startswith(name + "/")) for path in protected
+        path == "/" or path in members or (directory and path.startswith(name + "/"))
+        or (path.endswith("/") and any(member.startswith(path) for member in members)) for path in protected
     )
 
     def present(target: str) -> bool:

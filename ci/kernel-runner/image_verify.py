@@ -21,7 +21,7 @@ if (_LIB / "firmware_closure_paths.py").is_file():
     sys.path.insert(0, str(_LIB))
 from firmware_closure_paths import (
     ClosureError, FIRMWARE_ROOT, FirmwareReference, TargetState,
-    directory_paths, firmware_backing_paths, firmware_candidate, firmware_ownership, read_exceptions, representations,
+    directory_paths, firmware_candidate, firmware_ownership, firmware_retained_paths, read_exceptions, representations,
 )
 
 from image_capsule import Capsule, digest_file
@@ -240,7 +240,10 @@ def check_firmware(source: Path, slot: Path, params: dict[str, str],
             literal = paths.literal_entry(f"{FIRMWARE_ROOT}/{name}")
             if literal is not None and not (literal.directory if expected == "directory" else literal.regular):
                 raise StreamError(f"retained firmware candidate is not a {expected}: {name}")
-        protected = set(bluetooth) | firmware_backing_paths(paths, (ref for ref, _ in references))
+        protected = firmware_retained_paths(
+            paths, {name: kind == "directory" for name, kind in candidates.items()},
+            (ref for ref, _ in references), bluetooth, preserved,
+        )
     except ClosureError as error:
         raise StreamError(str(error)) from error
     slot_ownership = None

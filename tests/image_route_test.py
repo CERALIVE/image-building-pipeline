@@ -656,6 +656,122 @@ def test_firmware_sweep_output_passes_both_gates() -> None:
     print(f"firmware sweep → tar → slot: {len(cases)} cases, {controls} post-sweep corruption controls")
 
 
+def test_firmware_sweep_proves_retained_links_and_stored_targets_before_deletion() -> None:
+    closure = runpy.run_path(str(ROOT / "lib/firmware-closure.py"))
+    rom = "r8a779x_usb3_rom.mem"
+    failures = []
+    for case in ("bluetooth", "preserved", "cross-candidate", "directory-alias", "stored-xz", "stored-zst", "unsafe"):
+        with tempfile.TemporaryDirectory() as temporary:
+            work = pathlib.Path(temporary)
+            root = work / "root"
+            fw = root / "usr/lib/firmware"
+            for prefix in image_verify.FIRMWARE_FLOOR | {"unused", "other"}:
+                (fw / prefix).mkdir(parents=True, exist_ok=True)
+            (fw / "brcm/control.bin").write_bytes(b"control")
+            unused = fw / "unused/prunable.bin"
+            unused.write_bytes(b"do not touch if the plan fails")
+            (root / "lib").symlink_to("usr/lib")
+            modules = root / "usr/lib/modules/fixture"
+            modules.mkdir(parents=True)
+            (modules / "modules.builtin").write_text("kernel/drivers/fixture.ko\n")
+            info = root / "var/lib/dpkg/info"
+            info.mkdir(parents=True)
+            (work / "mkosi").symlink_to(ROOT / "mkosi", target_is_directory=True)
+            manifests = work / "manifests"
+            manifests.mkdir()
+            bt = manifests / "rk3588-bluetooth-firmware-roots.txt"
+            bt.write_text("runtime-composed fixture brcm/control*.bin # fixture\n")
+            exceptions = manifests / "firmware-closure-exceptions.txt"
+            exceptions.touch()
+            name = "other/" + rom if case == "directory-alias" else rom
+            stored = name + (".zst" if case == "stored-zst" else ".xz")
+            candidate = fw / stored
+            if case == "bluetooth":
+                (fw / "brcm/bt.bin").symlink_to("../" + stored)
+                candidate.symlink_to("brcm/control.bin")
+                bt.write_text("runtime-composed fixture brcm/bt*.bin # fixture\n")
+            else:
+                candidate.write_bytes(b"compressed representation")
+                if case == "preserved":
+                    (fw / "brcm/alias.bin").symlink_to("../" + stored)
+                elif case == "cross-candidate":
+                    (fw / "brcm/alias.bin").symlink_to("../other/anchor.bin")
+                    (fw / "other/anchor.bin").write_bytes(b"anchor")
+                    (fw / "other/additional.bin").symlink_to("../" + stored)
+                elif case == "directory-alias":
+                    (fw / "brcm/family").symlink_to("../other")
+                elif case == "unsafe":
+                    (fw / "brcm/bad.bin").symlink_to("bad.bin")
+            (info / "armbian-firmware-full.list").write_text(f"/usr/lib/firmware/{stored}\n")
+            ref = "r8a779x_usb3_*.mem" + pathlib.Path(stored).suffix if case.startswith("stored-") else "brcm/control.bin"
+            (modules / "modules.builtin.modinfo").write_bytes(
+                f"fixture.file=drivers/fixture\0fixture.firmware={ref}\0".encode())
+            params = {"FIRMWARE_SWEEP_PREFIXES": "unused other", "FIRMWARE_SWEEP_FILES": name,
+                      "FIRMWARE_PRESERVED_ROOTS": "brcm"}
+            env = os.environ | params
+            sweep = subprocess.run(
+                ["bash", "-euo", "pipefail", "-c",
+                 'log() { printf "%s\\n" "$*"; }; source "$1"; source "$2"; '
+                 'bluetooth_firmware_load "$3"; bluetooth_firmware_snapshot "$4/usr/lib/firmware"; '
+                 'firmware_sweep "$4"', "_", str(ROOT / "mkosi/customize/firmware-sweep.sh"),
+                 str(ROOT / "mkosi/customize/bluetooth-firmware.sh"), str(bt), str(root)],
+                env=env, capture_output=True, text=True, timeout=30)
+            if case == "unsafe":
+                if (sweep.returncode == 0 or "symlink cycle:" not in sweep.stderr
+                        or not unused.is_file() or not candidate.is_file()):
+                    failures.append((case, sweep.returncode, unused.is_file(), candidate.is_file()))
+                continue
+            archive = work / "rootfs.tar"
+            with tarfile.open(archive, "w") as tar:
+                tar.add(root, arcname=".")
+            with redirect_stdout(io.StringIO()) as tar_log:
+                closure["check"](archive, exceptions)
+            try:
+                verified = image_verify.check_firmware(work, root, params, env, False)
+                retained = name in verified["retained"]
+            except (StreamError, subprocess.CalledProcessError):
+                retained = False
+            dependents = {
+                "bluetooth": fw / "brcm/bt.bin",
+                "preserved": fw / "brcm/alias.bin",
+                "cross-candidate": fw / "other/additional.bin",
+                "directory-alias": fw / "brcm/family" / (rom + ".xz"),
+            }
+            dependency_ok = case not in dependents or dependents[case].is_file()
+            owned_decision = "never-shipped=0" in tar_log.getvalue()
+            if (sweep.returncode or unused.exists() or not candidate.is_file() or not dependency_ok
+                    or not retained or (case.startswith("stored-") and not owned_decision)):
+                failures.append((case, sweep.returncode, unused.exists(), candidate.is_file(), dependency_ok,
+                                 retained, owned_decision))
+                continue
+            if case.startswith("stored-"):
+                candidate.unlink()
+                with tarfile.open(archive, "w") as tar:
+                    tar.add(root, arcname=".")
+                with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()) as errors:
+                    try:
+                        closure["check"](archive, exceptions)
+                    except closure["ClosureError"]:
+                        assert f"MISSING fixture (built-in): {stored}" in errors.getvalue()
+                    else:
+                        raise AssertionError(f"closure accepted deleted owned stored target {stored}")
+                try:
+                    image_verify.check_firmware(work, root, params, env, False)
+                except StreamError as error:
+                    assert str(error) == f"firmware sweep removed a referenced candidate: {rom}"
+                else:
+                    raise AssertionError(f"slot accepted deleted owned stored target {stored}")
+            if case == "preserved":
+                candidate.unlink()
+                try:
+                    image_verify.check_firmware(work, root, params, env, False)
+                except StreamError as error:
+                    assert "dangling link in preserved firmware: brcm/alias.bin" in str(error)
+                else:
+                    raise AssertionError("slot accepted a broken preserved-family alias")
+    assert not failures, failures
+
+
 def reject_firmware_receipt(receipt: dict, modules: list[str], policy: tuple[dict[str, str], set[str]], case) -> None:
     try:
         image_vm.validate_verification(receipt, IDENTITY, {}, modules, policy)
