@@ -101,6 +101,7 @@ cat "$excluded_marker" >>"$previous"
 output="$receipts/$layer.jsonl"
 : >"$output"
 dpkg-query -W -f='${Package}\t${Version}\t${Architecture}\t${Status}\n' >"$work/status"
+declare -a rows=()
 line=-1
 while IFS=$'\t' read -r name version arch status; do
   line=$((line + 1))
@@ -118,8 +119,9 @@ while IFS=$'\t' read -r name version arch status; do
     continue
   fi
   # Resolve once, on the first real lookup. Keep receipt and exclusion writes
-  # in dpkg order, including the partial output before a failed lookup.
-  if [[ ! -v rows ]]; then
+  # in dpkg order, including the partial output before a failed lookup. The
+  # batch emits an entry for every status line, even when the first is blank.
+  if [[ ! -v 'rows[0]' ]]; then
     if [[ ! -s "$index" ]]; then
       log_error "index lookup for ${name}: index is missing or empty: ${index}"
     elif auth_lookup_package_status "$index" "$work/status" >"$work/matches"; then

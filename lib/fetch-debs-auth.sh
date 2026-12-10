@@ -95,8 +95,9 @@ auth_lookup_package() {
 # One legacy row per dpkg-query TSV line, in input order. A blank denotes a
 # missing or ambiguous match so the caller can fail at the original position.
 auth_lookup_package_status() {
-  local index="$1" status="$2"
-  AUTH_PACKAGE_STATUS="${status}" auth_scan_package_index "${index}" '
+  local index="$1"
+  local -x AUTH_PACKAGE_STATUS="$2"
+  auth_scan_package_index "${index}" '
     BEGIN {
       status=ENVIRON["AUTH_PACKAGE_STATUS"]
       RS="\n"

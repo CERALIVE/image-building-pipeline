@@ -114,6 +114,21 @@ for failure in missing wrong-version wrong-arch duplicate arch-all-conflict miss
 done
 printf 'PASS package-lock rows, exclusions, dates and first-failure behavior\n'
 
+installed runtime-1 1 arm64 >"$FIXTURE_STATUS"
+inherited_failures=0
+for inherited_rows in unrelated "$(printf 'pool/runtime-1.deb\t%s\t1' "$sha_b")"; do
+  rm -f "$receipts/runtime.jsonl" "$receipts/runtime.dates"
+  if ! rows="$inherited_rows" AUTH_PACKAGE_STATUS="$work/not-the-status" bash "$work/capture" runtime; then
+    printf 'FAIL inherited batch state rejected an indexed package\n' >&2
+    inherited_failures=1
+  elif ! cmp "$work/expected" "$receipts/runtime.jsonl"; then
+    printf 'FAIL inherited batch state changed the verified receipt\n' >&2
+    inherited_failures=1
+  fi
+done
+[[ "$inherited_failures" -eq 0 ]] || exit 1
+printf 'PASS inherited variables cannot supply or block verified package rows\n'
+
 if (( scans < 1 || scans > 2 )); then
   printf 'FAIL %s full Packages scans for nine lookups (expected at most two)\n' "$scans" >&2
   exit 1
