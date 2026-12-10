@@ -154,9 +154,10 @@ def firmware_reference(row: str) -> FirmwareReference:
 
 
 def matches_candidate(ref: FirmwareReference, name: str, kind: str) -> bool:
-    if kind == "directory":
-        return ref.path == name or ref.path.startswith(name + "/")
-    return ref.matches_file(name)
+    # The sweep protects a candidate prefix even when the configured candidate is a file.
+    if ref.path == name or ref.path.startswith(name + "/"):
+        return True
+    return kind == "file" and ref.matches_file(name)
 
 
 def candidate_consumers(candidates: Mapping[str, str], references: list[str]) -> dict[str, list[str]]:

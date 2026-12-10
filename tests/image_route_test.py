@@ -322,6 +322,7 @@ def test_slot_firmware_follows_installed_and_builtin_consumers_and_preserves_roo
 def test_tar_and_slot_firmware_declaration_matching() -> None:
     rom = "r8a779x_usb3_rom.mem"
     pattern = "r8a779x_usb3_*.mem"
+    sweep_declarations = (f"{rom}/child.bin", f"{rom}/child*.bin")
     # Declaration, claimed object, installed object, tar verdict, slot error.
     cases = [
         (pattern, rom, rom, True, ""),
@@ -340,6 +341,7 @@ def test_tar_and_slot_firmware_declaration_matching() -> None:
         (pattern, rom + ".xz", None, False, ""),
         (pattern + ".xz", rom + ".xz", rom + ".xz", True, ""),
         ("brcm/fixture.bin", rom + ".zst", rom + ".zst", True, ""),
+        *((declaration, rom, rom, True, "") for declaration in sweep_declarations),
     ]
     failures = []
     for declaration, owned, installed, expect_tar, expect_error in cases:
@@ -360,7 +362,8 @@ def test_tar_and_slot_firmware_declaration_matching() -> None:
             (firmware / "brcm/fixture.bin").touch()
             (work / "mkosi").symlink_to(ROOT / "mkosi", target_is_directory=True)
             (work / "manifests").mkdir()
-            (work / "manifests/rk3588-bluetooth-firmware-roots.txt").write_text(
+            bt_roots = work / "manifests/rk3588-bluetooth-firmware-roots.txt"
+            bt_roots.write_text(
                 "runtime-composed fixture brcm/fixture*.bin # fixture\n")
             if installed is not None:
                 target = firmware / installed
@@ -371,6 +374,17 @@ def test_tar_and_slot_firmware_declaration_matching() -> None:
                 "FIRMWARE_SWEEP_FILES": rom,
                 "FIRMWARE_PRESERVED_ROOTS": "",
             }
+            if declaration in sweep_declarations:
+                params["FIRMWARE_PRESERVED_ROOTS"] = "brcm"
+                (firmware / "unused").mkdir()
+                subprocess.run(
+                    ["bash", "-euo", "pipefail", "-c",
+                     'log() { printf "%s\\n" "$*"; }; '
+                     'source "$1/firmware-sweep.sh"; source "$1/bluetooth-firmware.sh"; '
+                     'bluetooth_firmware_load "$2"; bluetooth_firmware_snapshot "$3/usr/lib/firmware"; '
+                     'firmware_sweep "$3"', "_", str(ROOT / "mkosi/customize"), str(bt_roots), str(root)],
+                    env=os.environ | params, check=True, capture_output=True, timeout=30)
+                assert (firmware / rom).is_file() and not (firmware / "unused").exists(), declaration
             archive = work / "rootfs.tar"
             with tarfile.open(archive, "w") as tar:
                 tar.add(root, arcname=".")
@@ -393,7 +407,8 @@ def test_tar_and_slot_firmware_declaration_matching() -> None:
                     "slots": [proof | {"slot": label, "reserve": "fixture"} for label in ("rootfs_a", "rootfs_b")],
                 }
                 types = dict.fromkeys(params["FIRMWARE_SWEEP_PREFIXES"].split(), "directory") | {rom: "file"}
-                image_vm.validate_verification(receipt, IDENTITY, {}, [], (types, set()))
+                preserved = set(params["FIRMWARE_PRESERVED_ROOTS"].split())
+                image_vm.validate_verification(receipt, IDENTITY, {}, [], (types, preserved))
                 if installed == rom:
                     assert proof["candidate_consumers"][rom] == ["fixture"], declaration
                     assert proof["retention_scan"]["candidate_rows"][rom] == [declaration + "\tfixture (built-in)"]

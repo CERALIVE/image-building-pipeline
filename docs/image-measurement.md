@@ -921,10 +921,12 @@ The same locked unit then starts a fresh no-network verifier overlay using
 the approved source/base and public metadata. It rechecks tar size, boot,
 firmware closure/inventory, package identities, kernel metadata and actual
 clean ext4 reserves. Driver declarations use the tar closure gate's grammar,
-including punctuation and basename `*` patterns. A named-file candidate
-matches only in the declaration's exact parent; a directory candidate retains
-its whole prefix. A missing candidate fails if Bluetooth needs it or if a
-matching declaration and the Armbian ownership list require it. For a named
+including punctuation and basename `*` patterns. As in the build sweep, a
+declaration below a candidate's literal prefix protects that candidate, even
+when it is a named file. A basename wildcard can also match a named-file
+candidate directly in the declaration's exact parent. A missing candidate
+fails if Bluetooth needs it or if a matching declaration and the Armbian
+ownership list require it. For a named
 file matched only by a wildcard, the slot requires an exact, unsuffixed
 package leaf claim to infer removal. The build sweep is unchanged, and the
 slot still observes only the configured literal candidate, not `.xz` or
