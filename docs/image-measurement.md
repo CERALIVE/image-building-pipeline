@@ -926,19 +926,18 @@ declaration below a candidate's literal prefix protects that candidate, even
 when it is a named file. A missing candidate fails if Bluetooth needs it or
 if both a declaration and the Armbian ownership list match that literal
 prefix. A basename wildcard can also be attributed to a named-file candidate
-in its exact parent for the receipt, but that does not change the plain-slot
-retention or Nouveau verdict. The sweep plans the entire deletion before
-unlinking anything. For named files it removes unused `.xz` and `.zst`
-alternates. It follows driver, Bluetooth and surviving firmware aliases to
-protect all needed hops, including aliases from preserved families. If the
-existing plain-file or directory policy would delete a dependency, it stops
-before any removal instead of changing that candidate's receipt verdict.
+in its exact parent for the receipt, but that does not change retention or
+Nouveau proof. The sweep plans all removals before unlinking anything. It
+removes unused `.xz` and `.zst` spellings of configured file candidates, but
+follows surviving aliases, including directory aliases through the rest of
+the staged image. If a legacy deletion would break a retained path, the
+sweep refuses the plan before removing anything. A driver declaration with
+an available compressed fallback need not retain a plain file that the
+legacy sweep would remove.
 
-The tar gate checks individual package-owned targets across all packages.
-The slot independently checks compressed spellings, including missing owned
-driver targets and backing paths, and reports a retained candidate only if
-its needed alternate resolves to a regular file. An uncompressed candidate
-still has to be the configured literal type. The verifier also checks preserved roots and
+The slot observes only the configured literal candidate, not `.xz` or `.zst`
+alternatives. The tar gate checks individual package-owned targets across all
+packages, including compressed representations. The verifier also checks preserved roots and
 rejects leftover sweep candidates with neither a literal-prefix declaration
 nor Bluetooth use. Each slot reports
 two views of the firmware check. The retention view records the reference rows

@@ -336,11 +336,11 @@ def test_tar_and_slot_firmware_declaration_matching() -> None:
         ("ath11k/board[0].bin", "ath11k/board0.bin", "ath11k/board0.bin", False, "invalid candidate"),
         ("ath11k/../board.bin", None, None, False, "invalid candidate"),
         ("ath11k/board*.bin", "ath11k/board0.bin", None, False, ""),
-        (rom, rom + ".xz", rom + ".xz", True, ""),
+        (rom, rom + ".xz", rom + ".xz", True, "removed a referenced candidate"),
         (pattern, rom + ".xz", rom + ".xz", True, ""),
-        (pattern, rom + ".xz", None, False, "removed a referenced candidate"),
+        (pattern, rom + ".xz", None, False, ""),
         (pattern + ".xz", rom + ".xz", rom + ".xz", True, ""),
-        ("brcm/fixture.bin", rom + ".zst", rom + ".zst", True, "left an unreferenced candidate"),
+        ("brcm/fixture.bin", rom + ".zst", rom + ".zst", True, ""),
         *((declaration, rom, rom, True, "") for declaration in sweep_declarations),
     ]
     failures = []
@@ -412,7 +412,7 @@ def test_tar_and_slot_firmware_declaration_matching() -> None:
                 if installed == rom:
                     assert proof["candidate_consumers"][rom] == ["fixture"], declaration
                     assert proof["retention_scan"]["candidate_rows"][rom] == [declaration + "\tfixture (built-in)"]
-                if declaration == pattern and installed is None and owned == rom:
+                if declaration == pattern and installed is None:
                     assert rom in proof["removed"] and proof["candidate_consumers"][rom] == ["fixture"]
     assert not failures, failures
 

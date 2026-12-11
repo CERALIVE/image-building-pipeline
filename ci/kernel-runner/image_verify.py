@@ -19,10 +19,7 @@ import tarfile
 _LIB = Path(__file__).resolve().parents[2] / "lib"
 if (_LIB / "firmware_closure_paths.py").is_file():
     sys.path.insert(0, str(_LIB))
-from firmware_closure_paths import (
-    ClosureError, FirmwareOwnership, FirmwareReference, FirmwareTree, covers, dpkg_list_records,
-    read_exceptions, representations, sweep_dependencies,
-)
+from firmware_closure_paths import ClosureError, FirmwareReference
 
 from image_capsule import Capsule, digest_file
 from image_stream import Identity, StreamError, list_directory, listed_entry, retry_check, unique_object
@@ -167,11 +164,10 @@ def matches_candidate(row: str, name: str, kind: str) -> bool:
     path, _, owner = row.partition("\t")
     if sweep_matches(path, name):
         return True
-    if kind != "file" or not module_consumers(owner):
+    if kind != "file" or "*" not in path or not module_consumers(owner):
         return False
     try:
-        reference = FirmwareReference(path)
-        return any(reference.matches_file(member) for member in representations(name))
+        return FirmwareReference(path).matches_file(name)
     except ClosureError:
         return False  # The tar gate still validates declarations outside the candidate rows.
 
@@ -208,99 +204,6 @@ def firmware_rows(refs: list[str], candidates: Mapping[str, str]) -> list[str]:
         if any(matches_candidate(row, name, kind) for name, kind in candidates.items()):
             rows.append(row)
     return sorted(rows)
-
-
-def compressed_claims(tree: FirmwareTree, name: str, *, explicit: bool) -> FirmwareOwnership:
-    """Read just the compressed-candidate ownership domain, without changing legacy slot claims."""
-    paths: set[str] = set()
-    legacy: set[str] = set()
-    members = set(representations(name))
-    prefixes = tuple(member + "/" for member in members)
-    alternates = members - {name}
-    directory = tree.resolve("var/lib/dpkg/info", set())
-    for ledger in list_directory(tree.root / directory):
-        if not ledger.endswith(".list"):
-            continue
-        path = tree.resolve(f"{directory}/{ledger}", set())
-        if not stat.S_ISREG(tree.observe(path)[0]):
-            raise ClosureError(f"not a regular dpkg inventory: {ledger}")
-        data = (tree.root / path).read_bytes()
-        claimed_here: set[str] = set()
-        for row in data.decode(errors="surrogateescape").split("\n"):
-            row = row.removeprefix("/")
-            for root, claims in (("usr/lib/firmware/", paths), ("lib/firmware/", legacy)):
-                if row.startswith(root):
-                    leaf = row.removeprefix(root)
-                    if leaf in members or leaf.startswith(prefixes):
-                        claims.add(leaf)
-                        claimed_here.add(leaf)
-                    break
-        # Leave unrelated and plain-only inventory verdicts to their existing gates.
-        if claimed_here & (members if explicit else alternates):
-            dpkg_list_records(data, ledger)
-    if not explicit and not (legacy & alternates):
-        legacy.clear()
-    if legacy and tree.resolve("lib", set()) != tree.resolve("usr/lib", set()):
-        raise ClosureError("legacy firmware ownership requires a merged /lib alias")
-    return FirmwareOwnership.from_package_paths(paths | legacy)
-
-
-def observe_compressed_firmware(
-    source: Path, slot: Path, files: set[str], refs: list[str], bluetooth: list[str],
-) -> tuple[set[str], set[str]]:
-    """Independently reject leftovers or missing needed alternates in this slot."""
-    tree = FirmwareTree(slot)
-    alternates = {member for name in files for member in representations(name)[1:]}
-    if not alternates:
-        return set(), set()
-    try:
-        modes = {path: tree.literal_mode(path) for path in alternates}
-        installed = {path for path, mode in modes.items() if mode is not None}
-        protected = sweep_dependencies(tree, installed, (row.partition("\t")[0] for row in refs), bluetooth)
-        present = set()
-        for name in sorted(files):
-            members = set(representations(name))
-            for member in sorted(installed & (members - {name})):
-                if not covers(member, protected):
-                    raise StreamError(f"firmware sweep left an unreferenced candidate: {name}")
-                if not tree.regular(member):
-                    raise StreamError(f"retained compressed firmware is not a regular file: {member}")
-                present.add(name)
-            if (members - {name}) & (protected - installed):
-                raise StreamError(f"firmware sweep removed a referenced candidate: {name}")
-        # Concrete driver targets depend on dpkg claims (runtime links do not).
-        excepted = set()
-        for name in sorted(files):
-            members = set(representations(name))
-            declarations = []
-            explicit = False
-            for row in refs:
-                path = row.partition("\t")[0]
-                try:
-                    ref = FirmwareReference(path)
-                except ClosureError:
-                    continue  # The legacy receipt path still owns invalid candidate rows.
-                if any(ref.matches_file(member) for member in members):
-                    declarations.append(path)
-                    explicit |= not ref.matches_file(name)
-            if not declarations:
-                continue
-            ownership = compressed_claims(tree, name, explicit=explicit)
-            for declaration in declarations:
-                for target in ownership.targets(declaration):
-                    if target not in members:
-                        continue
-                    compressed = target != name or bool(ownership.stored_leaves & (members - {name}))
-                    if not compressed or any(tree.regular(member) for member in representations(target)):
-                        continue
-                    policy = source / "manifests/firmware-closure-exceptions.txt"
-                    if not policy.is_file() or target not in read_exceptions(policy.read_bytes()):
-                        raise StreamError(f"firmware sweep removed a referenced candidate: {name}")
-                    if target == name and name not in ownership.stored_leaves:
-                        excepted.add(name)
-        return present, excepted
-    except (ClosureError, OSError, UnicodeError) as error:
-        raise StreamError(str(error)) from error
 
 
 def check_firmware(source: Path, slot: Path, params: dict[str, str],
@@ -347,16 +250,13 @@ def check_firmware(source: Path, slot: Path, params: dict[str, str],
     prefixes = set(params["FIRMWARE_SWEEP_PREFIXES"].split())
     candidates = {name: "directory" if name in prefixes else "file"
                   for name in (params["FIRMWARE_SWEEP_PREFIXES"] + " " + params["FIRMWARE_SWEEP_FILES"]).split()}
-    compressed, excepted = observe_compressed_firmware(
-        source, slot, set(candidates) - prefixes, refs, bluetooth,
-    )
     for name, expected in candidates.items():
-        # Keep #344's verdict for the literal candidate; alternates have their own proof.
+        # A basename expansion is receipt evidence, not a reason to second-guess the unchanged writer.
         matched = any(sweep_matches(path, name) for path, _ in references)
         sweep_rows[name] = sorted(line for line in refs if matches_candidate(line, name, expected))
         runtime = any(sweep_matches(path, name) for path in bluetooth)
         info = listed_entry(firmware, name)
-        present = info is not None or name in compressed
+        present = info is not None
         decisions[name] = present
         if info is not None:
             kind = ("directory" if stat.S_ISDIR(info.st_mode)
@@ -367,11 +267,8 @@ def check_firmware(source: Path, slot: Path, params: dict[str, str],
             if not matched and not runtime:
                 raise StreamError(f"firmware sweep left an unreferenced candidate: {name}")
             retained.add(name)
-        elif present:
-            candidate_types[name] = "file"
-            retained.add(name)
         else:
-            if runtime or (name not in excepted and matched and any(sweep_matches(path, name) for path in owned)):
+            if runtime or (matched and any(sweep_matches(path, name) for path in owned)):
                 raise StreamError(f"firmware sweep removed a referenced candidate: {name}")
             removed.add(name)
     consumers = {name: candidate_consumers({name: candidates[name]}, rows)[name] for name, rows in sweep_rows.items()}

@@ -1,5 +1,6 @@
 """Compare the slot and controller with pinned master on actual sweep output."""
 
+import errno
 import os
 import subprocess
 import sys
@@ -10,6 +11,7 @@ from functools import cache
 from itertools import product
 from lzma import compress
 from pathlib import Path
+from random import Random
 from types import ModuleType
 from unittest.mock import patch
 
@@ -62,28 +64,28 @@ def payload_for(suffix: str) -> bytes:
 
 def writer_output(work: Path, declaration: str, nodes: dict[str, str],
                   claims: tuple[tuple[str, ...], tuple[str, ...]], source: Path,
-                  bluetooth: str = "brcm/fixture*.bin") -> tuple[
+                  bluetooth: str = "brcm/fixture*.bin", prefix: str = "unused") -> tuple[
                       Path, dict[str, str], subprocess.CompletedProcess[bytes], Snapshot]:
     root = work / "root"
     modules = root / "usr/lib/modules/fixture"
     modules.mkdir(parents=True)
     (modules / "modules.builtin").write_text("kernel/drivers/fixture.ko\n")
-    (modules / "modules.builtin.modinfo").write_bytes(
-        f"fixture.file=drivers/fixture\0fixture.firmware={declaration}\0".encode())
+    metadata = ["fixture.file=drivers/fixture", *(f"fixture.firmware={ref}" for ref in declaration.splitlines())]
+    (modules / "modules.builtin.modinfo").write_bytes(("\0".join(metadata) + "\0").encode())
     (root / "lib").symlink_to("usr/lib")
     info = root / "var/lib/dpkg/info"
     info.mkdir(parents=True)
     for name, paths in zip(("armbian-firmware-full", "other"), claims, strict=True):
         (info / f"{name}.list").write_text("".join(f"{path}\n" for path in paths))
     firmware = root / "usr/lib/firmware"
-    for name in (*image_verify.FIRMWARE_FLOOR, "unused"):
+    for name in (*image_verify.FIRMWARE_FLOOR, *prefix.split()):
         (firmware / name).mkdir(parents=True, exist_ok=True)
     (firmware / "brcm/fixture.bin").touch()
     for name, kind in nodes.items():
-        target = firmware / name
+        target = root / name[1:] if name.startswith("/") else firmware / name
         target.parent.mkdir(parents=True, exist_ok=True)
         if kind == "directory":
-            target.mkdir()
+            target.mkdir(exist_ok=True)
         elif kind == "file":
             target.write_bytes(payload_for(target.suffix))
         else:
@@ -94,7 +96,7 @@ def writer_output(work: Path, declaration: str, nodes: dict[str, str],
     bt.write_text(f"runtime-composed fixture {bluetooth} # fixture\n")
     canary = work / "canary"
     canary.write_bytes(b"outside the staging root")
-    params = {"FIRMWARE_SWEEP_PREFIXES": "unused", "FIRMWARE_SWEEP_FILES": ROM,
+    params = {"FIRMWARE_SWEEP_PREFIXES": prefix, "FIRMWARE_SWEEP_FILES": ROM,
               "FIRMWARE_PRESERVED_ROOTS": "brcm"}
     before = snapshot(root)
     result = subprocess.run(
@@ -118,7 +120,8 @@ def assess(verifier: ModuleType, controller: ModuleType, work: Path, root: Path,
             "slots": [proof | {"slot": slot, "reserve": "fixture"} for slot in ("rootfs_a", "rootfs_b")]}
     host_error = None
     try:
-        controller.validate_verification(wire, IDENTITY, {}, [], ({"unused": "directory", ROM: "file"}, {"brcm"}))
+        candidates = dict.fromkeys(params["FIRMWARE_SWEEP_PREFIXES"].split(), "directory") | {ROM: "file"}
+        controller.validate_verification(wire, IDENTITY, {}, [], (candidates, {"brcm"}))
     except StreamError as error:
         host_error = str(error)
     return None, host_error, proof
@@ -280,11 +283,12 @@ def test_compressed_cleanup_against_narrow(source: Path, narrow_verify: ModuleTy
              stored: control}, ("driver.bin",), (), (stored,), False),
             ("unneeded dangling alias " + suffix, control, {stored: "absent"}, (), (stored,), (), False),
             ("unused escaping alias " + suffix, control, {stored: "../../../../canary"}, (), (stored,), (), False),
-            ("unsafe compressed node " + suffix, control, {stored: "directory"}, (), (), (), True),
+            ("suffixed directory " + suffix, control, {stored: "directory"}, (), (), (), False),
         ])
     equal = compressed = refused = 0
     for label, ref, nodes, claims, extra, required, unsafe in fixtures:
         results = []
+        corrupted = []
         with tempfile.TemporaryDirectory() as temporary:
             for flavor, path, verifier, vm in (("base", source, narrow_verify, narrow_vm),
                                                ("head", ROOT, image_verify, image_vm)):
@@ -300,18 +304,20 @@ def test_compressed_cleanup_against_narrow(source: Path, narrow_verify: ModuleTy
                 sweep.check_returncode()
                 tar = tar_result(path, work, root)
                 slot = assess(verifier, vm, work, root, params)
-                if flavor == "head" and set(required) & {XZ, ZST}:
+                if set(required) & {XZ, ZST}:
                     firmware = root / "usr/lib/firmware"
                     (firmware / (set(required) & {XZ, ZST}).pop()).unlink()
-                    corrupted_slot = assess(verifier, vm, work, root, params)
-                    assert corrupted_slot[0] in (MISSING, "slot inventory refused"), (label, corrupted_slot)
-                    if label.startswith(("literal", "wildcard", "stored", "driver rooted chain")):
-                        assert tar_result(path, work, root)[0] == 1, label
+                    corrupted.append((tar_result(path, work, root), assess(verifier, vm, work, root, params)))
+                    if label.startswith(("literal", "wildcard", "stored literal", "driver rooted chain")):
+                        assert corrupted[-1][0][0] == 1, label
+                    if label.startswith("Bluetooth"):
+                        assert corrupted[-1][1][0] == "slot inventory refused", label
                 results.append((after, tar, slot))
                 if flavor == "base" and unsafe:
                     assert "unused" not in after and all(name not in after for name in required), label
             if unsafe:
                 continue
+            assert not corrupted or corrupted[0] == corrupted[1], (label, corrupted)
             before, after = results
             assert {k: v for k, v in before[0].items() if k not in extra} == after[0], label
             assert all(name in before[0] and name not in after[0] for name in extra), label
@@ -321,10 +327,146 @@ def test_compressed_cleanup_against_narrow(source: Path, narrow_verify: ModuleTy
                 assert before == after, (label, before[1:], after[1:])
                 equal += 1
             else:
-                assert after[1][0] == 0 and after[2][:2] == (None, None), (label, after[1:])
-                assert (ROM in after[2][2]["retained"]) == bool(set(required) & {XZ, ZST}), label
+                assert before[1:] == after[1:], (label, before[1:], after[1:])
                 compressed += 1
     print(f"compressed differential: {equal} identical controls, {compressed} compressed cases, {refused} pre-delete refusals")
+
+
+def alias_target(root: Path, name: Path) -> Path | int:
+    path = root / name
+    try:
+        path.stat()
+        endpoint = path.resolve(strict=True)
+    except OSError as error:
+        if error.errno not in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP):
+            raise
+        return error.errno
+    return Path(os.path.relpath(endpoint, root))
+
+
+def alias_view(root: Path, omitted: set[str]) -> dict[Path, Path | int]:
+    """Measure the surviving alias namespace with kernel stat/realpath, not the planner."""
+    fw = root / "usr/lib/firmware"
+    pending = [(entry, frozenset()) for entry in fw.rglob("*")
+               if entry.is_symlink() and entry.relative_to(fw).parts[0] not in omitted]
+    resolved = {}
+    while pending:
+        path, parents = pending.pop()
+        name = path.relative_to(root)
+        endpoint = alias_target(root, name)
+        if isinstance(endpoint, Path) and not endpoint.is_relative_to("..") and path.is_dir():
+            if endpoint not in parents:
+                pending.extend((child, parents | {endpoint}) for child in path.iterdir())
+        if path.is_symlink() or path.is_file():
+            resolved[name] = endpoint
+    return resolved
+
+
+def graph_cases():
+    control = "brcm/fixture.bin"
+    compat = "/usr/share/fw-compat/"
+    yield ("compressed re-entry", control, {
+        "brcm/family": "../../../share/fw-compat", compat + "alias.xz": "../../lib/firmware/" + XZ,
+        XZ: "file",
+    }, (XZ,))
+    yield ("legacy re-entry", control, {
+        "brcm/family": "../../../share/fw-compat", compat + "alias.bin": "../../lib/firmware/renesas/code.bin",
+        "renesas/code.bin": "file",
+    }, ("renesas/code.bin",))
+    yield ("optional alias", f"brcm/shared/{ROM}\n{ROM}", {"brcm/shared": "..", ROM: "file"}, (ROM,))
+    yield ("mixed wildcard", PATTERN, {ROM: "file", XZ: "file"}, (ROM, XZ))
+    yield ("wrong-type candidate", control, {ROM: "directory", CHILD: "file"}, (CHILD,))
+    rng = Random(342)
+    fw = "usr/lib/firmware/"
+    relays = ("brcm/alias", "brcm/other", "renesas/link", "usr/share/fw-compat/bridge",
+              "usr/share/fw-compat/loop")
+    relays = tuple(x if x.startswith("usr/") else fw + x for x in relays)
+    targets = (*relays, fw + "brcm", fw + "renesas", fw + "renesas/code.bin", fw + ROM, fw + XZ, fw + ZST,
+               "usr/share/fw-compat", "usr/share/absent", "../canary")
+    for seed in range(96):
+        nodes = {"renesas/code.bin": "file"}
+        for name in ROM_NAMES:
+            if rng.choice((True, False)):
+                nodes[name] = "file"
+        for link in relays:
+            target = rng.choice(targets)
+            # Leave the staging tree only for the scratch canary; all other
+            # targets can be independently resolved by the host kernel.
+            nodes["/" + link] = os.path.relpath(target, str(Path(link).parent))
+        claims = tuple(name for name in (*ROM_NAMES, "renesas/code.bin") if rng.choice((True, False)))
+        yield (f"graph-{seed}", control, nodes, claims)
+
+
+def test_graph_reachability(source: Path, narrow_verify: ModuleType, narrow_vm: ModuleType) -> None:
+    equal = cleaned = refused = 0
+    for label, declaration, nodes, claims in graph_cases():
+        with tempfile.TemporaryDirectory() as temporary:
+            work = Path(temporary)
+            # Materialize the original with no candidates present in the policy.
+            original, _, sweep, _ = writer_output(
+                work / "original", declaration, nodes, (claims_for(*claims), ()), source, prefix="")
+            sweep.check_returncode()
+            (original / "usr/lib/firmware/unused").mkdir()
+            # Test the real master and candidate entry points on identical graphs.
+            results = []
+            for flavor, path, verifier, vm in (("master", source, narrow_verify, narrow_vm),
+                                               ("candidate", ROOT, image_verify, image_vm)):
+                run = work / flavor
+                prefix = "unused" if label in {"optional alias", "mixed wildcard", "compressed re-entry"} else "unused renesas"
+                root, params, sweep, before = writer_output(
+                    run, declaration, nodes, (claims_for(*claims), ()), path, prefix=prefix)
+                after = snapshot(root)
+                results.append((after, sweep.returncode, tar_result(path, run, root),
+                                assess(verifier, vm, run, root, params), before))
+                if flavor == "master" and label != "wrong-type candidate":
+                    sweep.check_returncode()
+            (old, old_rc, tar, slot, _), (new, rc, new_tar, new_slot, before) = results
+            legacy_removed = set(before) - set(old)
+            hypothetical = alias_view(original, legacy_removed | {XZ, ZST})
+            broken = {name for name, end in hypothetical.items()
+                      if alias_target(work / "master/root", name) != end}
+            # A missing endpoint can conceal an existing relay: replacing a
+            # deleted symlink with a regular marker reveals that lookup.
+            for victim in legacy_removed:
+                link = original / "usr/lib/firmware" / victim
+                if not link.is_symlink():
+                    continue
+                target = os.readlink(link)
+                link.unlink()
+                link.touch()
+                try:
+                    broken.update(name for name, end in hypothetical.items()
+                                  if alias_target(original, name) != end)
+                finally:
+                    link.unlink()
+                    link.symlink_to(target)
+            if rc and not old_rc:
+                assert new == before and broken, (label, legacy_removed, broken)
+                refused += 1
+                continue
+            assert not broken, (label, broken)
+            assert all(alias_target(work / "candidate/root", name) == end
+                       for name, end in hypothetical.items()), label
+            assert set(new) <= set(old) and all(old[k] == v for k, v in new.items()), label
+            assert set(old) - set(new) <= {XZ, ZST}, label
+            if label.startswith("graph-"):
+                # Each generated alternate is a distinct regular payload. It
+                # may survive only if an independently resolved alias sees it.
+                reached = set(hypothetical.values())
+                assert set(new) & {XZ, ZST} == {name for name in old.keys() & {XZ, ZST}
+                                                if Path("usr/lib/firmware", name) in reached}, label
+            assert rc == old_rc, label
+            assert (tar, slot) == (new_tar, new_slot), label
+            if old == new:
+                equal += 1
+            else:
+                cleaned += 1
+            if label == "compressed re-entry":
+                assert XZ in new, label
+            if label in {"optional alias", "mixed wildcard"}:
+                assert new_tar[0] == 0 and new_slot[:2] == (None, None), label
+    print(f"graph differential: {equal} exact master matches, {cleaned} compressed-only removals, "
+          f"{refused} unsafe master plans refused before mutation")
 
 
 if __name__ == "__main__":
@@ -341,5 +483,6 @@ if __name__ == "__main__":
             narrow = load_master("image_verify", NARROW)
         with patch.dict(sys.modules, {"image_verify": narrow}):
             controller = load_master("image_vm", NARROW)
+        test_graph_reachability(source, narrow, controller)
         test_compressed_cleanup_against_narrow(source, narrow, controller)
         test_narrow_retains_its_historical_comparison(source, narrow, controller)

@@ -17,7 +17,7 @@ import sys
 import tarfile
 import tempfile
 
-from firmware_closure_paths import ClosureError, FirmwareOwnership, dpkg_list_records, read_exceptions, representations
+from firmware_closure_paths import ClosureError, FirmwareOwnership, dpkg_list_records, read_exceptions
 
 
 @dataclass(frozen=True, slots=True)
@@ -244,7 +244,7 @@ def check(artifact: Path, exceptions_file: Path) -> None:
                 never_shipped += 1
                 print(f"firmware closure: never-shipped {module}: {ref}")
             for target in targets:
-                if any(tree.present(f"usr/lib/firmware/{path}") for path in representations(target)):
+                if any(tree.present(f"usr/lib/firmware/{target}{suffix}") for suffix in ("", ".zst", ".xz")):
                     continue
                 if target in exceptions:
                     print(f"firmware closure: exception {module}: {target}: {exceptions[target]}")

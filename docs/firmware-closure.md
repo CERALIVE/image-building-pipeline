@@ -43,10 +43,8 @@ direct children. Directory components are literal; `**`, other glob syntax,
 escaping and spaces in wildcard declarations are not supported. Ordinary
 ASCII spaces in owned or exact reference basenames are literal. Tabs,
 control characters and non-LF record separators cannot name ownership.
-Patterns match exact package-owned names after removing compression suffixes.
-If only the stored spelling matches (for example `chip*.bin.xz`), that stored
-spelling is the target. A `.zst` sibling cannot replace the required `.xz`.
-The pattern is never expanded from files that happen to survive in the artifact. Because dpkg lists are
+Patterns match exact package-owned names after removing compression suffixes,
+not filenames that happen to survive in the artifact. Because dpkg lists are
 untyped, a row with listed descendants is a structural directory for wildcard
 matching. A leaf row is not discarded merely because a directory occupies that
 name in the final rootfs.

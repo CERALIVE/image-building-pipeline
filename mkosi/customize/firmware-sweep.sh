@@ -186,6 +186,7 @@ for row in plan:
       keep) kept+=("${member} (referenced by an installed module: ${detail})"); continue ;;
       tree) rm -rf -- "${fw:?}/${member}" || return 1 ;;
       file) rm -f -- "${fw:?}/${member}" || return 1 ;;
+      wrong-type) log "FATAL: file sweep candidate is a directory: ${member}"; return 1 ;;
       *) return 1 ;;
     esac
     if [[ -z "${logged[${detail}]:-}" ]]; then
