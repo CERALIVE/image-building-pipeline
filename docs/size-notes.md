@@ -8,14 +8,11 @@ slots additionally require 536,870,912 **bavail** bytes and
 `max(ceil(total_inodes/10),20000)` free inodes after population. The shared gate
 subtracts both root-reserved blocks and ext4's internal extent reserve.
 See [full-firmware closure and slot contract](bluetooth-firmware-closure.md).
-The current mainline/full-firmware references are the override-free 2026-10-20
-candidate rootfs tars: Rock 5B+ OS 2026.10.96 **2,815,037,440 B** and Orange Pi
-5+ OS 2026.10.95 **2,813,675,520 B**. Both passed the unchanged absolute 3.5 GB
-gate. They are non-debug with production PARTLABELs and a non-production RAUC
-signer; size evidence alone is not fleet or full hardware qualification.
-Section 4 records the artifacts, hashes and unattributed growth over the
-2026-09-26 local-override baselines. Older vendor-BSP measurements remain
-historical below.
+The independently verified 2026-12-11 production rootfs measurements with kernel
+`7.2.0-ceralive9` are **2,173,245,440 B** for ROCK 5B+ and **2,171,883,520 B**
+for Orange Pi 5+. Both passed the unchanged absolute 3.5 GB gate. Section 4
+records their provenance. Neither size result qualifies hardware or a fleet
+rollout. Older vendor-BSP measurements remain historical below.
 
 **Why those three numbers are three different numbers.** They are not
 alternative spellings of one budget, and treating them as such is how a build
@@ -226,16 +223,15 @@ fatal. The absolute gate remains blocking. This refresh changes neither policy.
 
 ### Updating the baseline
 
-The [isolated rootfs measurement purpose](image-measurement.md) can produce
-ceralive8 evidence without a private RAUC signer: production mode, the exact
+The [isolated rootfs measurement purpose](image-measurement.md) measures a
+production rootfs without a private RAUC signer: production mode, the exact
 approved public device root, original authenticated package inputs and every
 current content gate remain required. It retains both real populated 4096 MiB
 slot images after boot-payload injection, their clean headers, hashes and
 available-byte/inode reserve receipts. Tar length remains the size quantity;
 slot reserve is measured from the actual filesystems. A successful transport
 or guest completion marker alone is insufficient: the independent offline
-verifier must accept each board. No ceiling or baseline changes accompany the
-tooling implementation, and no board size result is claimed before execution.
+verifier must accept each board before its baseline is updated.
 
 When intentional changes cause growth (e.g., adding a new package, enabling a feature):
 
@@ -256,6 +252,56 @@ When intentional changes cause growth (e.g., adding a new package, enabling a fe
      relaxing an absolute ceiling, slot reserve or relative-growth gate.
 4. Run the comparator before and after. A matching refreshed baseline returns 0
    with no growth warning; it does not waive absolute-size or slot-reserve gates.
+
+### 2026-12-11 ROCK 5B+ production rootfs measurement [EXISTS]
+
+The isolated production build and independent offline verifier accepted
+`images/rock-5b-plus/20261211T082913Z.rootfs.tar`, built from
+`ffb532ec1396b3dbc2c278060056eba2097aaae5` with kernel `7.2.0-ceralive9`
+and `rauc`/`rauc-service` `1.15.2-2+ceralive.1`. The tar measured
+**2,173,245,440 B** by `du --apparent-size -sb`; its recomputed SHA-256,
+`9255ac73a53834d3bcf48a9ad7b62115e5fedcd81c876638acc56737918d7219`,
+matched the artifact sidecar. This was a rootfs measurement, not a signed
+candidate, release, or hardware qualification.
+
+The 3,500,000,000 B content gate passed. Each populated slot passed the
+read-only filesystem check and had 1,905,577,984 `bavail` bytes and 242,855 free
+inodes, above the required 536,870,912 bytes and 26,215 free inodes per slot.
+The tar contained no cached APT archives, and firmware closure reported zero
+missing references.
+
+The comparator passed against the previous October ROCK reference and against
+the refreshed reference, with zero delta after the refresh. Neither the growth
+threshold nor the content and slot-reserve limits changed. Historical
+`ceralive8` remains unmeasured for both boards, so this is not a before/after
+savings measurement.
+
+### 2026-12-11 Orange Pi 5+ production rootfs measurement [EXISTS]
+
+The isolated production build and independent offline verifier accepted
+`images/orange-pi-5-plus/20261211T103505Z.rootfs.tar`, built from
+`ffb532ec1396b3dbc2c278060056eba2097aaae5` with kernel `7.2.0-ceralive9`
+and `rauc`/`rauc-service` `1.15.2-2+ceralive.1`. The tar measured
+**2,171,883,520 B** by `du --apparent-size -sb`; its recomputed SHA-256,
+`e34d07ca49ea1bba29b4328dd0a8b4ce4dce491b6c0b03616db386b5a893a45d`,
+matched the artifact sidecar. Build and verifier took 54.08 and 3.50 minutes,
+respectively, excluding queue time. This was not a signed candidate, release,
+or hardware qualification.
+
+The 3,500,000,000 B content gate passed. Each populated slot passed the
+read-only filesystem check and had 1,906,925,568 `bavail` bytes and 242,854 free
+inodes, above the required 536,870,912 bytes and 26,215 free inodes per slot.
+The tar contained no cached APT archives, and firmware closure reported zero
+missing references. The comparator passed against the previous October Orange
+Pi reference and against the refreshed reference, with zero delta after the
+refresh.
+
+The sorted firmware removal lists from the two build logs were identical:
+`amdgpu`, `bnx2x`, `i915`, `intel/ipu`, `intel/vsc`, `mellanox`, `netronome`,
+`nvidia`, `qcom`, `radeon`, `updates`, `xe`. Under the owner decision for
+`ceralive9`, removing `nvidia` passes: neither board had a module reference to
+NVIDIA firmware or a `nouveau.ko` module. Neither the growth threshold nor the
+content and slot-reserve limits changed.
 
 ### 2026-10-20 override-free candidate refresh [EXISTS]
 

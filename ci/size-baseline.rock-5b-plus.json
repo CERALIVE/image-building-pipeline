@@ -1,9 +1,9 @@
 {
   "board": "rock-5b-plus",
-  "bytes": 2815037440,
-  "recorded_at": "2026-10-20",
-  "artifact": "images/rock-5b-plus/20261020T070345Z.rootfs.tar",
-  "artifact_sha256": "b1151d7a429025b548a1d6cc545d6e316792052d8676cde76eb1c03b187ee245",
-  "commit": "904e3238c9c945bcd2309dcdd62dfb445bf9e94a",
-  "note": "Measured override-free OS 2026.10.96 edge/mainline full-firmware candidate, non-debug with production PARTLABELs and a non-production RAUC signer; absolute 3500000000-byte gate passed. du --apparent-size -sb of the rootfs tar, SHA-256 recomputed and matched its sidecar. Growth of 84183040 bytes vs the 2026-09-26 baseline is not attributed; evidence and justification in docs/size-notes.md section 4. This measurement is not fleet or full hardware qualification."
+  "bytes": 2173245440,
+  "recorded_at": "2026-12-11",
+  "artifact": "images/rock-5b-plus/20261211T082913Z.rootfs.tar",
+  "artifact_sha256": "9255ac73a53834d3bcf48a9ad7b62115e5fedcd81c876638acc56737918d7219",
+  "commit": "ffb532ec1396b3dbc2c278060056eba2097aaae5",
+  "note": "Independently verified production rootfs measurement with kernel 7.2.0-ceralive9 and RAUC 1.15.2-2+ceralive.1. Tar apparent bytes from du --apparent-size -sb; recomputed SHA-256 matched its sidecar. The absolute size and both populated-slot reserve gates passed; see docs/size-notes.md section 4. Not a signed candidate or hardware qualification. Historical ceralive8 remains unmeasured."
 }

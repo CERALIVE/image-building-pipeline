@@ -687,14 +687,11 @@ for the check commands, exceptions and validation boundary. The 2026-09-15 Rock
 RGA candidate completed a full image build and boot with this firmware closure;
 new-adapter validation is separate and is not implied by that result.
 
-The current baseline is measured from the override-free `edge`/mainline,
-full-firmware rootfs tars (2026-10-20): Rock 5B+ OS 2026.10.96
-**2,815,037,440 B**, Orange Pi 5+ OS 2026.10.95 **2,813,675,520 B**.
-Both passed the unchanged 3.5 GB absolute gate. These are non-debug candidates
-with production PARTLABELs and a non-production RAUC signer, not fleet or full
-hardware qualification. The measured growth over the 2026-09-26 local-override
-baselines is **not attributed**; artifact SHA-256, manifest changes and the
-justification for refreshing the reference are in
+The current baselines come from independently verified production rootfs
+measurements on 2026-12-11 with kernel `7.2.0-ceralive9`: ROCK 5B+
+**2,173,245,440 B**, Orange Pi 5+ **2,171,883,520 B**. Both passed the unchanged
+3.5 GB absolute gate. Neither is a signed candidate or hardware qualification.
+See the artifacts, hashes and populated-slot results in
 [`docs/size-notes.md` §4](docs/size-notes.md#4-relative-size-regression-tracking-task-6).
 
 Every real build runs `lib/measure-size.sh` as the orchestrator's `[6c/9]` stage,
