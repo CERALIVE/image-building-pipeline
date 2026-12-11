@@ -402,6 +402,7 @@ def authenticated_indices(data: Path, scratch: Path, reviewed: dict,
                           repositories: tuple[tuple[str, str, str], ...]) -> list[ReplayIndex]:
     """Authenticate the staged and digest-checked public metadata."""
     rows = {name: reviewed["repositories"][name] for name, _, _ in repositories}
+    rows["debian-source"] = reviewed["repositories"]["debian-source"]
     objects = {item["sha256"]: item for item in reviewed["objects"]}
     ids = metadata_ids(rows)
     (data / "inventory.json").write_text(json.dumps(

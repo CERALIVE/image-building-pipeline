@@ -28,6 +28,7 @@ from image_candidate import FIELD as CANDIDATE_FIELD, KIND as CANDIDATE_KIND
 from image_candidate import check_sealed_candidate_archive, select_candidate, stage_candidate
 from kernel_release import KernelReleaseError, local_status, read_kernel_json
 from image_policy import archive_policies, parse_policy, read_policy
+from image_sources import rauc_source_pin, verify_rauc_source_pin
 from image_stream import Identity, StreamError
 from image_transport import (INDEX_LIMIT, SEALED, TransportParser, copy_local, fetch, metadata_base,
                              read_json, shell, transport_clients)
@@ -43,6 +44,8 @@ def prepare(args: argparse.Namespace) -> str:
     candidate = select_candidate(policy_record, reviewed, args.inventory.parent)
     policy = parse_policy({key: value for key, value in policy_record.items() if key != CANDIDATE_FIELD},
                           (), candidate_sealing=candidate is not None)
+    source = policy.repositories["debian-source"]
+    source_pin = rauc_source_pin(source)
     replay = replay_repositories(policy.repositories, candidate_sealing=candidate is not None)
     if args.replay_metadata is not None and not replay:
         raise StreamError("no production Debian repositories to replay")
@@ -135,7 +138,8 @@ def prepare(args: argparse.Namespace) -> str:
             raise StreamError("repository differs from independently approved policy")
         base = metadata_base(name, repo)
         bases[name] = base if name == "firstparty" else repo.origin
-        for key, suffixes in (("inrelease", ("InRelease", "Release")),
+        release_names = ("InRelease",) if name == "debian-source" else ("InRelease", "Release")
+        for key, suffixes in (("inrelease", release_names),
                               ("index", (repo.index_path,))):
             digest = record[key]
             if (digest not in objects or objects[digest]["kind"] != "apt-metadata"
@@ -231,20 +235,25 @@ def prepare(args: argparse.Namespace) -> str:
                     raise StreamError(str(error)) from error
 
         public = set()
+        if candidate and args.replay_metadata is None:
+            stage_candidate(candidate, work / "candidate", data, env)
         if replay:
             repo_names = {name for name, _, _ in replay}
-            replay_rows = {name: reviewed["repositories"][name] for name in repo_names}
+            metadata_names = repo_names | {"debian-source"}
+            replay_rows = {name: reviewed["repositories"][name] for name in metadata_names}
             keyrings = {row["keyring"] for row in replay_rows.values()}
             if any("path" not in objects[digest] or objects[digest]["urls"] for digest in keyrings):
                 raise StreamError("Debian APT replay keyring must be local")
             public = metadata_ids(replay_rows)
-            if any(allowed[digest][0] not in repo_names for digest in public - keyrings):
+            if any(allowed[digest][0] not in metadata_names for digest in public - keyrings):
                 raise StreamError("Debian APT replay requires public Debian metadata routes")
             # The public archives and local keyrings are checked before the
             # first-party identity config is even opened.
             for digest in sorted(public):
                 stage(digest, cached=args.replay_metadata)
             indices = authenticated_indices(data, work, reviewed, policy.repositories, replay)
+            verify_rauc_source_pin(source, data / replay_rows["debian-source"]["index"],
+                                   work, objects, env, source_pin)
             selected = selected_pins(list(packages.values()), objects, repo_names)
             plan = replay_selection(indices, work, selected, args.apt_get, args.apt_file_method)
             runtime_plan = {}
@@ -269,8 +278,6 @@ def prepare(args: argparse.Namespace) -> str:
                 return f"offline APT replay passed: {len(plan)} Debian packages; no capsule written"
             clients = transport_clients(args)
             archive_policies(policy_record["repositories"], clients.keys())
-        if candidate:
-            stage_candidate(candidate, work / "candidate", data, env)
         for digest, item in objects.items():
             if digest not in public and item["kind"] != "deb":
                 stage(digest)
@@ -296,6 +303,9 @@ def prepare(args: argparse.Namespace) -> str:
                 del os.environ["CERALIVE_BUILD_PURPOSE"]
             else:
                 os.environ["CERALIVE_BUILD_PURPOSE"] = previous
+        if not replay:
+            verify_rauc_source_pin(source, data / reviewed["repositories"]["debian-source"]["index"],
+                                   work, objects, env, source_pin)
         indexes = {}
         for name in dict.fromkeys(package["repository"] for package in packages.values()):
             index = data / reviewed["repositories"][name]["index"]

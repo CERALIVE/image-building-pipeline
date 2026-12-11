@@ -425,7 +425,7 @@ conntrack                # ships /usr/sbin/conntrack — the ONLY way to delete 
 # to stock Debian trixie RAUC.
 #
 # The original entries + their full historical rationale (still true of
-# Debian's own 1.13-3+deb13u1 packaging, which the source-built 1.15.2-1
+# Debian's own 1.13-3+deb13u1 packaging, which the source-built 1.15.2-2
 # scaffolding is unmodified from) are preserved here, commented:
 #
 # rauc                     # A/B update client. decisions.md T5. TRIXIE SHIPS 1.13-3+deb13u1
