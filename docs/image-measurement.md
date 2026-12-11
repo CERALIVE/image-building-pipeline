@@ -31,8 +31,6 @@ base installs the managed mirror's five files under
 the provisioned Python, Bash, GnuPG and system utilities with the capsule's
 inventory, trust policy and digest-named metadata. An approved older source
 bundle still supplies the build, but the base supplies the mirror.
-The image-profile base also installs `firmware_closure_paths.py` alongside
-`image_verify.py`; the verifier does not import the matcher from the capsule.
 The existing SHA-verified cloud image and create-only publication remain in
 use. This **trusted preparation** has networking for public tools; it installs
 no Actions runner. Do not start Docker Desktop for preparation. `build-base`
@@ -922,61 +920,46 @@ does no mount, filesystem repair, chroot, package installation or tar extraction
 The same locked unit then starts a fresh no-network verifier overlay using
 the approved source/base and public metadata. It rechecks tar size, boot,
 firmware closure/inventory, package identities, kernel metadata and actual
-clean ext4 reserves. The verifier also checks preserved roots and rejects
-leftover sweep candidates with neither a driver reference nor Bluetooth use.
-Each slot reports
+clean ext4 reserves. Driver declarations use the tar closure gate's grammar,
+including punctuation and basename `*` patterns. As in the build sweep, a
+declaration below a candidate's literal prefix protects that candidate, even
+when it is a named file. A missing candidate fails if Bluetooth needs it or
+if both a declaration and the Armbian ownership list match that literal
+prefix. A basename wildcard can also be attributed to a named-file candidate
+in its exact parent for the receipt, but that does not change the plain-slot
+retention or Nouveau verdict. The sweep plans the entire deletion before
+unlinking anything. For named files it removes unused `.xz` and `.zst`
+alternates. It follows driver, Bluetooth and surviving firmware aliases to
+protect all needed hops, including aliases from preserved families. If the
+existing plain-file or directory policy would delete a dependency, it stops
+before any removal instead of changing that candidate's receipt verdict.
+
+The tar gate checks individual package-owned targets across all packages.
+The slot independently checks compressed spellings, including missing owned
+driver targets and backing paths, and reports a retained candidate only if
+its needed alternate resolves to a regular file. An uncompressed candidate
+still has to be the configured literal type. The verifier also checks preserved roots and
+rejects leftover sweep candidates with neither a literal-prefix declaration
+nor Bluetooth use. Each slot reports
 two views of the firmware check. The retention view records the reference rows
-that informed each candidate decision, path presence, and the count of distinct
-rows read. The emitted view separately selects the flat candidate reference rows
+attributed to each candidate, path presence, and the count of distinct rows
+read. The emitted view separately selects the flat candidate reference rows
 from the reader output and reports the removed and retained sets and scan count.
 The consumer map comes from the retention rows, not the emitted rows. The host
 requires exact agreement on candidate rows, consumers, paths and count, including
 a positive count when no references match candidates.
-The tar gate, build sweep, verifier, and host share the declaration grammar and
-basename matching. Both receipt views preserve the original declaration. A
-directory candidate still protects its entire prefix: removal fails if a
-declaration refers to the prefix and the Armbian firmware package owns anything
-under it, even when the particular requested leaf never shipped. Bluetooth can
-also block removal independently of package ownership.
 
-The build sweep, tar gate and slot verifier use the same candidate decision.
-It enumerates the plain, `.zst` and `.xz` representations of a named file, or
-the one prefix of a directory candidate. A wildcard matches either the logical
-firmware name or the stored suffix spelling; the ownership check uses that
-same rule.
-
-Before deleting anything, the sweep traces every retained firmware symlink,
-including Bluetooth aliases and links in preserved families. It protects
-intermediate hops and backing files, then repeats the check for links in any
-newly retained candidate. A directory link protects the subtree it exposes.
-An unsafe plan fails before the first deletion. A safe plan removes every
-installed representation of an unused file candidate, without following
-links during deletion.
-
-The tar gate and slot verifier use the same dpkg ownership parser and
-merged-`/lib` check. An owned runtime target is present if one of its supported
-representations resolves to a regular file. Otherwise it is missing unless
-listed as an exception. The tar gate checks all owned targets in the tar.
-The verifier uses the mounted slot's own records and files for referenced
-named-file sweep candidates; it does not trust the tar verdict as evidence
-of presence. The tar gate does not require unowned targets. A slot still
-observes them, so a present candidate without a driver, backing link or
-Bluetooth use can be rejected as a sweep leftover.
-
-The verifier separately checks the type of the literal policy path without
-following links: an existing named-file node must itself be regular, and a
-directory candidate must be a real directory. Alternate compressed
-representations use the shared rooted regular-file check. Bluetooth,
-preserved roots, module inventory, and agreement of the two receipt views
-remain separate checks. Patterns are not allowed in candidate names, module
-paths or reference directory components.
+The image-profile base must bake `firmware_closure_paths.py` beside
+`image_verify.py`. A new, separately approved base and base digest are needed
+to use this verifier; changing the capsule's source checkout alone does not
+replace the installed verifier or its helper.
 
 | Firmware fact | First source | Host cross-check |
 |---|---|---|
 | Complete candidate domain | Per-candidate slot decisions and consumer keys | The exact `resolved.json` bytes in the verified artifact inventory: the verifier checks these against the approved source's resolver before scanning either slot. Every declared prefix and file needs a decision even with no references. |
 | Removed and retained paths | Flat path lists | The retention scan's path-presence decisions; every candidate is covered, the fixed RK3588 floor is present, and optional preserved entries are limited to resolver policy. |
-| Retained candidate type | Literal node type or resolved compressed regular-file representation in the mounted slot | Bound `resolved.json` requires a real directory for a sweep prefix and a regular file for a single-file candidate. The type map must cover exactly the retained candidates. |
-| Candidate reference rows and consumers | Flat emitted request rows | The per-candidate rows that informed retention, and the consumer names derived from those rows. |
+| Retained candidate type | Type observed without following symlinks in the mounted slot | Bound `resolved.json` requires a real directory for a sweep prefix and a regular file for a single-file candidate. The type map must cover exactly the retained candidates. |
+| Candidate reference rows and consumers | Flat emitted request rows | The per-candidate attributed rows, and the consumer names derived from those rows. |
 | Total inspected references | Positive flat scan count | Distinct rows counted in the retention scan, including noncandidate rows. |
 | Examined installed modules | Independent walk of the mounted slot's installed module files | Digest-pinned `built-modules.txt` basenames, with installed compression suffixes removed. Older source readers, including `9d74a7de`, need no inventory-reporting option. |
 | Nouveau presence and NVIDIA proof | Receipt flag and request rows | The same approved module list. If it includes Nouveau, each slot needs an NVIDIA request from it; otherwise a positive scan with no candidate consumers can have no candidate rows. |

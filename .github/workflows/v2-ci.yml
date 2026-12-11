@@ -169,6 +169,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+          fetch-depth: 0 # The firmware receipt parity test loads its pinned master oracle.
 
       - uses: actions/setup-python@v7
         with:

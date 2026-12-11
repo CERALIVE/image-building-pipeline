@@ -162,51 +162,24 @@ firmware_sweep() {
 import sys
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
-from firmware_closure_paths import (
-    ClosureError, FIRMWARE_ROOT, FirmwareReference, directory_paths, firmware_candidate, firmware_retained_paths,
-)
-paths = directory_paths(Path(sys.argv[2]))
-prefixes, count, preserved_count = map(int, sys.argv[3:6])
-policy = {name: ix < prefixes for ix, name in enumerate(sys.argv[6:6 + count])}
-preserved = sys.argv[6 + count:6 + count + preserved_count]
-bluetooth = sys.argv[6 + count + preserved_count:]
+from firmware_closure_paths import ClosureError, FirmwareTree, sweep_plan
+
+root, directories, files, preserved, *bluetooth = sys.argv[2:]
+rows = [tuple(line.rstrip("\n").split("\t", 1)) for line in sys.stdin if line != "\n"]
 try:
-    rows = [line.rstrip("\n").split("\t", 1) for line in sys.stdin if line != "\n"]
-    references = [(FirmwareReference(path), owner) for path, owner in rows]
-except (ClosureError, ValueError) as error:
-    print(f"WARNING: firmware declarations could not be matched: {error} — NOTHING is pruned", file=sys.stderr)
-    sys.exit(0)
-protected = firmware_retained_paths(paths, policy, (ref for ref, _ in references), bluetooth, preserved)
-for name, directory in policy.items():
-    matched = [(ref, owner) for ref, owner in references if ref.matches_candidate(name, directory=directory)]
-    decision = firmware_candidate(paths, name, directory=directory,
-                                  references=(ref for ref, _ in matched), protected=protected)
-    observed = [(path, paths.literal_entry(f"{FIRMWARE_ROOT}/{path}")) for path in decision.members]
-    if not any(entry is not None for _, entry in observed):
-        continue
-    if decision.keep:
-        if matched:
-            ref, owner = matched[0]
-            print(f"keep\t{name}\t{owner}: {ref.path}")
-        else:
-            print(f"keep\t{name}\tfirmware link or Bluetooth closure")
-        continue
-    for path, entry in observed:
-        if entry is None:
-            continue
-        if entry.directory and not directory:
-            raise ClosureError(f"file candidate representation is a directory: {path}")
-        action = "tree" if entry.directory else "file"
-        print(f"{action}\t{path}\t{name}")
-' "${matcher}" "${root}" "${#candidates[@]}" "$(( ${#candidates[@]} + ${#candidate_files[@]} ))" \
-      "${#preserved_roots[@]}" "${candidates[@]}" "${candidate_files[@]}" \
-      "${preserved_roots[@]}" "${BT_FW_OBJECTS[@]}" <<<"${refs}")"; then
-    log "FATAL: could not prove firmware deletion safe — NOTHING is pruned"
+    plan = sweep_plan(FirmwareTree(Path(root)), directories.split(), files.split(), preserved.split(), rows, bluetooth)
+except (ClosureError, OSError) as error:
+    sys.exit(str(error))
+for row in plan:
+    print("\t".join(row))
+' "${matcher}" "${root}" "${candidates[*]}" "${candidate_files[*]}" "${preserved_roots[*]}" \
+      "${BT_FW_OBJECTS[@]}" <<<"${refs}")"; then
+    log "FATAL: unsafe firmware sweep plan; nothing pruned"
     return 1
   fi
 
-  local -A pruned=()
-  local -a kept=()
+  local -a pruned=() kept=()
+  local -A logged=()
   while IFS=$'\t' read -r action member detail; do
     case "${action}" in
       "") continue ;;
@@ -215,9 +188,12 @@ for name, directory in policy.items():
       file) rm -f -- "${fw:?}/${member}" || return 1 ;;
       *) return 1 ;;
     esac
-    pruned["${detail}"]=1
+    if [[ -z "${logged[${detail}]:-}" ]]; then
+      logged["${detail}"]=1
+      pruned+=("${detail}")
+    fi
   done <<<"${plan}"
-  log "firmware prune: removed ${#pruned[@]} family/families with zero installed consumers${pruned[*]+: ${!pruned[*]}}"
+  log "firmware prune: removed ${#pruned[@]} family/families with zero installed consumers${pruned[0]+: ${pruned[*]}}"
   for name in "${kept[@]}"; do log "firmware prune: KEPT ${name}"; done
   if declare -F bluetooth_firmware_assert_retained >/dev/null; then
     bluetooth_firmware_assert_retained "${fw}" || return 1

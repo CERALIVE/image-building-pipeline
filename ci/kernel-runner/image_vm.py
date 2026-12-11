@@ -33,7 +33,7 @@ from image_stream import (
     list_directory, listed_entry, read_header, retry_check, unique_object, verify_sidecar,
 )
 from image_verify import (FIRMWARE_FLOOR, approved_modules, candidate_consumers, check_kernel_lock, checked_lock,
-                          check_nouveau_evidence, firmware_path, firmware_reference, kernel_receipt)
+                          check_nouveau_evidence, firmware_path, kernel_receipt, matches_candidate)
 from vm_process import Cancelled, Cancellation, run
 
 IMAGE_ERRORS = (ValueError, KeyError, TypeError, RuntimeError, AdmissionError,
@@ -290,8 +290,7 @@ def check_retention_scan(slot: dict, references: list[str], types: dict[str, str
         "candidate_rows", "present", "candidate_types", "examined_firmware_references",
     }:
         raise StreamError("invalid firmware retention scan")
-    parsed = [(row, firmware_reference(row)) for row in references]
-    rows = {name: [row for row, ref in parsed if ref.matches_candidate(name, directory=kind == "directory")]
+    rows = {name: [row for row in references if matches_candidate(row, name, kind)]
             for name, kind in types.items()}
     if not exact_json(scan["candidate_rows"], rows):
         raise StreamError("candidate references disagree with the retention scan")
@@ -356,7 +355,7 @@ def validate_verification(row, identity: Identity, inventory: dict, modules: lis
                 or len(references) != len(set(references))
                 or not exact_json(consumers, candidate_consumers(types, references))):
             raise StreamError("invalid candidate firmware consumers")
-        check_nouveau_evidence(nouveau_present, references)
+        check_nouveau_evidence(nouveau_present, references, types)
         if not exact_json(slot["examined_modules"], modules):
             raise StreamError("examined modules disagree with the approved module inventory")
         check_retention_scan(slot, references, types, preserved)
