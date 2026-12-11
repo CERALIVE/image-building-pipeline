@@ -201,8 +201,8 @@ linux-dtb-generic-rk35xx 26.5.1
 linux-u-boot-rock-5b-plus-vendor 26.5.1
 armbian-firmware 26.8.1
 rk3588-extra-firmware 1.9-1
-rauc 1.15.2-1+ceralive.1
-rauc-service 1.15.2-1+ceralive.1
+rauc 1.15.2-2+ceralive.1
+rauc-service 1.15.2-2+ceralive.1
 cerastream 2026.6.1
 ceralive-device 2026.6.4"
 KERNEL_PACKAGES="linux-image-generic-rk35xx" \
@@ -228,7 +228,7 @@ grep -qxF 'Package: linux-u-boot-rock-5b-plus-vendor' "${pref_b1}" || fail "B1 p
 grep -qxF 'Pin: version 26.8.1' "${pref_b1}" || fail "B1 pin file does not carry armbian-firmware's own installed version"
 grep -qxF 'Package: rauc' "${pref_b1}" || fail "B1 pin file missing the rauc package (Todo 22 RAUC-version-path ruling)"
 grep -qxF 'Package: rauc-service' "${pref_b1}" || fail "B1 pin file missing the rauc-service package"
-grep -qxF 'Pin: version 1.15.2-1+ceralive.1' "${pref_b1}" || fail "B1 pin file does not pin RAUC's own installed version"
+grep -qxF 'Pin: version 1.15.2-2+ceralive.1' "${pref_b1}" || fail "B1 pin file does not pin RAUC's own installed version"
 [[ "$(grep -c '^Pin-Priority: 1001$' "${pref_b1}")" == "7" ]] \
   || fail "B1 pin file should carry exactly 7 pinned packages (5 boot + rauc + rauc-service)"
 grep -q 'LIMITATION' "${pref_b1}" \
@@ -249,8 +249,8 @@ linux-dtb-generic-rk35xx 26.5.1
 linux-u-boot-orangepi5-plus-vendor 26.5.1
 armbian-firmware 26.8.1
 rk3588-extra-firmware 1.9-1
-rauc 1.15.2-1+ceralive.1
-rauc-service 1.15.2-1+ceralive.1"
+rauc 1.15.2-2+ceralive.1
+rauc-service 1.15.2-2+ceralive.1"
 KERNEL_PACKAGES="linux-image-generic-rk35xx" \
 DTB_PACKAGES="linux-dtb-generic-rk35xx" \
 UBOOT_PACKAGES="linux-u-boot-orangepi5-plus-vendor" \
@@ -274,8 +274,8 @@ B3="${TMPROOT}/b3"; mkdir -p "${B3}/prefs"
 make_stubs "${B3}" "linux-image-7.2.0-ceralive-rk3588 7.2.0-ceralive1
 linux-u-boot-rock-5b-plus-edge 26.8.3
 armbian-firmware-full 26.8.3
-rauc 1.15.2-1+ceralive.1
-rauc-service 1.15.2-1+ceralive.1
+rauc 1.15.2-2+ceralive.1
+rauc-service 1.15.2-2+ceralive.1
 cerastream 2026.6.1"
 KERNEL_PACKAGES="linux-image-7.2.0-ceralive-rk3588" \
 DTB_PACKAGES="" \
@@ -317,8 +317,8 @@ B3B="${TMPROOT}/b3b"; mkdir -p "${B3B}/prefs"
 make_stubs "${B3B}" "linux-image-7.2.0-ceralive-rk3588 7.2.0-ceralive1
 linux-u-boot-rock-5b-plus-edge 26.8.3
 armbian-firmware-full 26.8.3
-rauc 1.15.2-1+ceralive.1
-rauc-service 1.15.2-1+ceralive.1
+rauc 1.15.2-2+ceralive.1
+rauc-service 1.15.2-2+ceralive.1
 librockchip-mpp1 1.5.0-1
 rockchip-multimedia-config 1.0.2-1
 libv4l-0 1.30.1-1
@@ -349,8 +349,8 @@ B3C="${TMPROOT}/b3c"; mkdir -p "${B3C}/prefs"
 make_stubs "${B3C}" "linux-image-7.2.0-ceralive-rk3588 7.2.0-ceralive1
 linux-u-boot-rock-5b-plus-edge 26.8.3
 armbian-firmware-full 26.8.3
-rauc 1.15.2-1+ceralive.1
-rauc-service 1.15.2-1+ceralive.1"
+rauc 1.15.2-2+ceralive.1
+rauc-service 1.15.2-2+ceralive.1"
 GSTREAMER_RUNTIME_PACKAGES="" \
 KERNEL_PACKAGES="linux-image-7.2.0-ceralive-rk3588" \
 DTB_PACKAGES="" \
@@ -385,8 +385,8 @@ c1b_fail=0
 for pkg in gstreamer1.0-rockchip-ceralive librga2-ceralive ceralive-apt-credentials; do
   C1B="${TMPROOT}/c1b-${pkg}"; mkdir -p "${C1B}/prefs"
   make_stubs "${C1B}" "linux-image-generic-rk35xx 26.5.1
-rauc 1.15.2-1+ceralive.1
-rauc-service 1.15.2-1+ceralive.1
+rauc 1.15.2-2+ceralive.1
+rauc-service 1.15.2-2+ceralive.1
 ${pkg} 1.0.0"
   if KERNEL_PACKAGES="linux-image-generic-rk35xx" FIRMWARE_PACKAGES="${pkg}" \
        run_freeze "${C1B}" "${C1B}/prefs" >"${C1B}/out" 2>"${C1B}/err"; then
@@ -417,8 +417,8 @@ pass "Part C1b OK (every origin-protected name refused before apt-mark; default 
 # --- C2: a hold that does not land must ABORT --------------------------------
 C2="${TMPROOT}/c2"; mkdir -p "${C2}/prefs"
 make_stubs "${C2}" "linux-image-generic-rk35xx 26.5.1
-rauc 1.15.2-1+ceralive.1
-rauc-service 1.15.2-1+ceralive.1" 0
+rauc 1.15.2-2+ceralive.1
+rauc-service 1.15.2-2+ceralive.1" 0
 if KERNEL_PACKAGES="linux-image-generic-rk35xx" \
      run_freeze "${C2}" "${C2}/prefs" >"${C2}/out" 2>"${C2}/err"; then
   fail "C2: a hold that silently did not land was accepted — that ships an apt-upgradable kernel"
@@ -435,8 +435,8 @@ pass "Part C2 OK (a hold that does not land fails the build; no pin file is writ
 # a second, unrelated absent-package path.
 C3="${TMPROOT}/c3"; mkdir -p "${C3}/prefs"
 make_stubs "${C3}" "linux-image-generic-rk35xx 26.5.1
-rauc 1.15.2-1+ceralive.1
-rauc-service 1.15.2-1+ceralive.1"
+rauc 1.15.2-2+ceralive.1
+rauc-service 1.15.2-2+ceralive.1"
 if KERNEL_PACKAGES="linux-image-generic-rk35xx" DTB_PACKAGES="linux-dtb-generic-rk35xx" \
    INSTALL_BOOT_BSP=1 run_freeze "${C3}" "${C3}/prefs" >"${C3}/out" 2>"${C3}/err"; then
   fail "C3: INSTALL_BOOT_BSP=1 with an uninstalled declared boot package was accepted — the freeze would be silently partial"
@@ -570,8 +570,8 @@ pass "Part D1 OK (dpkg hold blocks both 'upgrade' and an explicit 'install' of t
 # the shipped pin format rather than a hand-written approximation.
 write_status "install ok installed"
 D2="${TMPROOT}/d2"; make_stubs "${D2}" "linux-image-generic-rk35xx 26.5.1
-rauc 1.15.2-1+ceralive.1
-rauc-service 1.15.2-1+ceralive.1"
+rauc 1.15.2-2+ceralive.1
+rauc-service 1.15.2-2+ceralive.1"
 KERNEL_PACKAGES="linux-image-generic-rk35xx" \
   run_freeze "${D2}" "${APTROOT}/etc/preferences.d" >/dev/null
 [[ -f "${APTROOT}/etc/preferences.d/ceralive-kernel-freeze" ]] \

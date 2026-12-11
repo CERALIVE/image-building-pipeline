@@ -51,12 +51,26 @@ done
 SH
 chmod +x "${work}/bin/curl"
 printf upstream >"${CURL_FIXTURES}/upstream.tar.xz"
-printf packaging >"${CURL_FIXTURES}/rauc_1.15.2-1.debian.tar.xz"
+printf packaging >"${CURL_FIXTURES}/rauc_1.15.2-2.debian.tar.xz"
+
+# The packaging changelog must upgrade both the archive build and our last build.
+if dpkg --compare-versions 1.15.2-2+ceralive.1 gt 1.15.2-2 &&
+    dpkg --compare-versions 1.15.2-2+ceralive.1 gt 1.15.2-1+ceralive.1; then
+  ok "new RAUC version sorts after archive and prior CeraLive builds"
+else
+  bad "new RAUC version does not sort after archive and prior CeraLive builds"
+fi
+if grep -Eq '^[[:space:]]*DEB_BUILD_OPTIONS=nocheck DEB_BUILD_PROFILES=nocheck dpkg-buildpackage -us -uc -b$' \
+    "${repo}/lib/build-rauc.sh"; then
+  ok "RAUC builder skips tests and selects the Debian nocheck dependency profile"
+else
+  bad "RAUC builder does not set both nocheck controls"
+fi
 upstream_sha="$(sha256sum "${CURL_FIXTURES}/upstream.tar.xz")"
 upstream_sha="${upstream_sha%% *}"
-packaging_sha="$(sha256sum "${CURL_FIXTURES}/rauc_1.15.2-1.debian.tar.xz")"
+packaging_sha="$(sha256sum "${CURL_FIXTURES}/rauc_1.15.2-2.debian.tar.xz")"
 packaging_sha="${packaging_sha%% *}"
-printf 'Package: rauc\nVersion: 1.15.2-1\nChecksums-Sha256:\n %s 9 rauc_1.15.2-1.debian.tar.xz\n\n' \
+printf 'Package: rauc\nVersion: 1.15.2-2\nChecksums-Sha256:\n %s 9 rauc_1.15.2-2.debian.tar.xz\n\n' \
   "${packaging_sha}" | xz >"${CURL_FIXTURES}/Sources.xz"
 sources_sha="$(sha256sum "${CURL_FIXTURES}/Sources.xz")"
 sources_sha="${sources_sha%% *}"
@@ -81,13 +95,13 @@ done
 
 # Given a transient failure at each Debian fetch boundary, when the packaging
 # fetch runs, then its final output matches the trusted Sources digest.
-for target in InRelease Sources.xz rauc_1.15.2-1.debian.tar.xz; do
+for target in InRelease Sources.xz rauc_1.15.2-2.debian.tar.xz; do
   export FAIL_TARGET="${target}" FAIL_COUNT=1
-  (set -e; rauc_fetch_debian_packaging unstable main 1.15.2-1 \
-      rauc_1.15.2-1.debian.tar.xz "${work}/keyring" "${work}/${target}.result" fixture-key)
+  (set -e; rauc_fetch_debian_packaging unstable main 1.15.2-2 \
+      rauc_1.15.2-2.debian.tar.xz "${work}/keyring" "${work}/${target}.result" fixture-key)
   rc=$?
   if (( rc == 0 )) && \
-      cmp -s "${CURL_FIXTURES}/rauc_1.15.2-1.debian.tar.xz" "${work}/${target}.result"; then
+      cmp -s "${CURL_FIXTURES}/rauc_1.15.2-2.debian.tar.xz" "${work}/${target}.result"; then
     ok "Debian packaging recovers from exit 56 at ${target}"
   else
     bad "Debian packaging fails at ${target}"
@@ -125,8 +139,8 @@ fi
 # Given a decompressor that writes valid bytes but fails, when packaging is
 # fetched under build-strict semantics, then that failure must stop publication.
 (set -e; xz() { command xz "$@"; return 42; }
-    rauc_fetch_debian_packaging unstable main 1.15.2-1 \
-      rauc_1.15.2-1.debian.tar.xz "${work}/keyring" "${work}/xz-failed" fixture-key)
+    rauc_fetch_debian_packaging unstable main 1.15.2-2 \
+      rauc_1.15.2-2.debian.tar.xz "${work}/keyring" "${work}/xz-failed" fixture-key)
 rc=$?
 if (( rc == 0 )); then
   bad 'failed decompression was accepted'

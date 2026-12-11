@@ -94,7 +94,7 @@ set -euo pipefail
 path="$1" pkg="$2" arch="$3"
 tmp="$(mktemp -d)"
 mkdir -p "${tmp}/root"
-printf 'Package: %s\nVersion: 1.15.2-1+ceralive.1\nArchitecture: %s\n' "${pkg}" "${arch}" \
+printf 'Package: %s\nVersion: 1.15.2-2+ceralive.1\nArchitecture: %s\n' "${pkg}" "${arch}" \
   >"${tmp}/root/control"
 ( cd "${tmp}/root" && tar czf "${tmp}/control.tar.gz" ./control )
 ( cd "${tmp}" && ar rc "$(basename "${path}")" control.tar.gz )
@@ -114,8 +114,8 @@ while [[ \$# -gt 0 ]]; do
   esac
 done
 mkdir -p "\${out}"
-"${work}/bin/make-fixture-deb" "\${out}/rauc_1.15.2-1+ceralive.1_\${arch}.deb" rauc "\${arch}"
-"${work}/bin/make-fixture-deb" "\${out}/rauc-service_1.15.2-1+ceralive.1_all.deb" rauc-service all
+"${work}/bin/make-fixture-deb" "\${out}/rauc_1.15.2-2+ceralive.1_\${arch}.deb" rauc "\${arch}"
+"${work}/bin/make-fixture-deb" "\${out}/rauc-service_1.15.2-2+ceralive.1_all.deb" rauc-service all
 EOF
 cat >"${work}/bin/stage-mkosi-package" <<'EOF'
 #!/usr/bin/env bash
