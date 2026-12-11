@@ -242,19 +242,19 @@ def test_compressed_cleanup_against_narrow(source: Path, narrow_verify: ModuleTy
     # both verdict and full receipt.
     control = "brcm/fixture.bin"
     fixtures = [
-        ("plain unused", control, {ROM: "file"}, (), (), (), False),
-        ("plain exact", ROM, {ROM: "file"}, (ROM,), (), (), False),
-        ("plain wrong type", ROM, {ROM: control}, (ROM,), (), (), False),
-        ("plain absent", ROM, {}, (ROM,), (), (), False),
-        ("plain colon glob", "brcm/board:*.bin", {"brcm/board:au.bin": "file"}, ("brcm/board:au.bin",), (), (), False),
-        ("unrelated bad pattern", "unrelated/board?.bin", {ROM: "file"}, (), (), (), False),
-        ("plain-only wildcard", PATTERN, {ROM: "file"}, (ROM,), (), (ROM,), True),
-        ("plain preserved link", control, {ROM: "file", "brcm/alias.bin": "../" + ROM}, (), (), (ROM,), True),
+        ("plain unused", control, {ROM: "file"}, (), (), (), ()),
+        ("plain exact", ROM, {ROM: "file"}, (ROM,), (), (), ()),
+        ("plain wrong type", ROM, {ROM: control}, (ROM,), (), (), ()),
+        ("plain absent", ROM, {}, (ROM,), (), (), ()),
+        ("plain colon glob", "brcm/board:*.bin", {"brcm/board:au.bin": "file"}, ("brcm/board:au.bin",), (), (), ()),
+        ("unrelated bad pattern", "unrelated/board?.bin", {ROM: "file"}, (), (), (), ()),
+        ("plain-only wildcard", PATTERN, {ROM: "file"}, (ROM,), (), (), (ROM,)),
+        ("plain preserved link", control, {ROM: "file", "brcm/alias.bin": "../" + ROM}, (), (), (), (ROM,)),
         ("plain required subtree", "brcm/driver.bin", {"unused/code.bin": "file",
-            "brcm/driver.bin": "../unused/code.bin"}, ("brcm/driver.bin",), (), ("unused/code.bin",), True),
+            "brcm/driver.bin": "../unused/code.bin"}, ("brcm/driver.bin",), (), (), ("unused/code.bin",)),
         ("preserved cross-candidate chain", control, {"unused/anchor.bin": "file",
             "unused/link.bin": "../" + XZ, "brcm/family": "../unused", XZ: "file"},
-         (), (), ("unused/anchor.bin", "unused/link.bin"), True),
+         (), (XZ,), (), ("unused/anchor.bin", "unused/link.bin")),
     ]
     for declaration, nodes, (armbian, other), _, _ in cases():
         if declaration in (PATTERN, PATTERN + ".xz") or set(nodes) - {ROM, CHILD}:
@@ -263,30 +263,30 @@ def test_compressed_cleanup_against_narrow(source: Path, narrow_verify: ModuleTy
             continue
         fixtures.append(("legacy", declaration, nodes,
                          tuple(Path(path).name if path.endswith(ROM) else CHILD for path in armbian),
-                         (), (), False))
+                         (), (), ()))
     for stored in (XZ, ZST):
         alternate = ZST if stored == XZ else XZ
         suffix = Path(stored).suffix
         fixtures.extend([
-            ("unused " + suffix, control, {ROM: "file", stored: "file"}, (stored,), (stored,), (), False),
-            ("literal " + suffix, ROM, {stored: "file"}, (stored,), (), (stored,), False),
-            ("wildcard " + suffix, PATTERN, {stored: "file"}, (stored,), (), (stored,), False),
+            ("unused " + suffix, control, {ROM: "file", stored: "file"}, (stored,), (stored,), (), ()),
+            ("literal " + suffix, ROM, {stored: "file"}, (stored,), (), (stored,), ()),
+            ("wildcard " + suffix, PATTERN, {stored: "file"}, (stored,), (), (stored,), ()),
             ("stored wildcard " + suffix, PATTERN + suffix, {stored: "file", alternate: "file"},
-             (stored,), (alternate,), (stored,), False),
+             (stored,), (alternate,), (stored,), ()),
             ("stored literal " + suffix, stored, {stored: "file", alternate: "file"},
-             (stored,), (alternate,), (stored,), False),
+             (stored,), (alternate,), (stored,), ()),
             ("Bluetooth relay " + suffix, control, {"brcm/bt.bin": "../" + stored, stored: control},
-             (stored,), (), (stored, "brcm/bt.bin"), False),
+             (stored,), (), (stored, "brcm/bt.bin"), ()),
             ("preserved alias " + suffix, control, {"brcm/alias.bin": "../" + stored, stored: "file"},
-             (stored,), (), (stored, "brcm/alias.bin"), False),
+             (stored,), (), (stored, "brcm/alias.bin"), ()),
             ("driver rooted chain " + suffix, "driver.bin", {"driver.bin": "/" + "usr/lib/firmware/" + stored,
-             stored: control}, ("driver.bin",), (), (stored,), False),
-            ("unneeded dangling alias " + suffix, control, {stored: "absent"}, (), (stored,), (), False),
-            ("unused escaping alias " + suffix, control, {stored: "../../../../canary"}, (), (stored,), (), False),
-            ("suffixed directory " + suffix, control, {stored: "directory"}, (), (), (), False),
+             stored: control}, ("driver.bin",), (), (stored,), ()),
+            ("unneeded dangling alias " + suffix, control, {stored: "absent"}, (), (stored,), (), ()),
+            ("unused escaping alias " + suffix, control, {stored: "../../../../canary"}, (), (stored,), (), ()),
+            ("suffixed directory " + suffix, control, {stored: "directory"}, (), (), (), ()),
         ])
-    equal = compressed = refused = 0
-    for label, ref, nodes, claims, extra, required, unsafe in fixtures:
+    equal = compressed = 0
+    for label, ref, nodes, claims, extra, required, legacy_removed in fixtures:
         results = []
         corrupted = []
         with tempfile.TemporaryDirectory() as temporary:
@@ -296,12 +296,9 @@ def test_compressed_cleanup_against_narrow(source: Path, narrow_verify: ModuleTy
                 bluetooth = "brcm/bt*.bin" if label.startswith("Bluetooth") else "brcm/fixture*.bin"
                 root, params, sweep, original = writer_output(work, ref, nodes, (claims_for(*claims), ()), path, bluetooth)
                 after = snapshot(root)
-                if flavor == "head" and unsafe:
-                    assert sweep.returncode and b"nothing pruned" in sweep.stdout, (label, sweep)
-                    assert after == original, (label, after, original)
-                    refused += 1
-                    continue
                 sweep.check_returncode()
+                if legacy_removed:
+                    assert {*legacy_removed, "unused"} <= original.keys() - after.keys(), label
                 tar = tar_result(path, work, root)
                 slot = assess(verifier, vm, work, root, params)
                 if set(required) & {XZ, ZST}:
@@ -313,23 +310,19 @@ def test_compressed_cleanup_against_narrow(source: Path, narrow_verify: ModuleTy
                     if label.startswith("Bluetooth"):
                         assert corrupted[-1][1][0] == "slot inventory refused", label
                 results.append((after, tar, slot))
-                if flavor == "base" and unsafe:
-                    assert "unused" not in after and all(name not in after for name in required), label
-            if unsafe:
-                continue
             assert not corrupted or corrupted[0] == corrupted[1], (label, corrupted)
             before, after = results
             assert {k: v for k, v in before[0].items() if k not in extra} == after[0], label
             assert all(name in before[0] and name not in after[0] for name in extra), label
             for name in required:
                 assert after[0][name] == before[0][name], label
-            if not label.endswith((".xz", ".zst")):
+            if not extra:
                 assert before == after, (label, before[1:], after[1:])
                 equal += 1
             else:
                 assert before[1:] == after[1:], (label, before[1:], after[1:])
                 compressed += 1
-    print(f"compressed differential: {equal} identical controls, {compressed} compressed cases, {refused} pre-delete refusals")
+    print(f"compressed differential: {equal} exact master matches, {compressed} compressed-only removals")
 
 
 def alias_target(root: Path, name: Path) -> Path | int:
@@ -348,7 +341,7 @@ def alias_view(root: Path, omitted: set[str]) -> dict[Path, Path | int]:
     """Measure the surviving alias namespace with kernel stat/realpath, not the planner."""
     fw = root / "usr/lib/firmware"
     pending = [(entry, frozenset()) for entry in fw.rglob("*")
-               if entry.is_symlink() and entry.relative_to(fw).parts[0] not in omitted]
+               if entry.is_symlink() and str(entry.relative_to(fw)) not in omitted]
     resolved = {}
     while pending:
         path, parents = pending.pop()
@@ -357,14 +350,21 @@ def alias_view(root: Path, omitted: set[str]) -> dict[Path, Path | int]:
         if isinstance(endpoint, Path) and not endpoint.is_relative_to("..") and path.is_dir():
             if endpoint not in parents:
                 pending.extend((child, parents | {endpoint}) for child in path.iterdir())
-        if path.is_symlink() or path.is_file():
-            resolved[name] = endpoint
+        resolved[name] = endpoint
     return resolved
 
 
 def graph_cases():
     control = "brcm/fixture.bin"
     compat = "/usr/share/fw-compat/"
+    # Firmware 26.11.6 ships these two names outside the deliberately swept
+    # intel/ipu directory; neither board's pinned kernel declares the endpoint.
+    ipu = "irci_irci_ecr-master_20161208_0213_20170112_1500.bin"
+    yield ("pinned Intel IPU", control, {
+        f"intel/ipu/{ipu}": "file",
+        "intel/ipu3-fw.bin": f"ipu/{ipu}",
+        f"intel/{ipu}": f"ipu/{ipu}",
+    }, (f"intel/ipu/{ipu}", "intel/ipu3-fw.bin", f"intel/{ipu}"))
     yield ("compressed re-entry", control, {
         "brcm/family": "../../../share/fw-compat", compat + "alias.xz": "../../lib/firmware/" + XZ,
         XZ: "file",
@@ -373,6 +373,13 @@ def graph_cases():
         "brcm/family": "../../../share/fw-compat", compat + "alias.bin": "../../lib/firmware/renesas/code.bin",
         "renesas/code.bin": "file",
     }, ("renesas/code.bin",))
+    yield ("legacy empty directory", control, {
+        "brcm/a": "../../../share/first", "/usr/share/first/back": "../../lib/firmware",
+        "renesas/empty": "directory",
+    }, ("renesas/empty",))
+    yield ("legacy driver updates", "ddr-fallback.bin", {
+        "updates/ddr-fallback.bin": "file",
+    }, ("updates/ddr-fallback.bin",))
     yield ("optional alias", f"brcm/shared/{ROM}\n{ROM}", {"brcm/shared": "..", ROM: "file"}, (ROM,))
     yield ("mixed wildcard", PATTERN, {ROM: "file", XZ: "file"}, (ROM, XZ))
     yield ("wrong-type candidate", control, {ROM: "directory", CHILD: "file"}, (CHILD,))
@@ -398,61 +405,44 @@ def graph_cases():
 
 
 def test_graph_reachability(source: Path, narrow_verify: ModuleType, narrow_vm: ModuleType) -> None:
-    equal = cleaned = refused = 0
+    equal = cleaned = 0
+    prefixes = {"pinned Intel IPU": "unused intel/ipu", "legacy driver updates": "unused updates",
+                **dict.fromkeys(("optional alias", "mixed wildcard", "compressed re-entry"), "unused")}
     for label, declaration, nodes, claims in graph_cases():
         with tempfile.TemporaryDirectory() as temporary:
             work = Path(temporary)
-            # Materialize the original with no candidates present in the policy.
-            original, _, sweep, _ = writer_output(
-                work / "original", declaration, nodes, (claims_for(*claims), ()), source, prefix="")
-            sweep.check_returncode()
-            (original / "usr/lib/firmware/unused").mkdir()
-            # Test the real master and candidate entry points on identical graphs.
             results = []
             for flavor, path, verifier, vm in (("master", source, narrow_verify, narrow_vm),
                                                ("candidate", ROOT, image_verify, image_vm)):
                 run = work / flavor
-                prefix = "unused" if label in {"optional alias", "mixed wildcard", "compressed re-entry"} else "unused renesas"
                 root, params, sweep, before = writer_output(
-                    run, declaration, nodes, (claims_for(*claims), ()), path, prefix=prefix)
+                    run, declaration, nodes, (claims_for(*claims), ()), path,
+                    prefix=prefixes.get(label, "unused renesas"))
                 after = snapshot(root)
+                if label == "pinned Intel IPU":
+                    assert sweep.returncode == 0, (flavor, sweep.stderr.decode())
+                    assert "intel/ipu" not in after
+                    aliases = {name for name, link in nodes.items() if link.startswith("ipu/")}
+                    assert all(after[name] == before[name] for name in aliases)
+                    assert not any((root / "usr/lib/firmware" / name).exists() for name in aliases)
+                if label == "legacy empty directory":
+                    assert "renesas/empty" in before and "renesas" not in after
+                    assert not (root / "usr/lib/firmware/brcm/a/back/renesas/empty").exists()
+                if label == "legacy driver updates":
+                    assert "updates/ddr-fallback.bin" in before and "updates" not in after
                 results.append((after, sweep.returncode, tar_result(path, run, root),
-                                assess(verifier, vm, run, root, params), before))
+                                assess(verifier, vm, run, root, params)))
                 if flavor == "master" and label != "wrong-type candidate":
                     sweep.check_returncode()
-            (old, old_rc, tar, slot, _), (new, rc, new_tar, new_slot, before) = results
-            legacy_removed = set(before) - set(old)
-            hypothetical = alias_view(original, legacy_removed | {XZ, ZST})
-            broken = {name for name, end in hypothetical.items()
-                      if alias_target(work / "master/root", name) != end}
-            # A missing endpoint can conceal an existing relay: replacing a
-            # deleted symlink with a regular marker reveals that lookup.
-            for victim in legacy_removed:
-                link = original / "usr/lib/firmware" / victim
-                if not link.is_symlink():
-                    continue
-                target = os.readlink(link)
-                link.unlink()
-                link.touch()
-                try:
-                    broken.update(name for name, end in hypothetical.items()
-                                  if alias_target(original, name) != end)
-                finally:
-                    link.unlink()
-                    link.symlink_to(target)
-            if rc and not old_rc:
-                assert new == before and broken, (label, legacy_removed, broken)
-                refused += 1
-                continue
-            assert not broken, (label, broken)
-            assert all(alias_target(work / "candidate/root", name) == end
-                       for name, end in hypothetical.items()), label
+            (old, old_rc, tar, slot), (new, rc, new_tar, new_slot) = results
+            surviving = alias_view(work / "master/root", {XZ, ZST})
+            assert alias_view(work / "candidate/root", {XZ, ZST}) == surviving, label
             assert set(new) <= set(old) and all(old[k] == v for k, v in new.items()), label
             assert set(old) - set(new) <= {XZ, ZST}, label
             if label.startswith("graph-"):
                 # Each generated alternate is a distinct regular payload. It
                 # may survive only if an independently resolved alias sees it.
-                reached = set(hypothetical.values())
+                reached = set(surviving.values())
                 assert set(new) & {XZ, ZST} == {name for name in old.keys() & {XZ, ZST}
                                                 if Path("usr/lib/firmware", name) in reached}, label
             assert rc == old_rc, label
@@ -465,8 +455,7 @@ def test_graph_reachability(source: Path, narrow_verify: ModuleType, narrow_vm: 
                 assert XZ in new, label
             if label in {"optional alias", "mixed wildcard"}:
                 assert new_tar[0] == 0 and new_slot[:2] == (None, None), label
-    print(f"graph differential: {equal} exact master matches, {cleaned} compressed-only removals, "
-          f"{refused} unsafe master plans refused before mutation")
+    print(f"graph differential: {equal} exact master matches, {cleaned} compressed-only removals")
 
 
 if __name__ == "__main__":

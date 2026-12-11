@@ -136,8 +136,7 @@ class FirmwareTree:
         mode = file.lstat().st_mode
         return mode, os.readlink(file) if stat.S_ISLNK(mode) else None
 
-    def resolve(self, name: str, trace: set[str], links: int = 0,
-                absent: tuple[str, ...] = ()) -> tuple[str, int]:
+    def resolve(self, name: str, trace: set[str], links: int = 0) -> tuple[str, int]:
         pending = name.split("/")
         parts: list[str] = []
         while pending:
@@ -150,8 +149,6 @@ class FirmwareTree:
                 continue
             parts.append(part)
             path = "/".join(parts)
-            if any(path == entry or path.startswith(entry + "/") for entry in absent):
-                raise FileNotFoundError(path)
             mode, target = self.observe(path)
             trace.add(path)
             if target is not None:
@@ -176,8 +173,7 @@ class FirmwareTree:
         except FileNotFoundError:
             return None
 
-    def trace_driver(self, ref: FirmwareReference, plain: Set[str]) -> set[str]:
-        """Prefer routes that survive the legacy sweep; absence is not a dependency."""
+    def trace_driver(self, ref: FirmwareReference) -> set[str]:
         targets: Iterable[str] = (ref.path,)
         if ref.pattern:
             parent = ref.path.rpartition("/")[0]
@@ -189,7 +185,6 @@ class FirmwareTree:
                 return set()  # There is no usable wildcard parent; tar still checks declared targets.
         result: set[str] = set()
         for name in targets:
-            routes: list[set[str]] = []
             for member in representations(name):
                 trace: set[str] = set()
                 try:
@@ -197,15 +192,12 @@ class FirmwareTree:
                 except (FileNotFoundError, NotADirectoryError, ClosureError):
                     target = None
                 if target is not None and stat.S_ISREG(self.observe(target)[0]):
-                    routes.append(self.firmware_names(trace))
+                    result.update(self.firmware_names(trace))
                 else:
                     # A missing spelling adds no path, but a real link reached
                     # through that spelling is not unused just because it is broken.
                     result.update(self.firmware_names(path for path in trace
                                                       if self.observe(path)[1] is not None))
-            surviving = [route for route in routes if not any(covered(path, plain) for path in route)]
-            for route in surviving or routes[:1]:
-                result.update(route)
         return result
 
     @staticmethod
@@ -253,82 +245,37 @@ def covered(path: str, roots: Set[str]) -> bool:
     return any(path == root or path.startswith(root + "/") for root in roots)
 
 
-def driver_dependencies(tree: FirmwareTree, refs: Iterable[str], plain: Set[str]) -> set[str]:
+def driver_dependencies(tree: FirmwareTree, refs: Iterable[str]) -> set[str]:
     dependencies: set[str] = set()
     for path in refs:
         try:
             ref = FirmwareReference(path)
         except ClosureError:
             continue  # Only the established tar/receipt grammar admits a consumer.
-        dependencies.update(tree.trace_driver(ref, plain))
+        dependencies.update(tree.trace_driver(ref))
     return dependencies
 
 
-def sweep_plan(
-    tree: FirmwareTree, directories: list[str], files: list[str], preserved: list[str],
-    rows: list[tuple[str, str]], bluetooth: list[str],
-) -> list[tuple[str, str, str]]:
-    """Keep the existing sweep decisions unless a proposed removal breaks a dependency."""
-    kept: list[tuple[str, str, str]] = []
-    actions: list[tuple[str, str, str]] = []
+def compressed_sweep_plan(
+    tree: FirmwareTree, files: list[str], preserved: list[str], refs: list[str], bluetooth: list[str],
+) -> list[str]:
+    """Find unused alternates in the tree left by the legacy sweep."""
     compressed: set[str] = set()
-    failure = None
-    # Match the legacy shell's host-view -e, in its original deletion order.
-    # Host resolution is used for that predicate only, never to choose a write path.
-    host = FirmwareTree(Path("/"))
-    fw = f"{tree.root.resolve().as_posix().lstrip('/')}/{FIRMWARE_ROOT}"
-    absent: tuple[str, ...] = ()
-    for name in directories + files:
-        directory = name in directories
-        blocker = next((f"Bluetooth closure: {path}" for path in bluetooth
-                        if path == name or path.startswith(name + "/")), None)
-        blocker = blocker or next((f"{owner}: {path}" for path, owner in rows
-                                   if path == name or path.startswith(name + "/")), None)
-        try:
-            host.resolve(f"{fw}/{name}", set(), absent=absent)
-        except (FileNotFoundError, NotADirectoryError, ClosureError):
-            pass  # The legacy sweep ignored missing nodes and dangling or cyclic links.
-        else:
-            if blocker:
-                kept.append(("keep", name, blocker))
-            else:
-                mode = tree.literal_mode(name)
-                if mode is None:
-                    raise ClosureError(f"sweep candidate is outside the staged tree: {name}")
-                if not directory and stat.S_ISDIR(mode):
-                    # Master stops at rm -f on a directory. Prove its earlier
-                    # removals safe, but do not attempt the failing operation.
-                    failure = ("wrong-type", name, name)
-                    break
-                actions.append(("tree" if directory else "file", name, name))
-                absent += (f"{fw}/{name}",)
-        if not directory:
-            for member in representations(name)[1:]:
-                alternate = tree.literal_mode(member)
-                if alternate is None or not (stat.S_ISREG(alternate) or stat.S_ISLNK(alternate)):
-                    continue
-                if covered(member, set(preserved)) or any(covered(root, {member}) for root in preserved):
-                    continue
-                compressed.add(member)
-                actions.append(("compressed", member, name))
-    terminal = [failure] if failure is not None else []
-    if failure is not None:
-        compressed.clear()
-    if not actions:
-        return kept + terminal
-    if tree.resolve(FIRMWARE_ROOT, set())[0] != FIRMWARE_ROOT:
-        raise ClosureError("firmware root must be a literal directory")
-    plain = {path for action, path, _ in actions if action != "compressed"}
-    protected = driver_dependencies(tree, (path for path, _ in rows), plain)
+    preserved_paths = set(preserved)
+    for name in files:
+        for member in representations(name)[1:]:
+            mode = tree.literal_mode(member)
+            if mode is None or not (stat.S_ISREG(mode) or stat.S_ISLNK(mode)):
+                continue
+            if covered(member, preserved_paths) or any(covered(root, {member}) for root in preserved_paths):
+                continue
+            compressed.add(member)
+    if not compressed:
+        return []
+    protected = driver_dependencies(tree, refs)
     while True:
-        protected.update(tree.retained_links(plain | compressed, bluetooth))
-        for path in sorted(plain):
-            if any(covered(member, {path}) for member in protected):
-                raise ClosureError(f"sweep would remove a firmware dependency: {path}")
+        protected.update(tree.retained_links(compressed, bluetooth))
         unused = compressed - protected
         if unused == compressed:
-            break
+            return sorted(unused)
         compressed = unused
-    return kept + [(action if action != "compressed" else "file", path, name)
-                   for action, path, name in actions
-                   if action != "compressed" or path in compressed] + terminal

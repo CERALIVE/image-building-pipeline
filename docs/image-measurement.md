@@ -927,13 +927,14 @@ when it is a named file. A missing candidate fails if Bluetooth needs it or
 if both a declaration and the Armbian ownership list match that literal
 prefix. A basename wildcard can also be attributed to a named-file candidate
 in its exact parent for the receipt, but that does not change retention or
-Nouveau proof. The sweep plans all removals before unlinking anything. It
-removes unused `.xz` and `.zst` spellings of configured file candidates, but
-follows surviving aliases, including directory aliases through the rest of
-the staged image. If a legacy deletion would break a retained path, the
-sweep refuses the plan before removing anything. A driver declaration with
-an available compressed fallback need not retain a plain file that the
-legacy sweep would remove.
+Nouveau proof. The legacy sweep and its Bluetooth check run first, with
+unchanged deletion and failure behavior. The sweep then plans only extra
+`.xz` and `.zst` deletions for configured file candidates. It traces paths
+from the tree the legacy sweep left behind, including retained directory
+aliases through the rest of the staged image. A spelling reached by a
+surviving alias or needed by an observed driver or Bluetooth path is kept.
+If the extra deletions cannot be planned safely, they are skipped without
+changing the legacy sweep's verdict.
 
 The slot observes only the configured literal candidate, not `.xz` or `.zst`
 alternatives. The tar gate checks individual package-owned targets across all

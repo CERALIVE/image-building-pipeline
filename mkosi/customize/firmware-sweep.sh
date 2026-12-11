@@ -115,6 +115,23 @@ firmware_sweep_module_refs() (
   printf '%s' "${refs}" | awk 'NF' | sort -u
 )
 
+firmware_sweep_blocker() {
+  local name="$1" refs="$2" ref module
+  for ref in "${BT_FW_OBJECTS[@]}"; do
+    if [[ "${ref}" == "${name}" || "${ref}" == "${name}/"* ]]; then
+      printf 'Bluetooth closure: %s' "${ref}"
+      return 0
+    fi
+  done
+  while IFS=$'\t' read -r ref module; do
+    [[ -n "${ref}" ]] || continue
+    if [[ "${ref}" == "${name}" || "${ref}" == "${name}/"* ]]; then
+      printf '%s: %s' "${module}" "${ref}"
+      return 0
+    fi
+  done <<<"${refs}"
+}
+
 firmware_sweep() {
   local root="${1:?firmware root is required}"
   local fw="${root}/usr/lib/firmware"
@@ -152,7 +169,38 @@ firmware_sweep() {
     return 0
   fi
 
-  local matcher plan action member detail
+  local -a pruned=() kept=()
+  local blocked
+  for name in "${candidates[@]}"; do
+    [[ -e "${fw}/${name}" ]] || continue
+    blocked="$(firmware_sweep_blocker "${name}" "${refs}")"
+    if [[ -n "${blocked}" ]]; then
+      kept+=("${name} (referenced by an installed module: ${blocked})")
+      continue
+    fi
+    rm -rf -- "${fw:?}/${name}"
+    pruned+=("${name}")
+  done
+  for name in "${candidate_files[@]}"; do
+    [[ -e "${fw}/${name}" ]] || continue
+    blocked="$(firmware_sweep_blocker "${name}" "${refs}")"
+    if [[ -n "${blocked}" ]]; then
+      kept+=("${name} (referenced by an installed module: ${blocked})")
+      continue
+    fi
+    rm -f -- "${fw:?}/${name}"
+    pruned+=("${name}")
+  done
+  log "firmware prune: removed ${#pruned[@]} family/families with zero installed consumers${pruned[0]+: ${pruned[*]}}"
+  for name in "${kept[@]}"; do log "firmware prune: KEPT ${name}"; done
+  if declare -F bluetooth_firmware_assert_retained >/dev/null; then
+    bluetooth_firmware_assert_retained "${fw}" || return 1
+  fi
+
+  # The legacy sweep owns the build verdict. Analyze only the extra removals
+  # against its surviving namespace; uncertainty leaves the alternates alone.
+  (( ${#candidate_files[@]} )) || return 0
+  local matcher plan member
   if [[ -n "${SRCDIR:-}" ]]; then
     matcher="${SRCDIR}/lib"
   else
@@ -162,41 +210,27 @@ firmware_sweep() {
 import sys
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
-from firmware_closure_paths import ClosureError, FirmwareTree, sweep_plan
+from firmware_closure_paths import ClosureError, FirmwareTree, compressed_sweep_plan
 
-root, directories, files, preserved, *bluetooth = sys.argv[2:]
-rows = [tuple(line.rstrip("\n").split("\t", 1)) for line in sys.stdin if line != "\n"]
+root, files, preserved, *bluetooth = sys.argv[2:]
+refs = [line.partition("\t")[0] for line in sys.stdin if line.strip()]
 try:
-    plan = sweep_plan(FirmwareTree(Path(root)), directories.split(), files.split(), preserved.split(), rows, bluetooth)
+    plan = compressed_sweep_plan(FirmwareTree(Path(root)), files.split(), preserved.split(), refs, bluetooth)
 except (ClosureError, OSError) as error:
     sys.exit(str(error))
-for row in plan:
-    print("\t".join(row))
-' "${matcher}" "${root}" "${candidates[*]}" "${candidate_files[*]}" "${preserved_roots[*]}" \
+for member in plan:
+    print(member)
+' "${matcher}" "${root}" "${candidate_files[*]}" "${preserved_roots[*]}" \
       "${BT_FW_OBJECTS[@]}" <<<"${refs}")"; then
-    log "FATAL: unsafe firmware sweep plan; nothing pruned"
-    return 1
+    log "WARNING: cannot prove compressed firmware is unused; no compressed firmware pruned"
+    return 0
   fi
-
-  local -a pruned=() kept=()
-  local -A logged=()
-  while IFS=$'\t' read -r action member detail; do
-    case "${action}" in
-      "") continue ;;
-      keep) kept+=("${member} (referenced by an installed module: ${detail})"); continue ;;
-      tree) rm -rf -- "${fw:?}/${member}" || return 1 ;;
-      file) rm -f -- "${fw:?}/${member}" || return 1 ;;
-      wrong-type) log "FATAL: file sweep candidate is a directory: ${member}"; return 1 ;;
-      *) return 1 ;;
-    esac
-    if [[ -z "${logged[${detail}]:-}" ]]; then
-      logged["${detail}"]=1
-      pruned+=("${detail}")
+  while IFS= read -r member; do
+    [[ -n "${member}" ]] || continue
+    if rm -f -- "${fw:?}/${member}"; then
+      log "firmware prune: removed unused compressed spelling ${member}"
+    else
+      log "WARNING: could not prune unused compressed firmware ${member}"
     fi
   done <<<"${plan}"
-  log "firmware prune: removed ${#pruned[@]} family/families with zero installed consumers${pruned[0]+: ${pruned[*]}}"
-  for name in "${kept[@]}"; do log "firmware prune: KEPT ${name}"; done
-  if declare -F bluetooth_firmware_assert_retained >/dev/null; then
-    bluetooth_firmware_assert_retained "${fw}" || return 1
-  fi
 }
