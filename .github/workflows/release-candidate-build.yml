@@ -74,9 +74,23 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      - name: Require build steps identical to master
+      - name: Require build steps identical to the selected workflow
+        env:
+          BUILD_WORKFLOW_SHA: ${{ job.workflow_sha }}
         run: |
-          git diff --quiet "${GITHUB_SHA}" origin/master -- .github/workflows/release-candidate-build.yml || { echo '::error::build steps on master differ from this commit: re-prove on a new release/** branch'; exit 1; }
+          set -euo pipefail
+          workflow=.github/workflows/release-candidate-build.yml
+          if [[ ! "${BUILD_WORKFLOW_SHA}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo '::error::GitHub did not provide the selected build workflow commit'
+            exit 1
+          fi
+          # master can advance after Actions selects the job's workflow.
+          export GIT_NO_REPLACE_OBJECTS=1
+          if ! git diff --quiet "${GITHUB_SHA}:${workflow}" "${BUILD_WORKFLOW_SHA}:${workflow}"; then
+            echo '::error::Cannot prove this commit matches the selected build workflow: re-prove on a new release/** branch'
+            exit 1
+          fi
+          printf 'Verified reusable build workflow at %s\n' "${BUILD_WORKFLOW_SHA}"
       - name: Resolve OS release version
         env:
           OS_RELEASE_VERSION: ${{ vars.CERALIVE_OS_RELEASE_VERSION }}

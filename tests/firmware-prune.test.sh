@@ -189,14 +189,26 @@ check yes "$(present "${ROOT}" i915)" "x86-shaped i915 consumer keeps integrated
 [[ "${OUT}" == *i915.ko*"i915/skl_dmc_ver1_27.bin"* ]] \
   && ok "x86 refusal names i915 module and firmware" || bad "x86 refusal missing: ${OUT}"
 seed_root "${ROOT}"
-OUT="$(FIRMWARE_SWEEP_PREFIXES='' run_prune "${ROOT}" "${WORK}/refs-empty")"
+OUT="$(FIRMWARE_SWEEP_PREFIXES='' FIRMWARE_SWEEP_FILES='' run_prune "${ROOT}" "${WORK}/refs-empty")"
 check yes "$(present "${ROOT}" qcom)" "empty policy removes nothing"
-check yes "$(present "${ROOT}" r8a779x_usb3_rom.mem)" "empty prefix policy also leaves file candidates intact"
+check yes "$(present "${ROOT}" r8a779x_usb3_rom.mem)" "empty policy leaves top-level files intact"
 [[ "${OUT}" == *"no sweep candidates for this family"* ]] \
   && ok "empty policy logs the family no-op" || bad "empty policy diagnostic missing: ${OUT}"
-OUT="$(FIRMWARE_SWEEP_PREFIXES='' run_prune "${WORK}/absent-root" "${WORK}/refs-empty")"
+OUT="$(FIRMWARE_SWEEP_PREFIXES='' FIRMWARE_SWEEP_FILES='' run_prune "${WORK}/absent-root" "${WORK}/refs-empty")"
 [[ "${OUT}" == *"no sweep candidates for this family"* ]] \
   && ok "empty policy is checked before firmware directory existence" || bad "empty policy checked too late"
+
+ROOT="${WORK}/file-only"
+seed_root "${ROOT}"
+touch "${ROOT}/usr/lib/firmware/used.bin"
+printf 'used.bin\n' >"${WORK}/refs-file-only"
+OUT="$(FIRMWARE_SWEEP_PREFIXES='' FIRMWARE_SWEEP_FILES='r8a779x_usb3_rom.mem used.bin' \
+  run_prune "${ROOT}" "${WORK}/refs-file-only")"
+check no "$(present "${ROOT}" r8a779x_usb3_rom.mem)" "file-only policy prunes an unreferenced candidate"
+check yes "$(present "${ROOT}" used.bin)" "file-only policy keeps a referenced candidate"
+[[ "${OUT}" == *fake.ko*"used.bin"* ]] \
+  && ok "file-only policy identifies the consumer of the retained file" || bad "file-only blocker not named: ${OUT}"
+check yes "$(present "${ROOT}" qcom)" "file-only policy leaves unlisted directories intact"
 
 for preserved in brcm rtl_bt rtw88 rtw89 rockchip mediatek iwlwifi; do
   ROOT="${WORK}/preserved-${preserved}"
