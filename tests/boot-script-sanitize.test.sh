@@ -3,95 +3,137 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BOOT_SCRIPT="${HERE}/../mkosi/platform/boot/boot.scr.cmd"
+# shellcheck source=lib/boot-scr-sim.sh
+source "${HERE}/lib/boot-scr-sim.sh"
 TMP="$(mktemp -d)"
 trap 'rm -rf "${TMP}"' EXIT
 
-# shellcheck disable=SC1090,SC2034,SC2154
-simulate() (
-  local imported_order="$1" imported_a="$2" imported_b="$3" result="$4"
-  devtype=mmc devnum=0 kernel_addr_r=0x2000
-  fdt_addr_r=0x3000 ramdisk_addr_r=0x4000 filesize=0
-  loaded=""
-  # The board's DEFAULT environment, which is NOT the same set on every board.
-  # `loadaddr` is defined on the Rock 5B+ and NOT on the Orange Pi 5 Plus
-  # (`printenv loadaddr` -> `"loadaddr" not defined`), so CERA_DEFAULT_LOADADDR=''
-  # reproduces the Orange Pi board. kernel_addr_r/fdt_addr_r/ramdisk_addr_r above
-  # are defined on both and are never in question.
-  [[ -z "${CERA_DEFAULT_LOADADDR-0x1000}" ]] || loadaddr="${CERA_DEFAULT_LOADADDR-0x1000}"
-  setenv() { local name="$1"; shift; printf -v "${name}" '%s' "$*"; }
-  # An address argument that expands to EMPTY does not make a U-Boot command a
-  # no-op — the argument list shifts, the command takes the NEXT word as its
-  # address, and the SoC memory bus faults: `### ERROR ### Please RESET the board`,
-  # esr 0xbe000011, halted until a physical power cycle. Model that as terminal,
-  # never as a silent skip. Every one of these commands takes its address in $3.
-  serror() { printf 'SERROR\n' >"${result}"; builtin exit 0; }
-  require_addr() { [[ "$1" == 0x* ]] || serror; }
-  # `load` is the exception: with the address word gone it just fails its argument
-  # parse and returns non-zero, which is exactly what the real Orange Pi did — it
-  # took the else branch, kept the built-in defaults, and printed line 70 before
-  # dying later at the first `env export`.
-  load() { [[ "$3" == 0x* ]] || return 1; loaded="${*: -1}"; filesize=128; return 0; }
-  env() {
-    require_addr "$3"
-    if [[ "$1" == import && "${loaded}" == cera_board.env ]]; then
-      fdtfile=rk3588-rock-5b-plus.dtb
-    elif [[ "$1" == import && "${loaded}" == boot_state.txt ]]; then
-      [[ "${imported_order}" == __missing__ ]] || BOOT_ORDER="${imported_order}"
-      [[ "${imported_a}" == __missing__ ]] || BOOT_A_LEFT="${imported_a}"
-      [[ "${imported_b}" == __missing__ ]] || BOOT_B_LEFT="${imported_b}"
-    elif [[ "$1" == export ]]; then
-      filesize=128
-    fi
-  }
-  fatwrite() {
-    require_addr "$3"
-    printf '%s|%s|%s\n' "${BOOT_ORDER}" "${BOOT_A_LEFT}" "${BOOT_B_LEFT}" >>"${result}.writes"
-  }
-  # DO NOT "fix" this into working arithmetic. The board's U-Boot ships
-  # `# CONFIG_CMD_SETEXPR is not set` (u-boot-config-target-1 in
-  # linux-u-boot-vendor-rock-5b-plus), so the real console refuses the command and
-  # leaves the counter unchanged — an infinite crash-loop. This stub IS the guard.
-  setexpr() { printf "Unknown command 'setexpr' - try 'help'\n" >&2; return 1; }
-  ext4load() {
-    local path="${*: -1}"
-    [[ " ${CERA_ABSENT_PATHS:-} " == *" ${path} "* ]] && return 1
-    filesize=1024
-    return 0
-  }
-  exit() { printf 'ABORTED\n' >"${result}"; builtin exit 0; }
-  # `reset` restarts the board, so nothing after it runs: model it as terminal.
-  reset() { printf 'RESET\n' >"${result}"; builtin exit 0; }
-  # A good `booti` never returns (the kernel takes over), so the stub is terminal.
-  # CERA_BOOTI_FAILS=1 models `booti` rejecting the image ("Bad Linux ARM64 Image
-  # magic!"): it RETURNS non-zero and the script carries on.
-  booti() {
-    printf '%s|%s|%s|%s|%s|%s\n' "${cera_slot}" "${cera_root}" "${cera_part}" "${BOOT_ORDER}" "${BOOT_A_LEFT}" "${BOOT_B_LEFT}" >"${result}"
-    [[ -n "${CERA_BOOTI_FAILS:-}" ]] || builtin exit 0
-    return 1
-  }
-  set +u
-  source "${BOOT_SCRIPT}" >/dev/null
-)
-
-assert_case() {
-  local name="$1" order="$2" a="$3" b="$4" expected="$5" result got
-  result="${TMP}/${name}"
-  simulate "${order}" "${a}" "${b}" "${result}" || true
-  if [[ ! -f "${result}" ]]; then
-    printf 'FAIL %s: selector aborted before booti (no boot decision reached)\n' "${name}" >&2
-    return 1
-  fi
-  got="$(<"${result}")"
-  [[ "${got}" == "${expected}" ]] || {
-    printf 'FAIL %s: got %s, expected %s\n' "${name}" "${got}" "${expected}" >&2
-    return 1
-  }
+# fat_dir <name> [KEY=VALUE...] — a boot partition holding the board env and a
+# record with exactly the given fields (none at all: no record file).
+fat_dir() {
+  local dir="${TMP}/$1"; shift
+  mkdir -p "${dir}"
+  printf 'console=ttyS2,1500000\nfdtfile=rk3588-rock-5b-plus.dtb\n' >"${dir}/cera_board.env"
+  (($# == 0)) || boot_record "${dir}/boot_state.txt" "$@"
+  printf '%s' "${dir}"
 }
 
-assert_case unknown-order X 3 3 'A|rootfs_a|2|A B|2|3'
-assert_case duplicate-order 'A A' 3 3 'A|rootfs_a|2|A B|2|3'
-assert_case malformed-counter 'A B' nope 3 'A|rootfs_a|2|A B|2|3'
-assert_case missing-state __missing__ __missing__ __missing__ 'A|rootfs_a|2|A B|2|3'
+decide() {
+  local dir="$1" expected="$2" name="$3" got part loads dtb
+  boot_scr_run "${dir}" "${dir}.result" || true
+  if [[ ! -f "${dir}.result" ]]; then
+    printf 'FAIL %s: selector produced no decision\n' "${name}" >&2
+    return 1
+  fi
+  got="$(<"${dir}.result")"
+  [[ "${got}" == "${expected}" ]] || {
+    printf 'FAIL %s: got %s, expected %s\n%s\n' "${name}" "${got}" "${expected}" "$(cat "${dir}.result.log")" >&2
+    return 1
+  }
+  case "${expected}" in
+    A\|*) part=2 ;;
+    B\|*) part=3 ;;
+    *) return 0 ;;
+  esac
+  dtb="$(awk -F= '$1 == "fdtfile" {print $2}' "${dir}/cera_board.env")"
+  loads="$(printf 'mmc 0:%s %s\n' "${part}" "0x2000 /boot/Image" \
+    "${part}" "0x3000 /boot/dtb/rockchip/${dtb}" "${part}" '0x4000 /boot/initrd.img')"
+  [[ -f "${dir}.result.loads" && "$(<"${dir}.result.loads")" == "${loads}" ]] ||
+    { printf 'FAIL %s: incorrect actual ext4load arguments\n' "${name}" >&2; return 1; }
+}
+
+assert_case() {
+  local name="$1" order="$2" a="$3" b="$4" expected="$5"
+  local -a fields=(BOOT_STATE_VERSION=2)
+  [[ "${order}" == __missing__ ]] || fields+=("BOOT_ORDER=${order}")
+  [[ "${a}" == __missing__ ]] || fields+=("BOOT_A_LEFT=${a}")
+  [[ "${b}" == __missing__ ]] || fields+=("BOOT_B_LEFT=${b}")
+  decide "$(fat_dir "${name}" "${fields[@]}")" "${expected}" "${name}"
+}
+
+# refused <name> <dir> — the record is no admission authority: no rootfs is
+# loaded and nothing is written back (no defaults, no repair, no backup).
+refused() {
+  decide "$2" ABORTED "$1" || return 1
+  [[ ! -s "$2.result.writes" ]] || { printf 'FAIL %s: rewrote %s\n' "$1" "$(<"$2.result.writes")" >&2; return 1; }
+  [[ ! -s "$2.result.loads" ]] || { printf 'FAIL %s: attempted a rootfs load\n' "$1" >&2; return 1; }
+  grep -q 'no slot is booted' "$2.result.log" || { printf 'FAIL %s: stop not reported\n' "$1" >&2; return 1; }
+}
+refused_case() { local name="$1"; shift; refused "${name}" "$(fat_dir "${name}" "$@")"; }
+
+# Malformed, partial and unknown records stop automatic selection. Before v2 each
+# of these restored factory A B 3/3 and booted A, re-admitting a revoked slot.
+refused_case unknown-order BOOT_STATE_VERSION=2 BOOT_ORDER=X BOOT_A_LEFT=3 BOOT_B_LEFT=3
+refused_case duplicate-order BOOT_STATE_VERSION=2 'BOOT_ORDER=A A' BOOT_A_LEFT=3 BOOT_B_LEFT=3
+refused_case malformed-counter BOOT_STATE_VERSION=2 'BOOT_ORDER=A B' BOOT_A_LEFT=nope BOOT_B_LEFT=3
+refused_case out-of-budget BOOT_STATE_VERSION=2 'BOOT_ORDER=A B' BOOT_A_LEFT=4 BOOT_B_LEFT=3
+refused_case missing-order BOOT_STATE_VERSION=2 BOOT_A_LEFT=3 BOOT_B_LEFT=3
+refused_case missing-counter BOOT_STATE_VERSION=2 'BOOT_ORDER=B' BOOT_B_LEFT=3
+refused_case missing-version 'BOOT_ORDER=A B' BOOT_A_LEFT=3 BOOT_B_LEFT=3
+refused_case wrong-version BOOT_STATE_VERSION=3 'BOOT_ORDER=A B' BOOT_A_LEFT=3 BOOT_B_LEFT=3
+refused missing-state "$(fat_dir missing-state)"
+# Every record name is deleted before the import: a field the record lacks can come
+# from nowhere else, not even the board env imported just before it.
+dir="$(fat_dir board-env-supplies-order BOOT_STATE_VERSION=2 BOOT_A_LEFT=0 BOOT_B_LEFT=3)"
+printf 'BOOT_ORDER=B\n' >>"${dir}/cera_board.env"
+refused board-env-supplies-order "${dir}"
+
+dir="$(fat_dir bad-crc BOOT_STATE_VERSION=2 'BOOT_ORDER=B' BOOT_A_LEFT=0 BOOT_B_LEFT=3)"
+printf 'A' | dd of="${dir}/boot_state.txt" bs=1 seek=18 conv=notrunc status=none
+refused bad-crc "${dir}"
+dir="$(fat_dir short-record BOOT_STATE_VERSION=2 'BOOT_ORDER=B' BOOT_A_LEFT=0 BOOT_B_LEFT=3)"
+truncate -s 4095 "${dir}/boot_state.txt"
+refused short-record "${dir}"
+dir="$(fat_dir short-valid-crc)"
+python3 -I "${HERE}/lib/uboot-env-c.py" export fff "${dir}/boot_state.txt" \
+  BOOT_STATE_VERSION=2 BOOT_ORDER=B BOOT_A_LEFT=0 BOOT_B_LEFT=3
+python3 -I "${HERE}/lib/uboot-env-c.py" import "${dir}/boot_state.txt" fff BOOT_ORDER >/dev/null
+refused short-valid-crc "${dir}"
+[[ ! -s "${dir}.result.imports" ]] || { printf 'FAIL short-valid-crc: attempted import at the wrong length\n' >&2; exit 1; }
+dir="$(fat_dir legacy-text)"
+printf 'BOOT_ORDER=A B\nBOOT_A_LEFT=3\nBOOT_B_LEFT=3\n' >"${dir}/boot_state.txt"
+refused legacy-text "${dir}"
+# A torn write can leave an older authentic record in a temporary beside the
+# damaged one; the selector never promotes anything but boot_state.txt itself.
+dir="$(fat_dir old-backup-not-promoted)"
+boot_record_state "${dir}/.boot_state.Xy12Ab" 'A B' 3 3
+boot_record_state "${dir}/boot_state.txt.prev" 'A B' 3 3
+printf 'BOOT_ORDER=B\n' >"${dir}/boot_state.txt"
+refused old-backup-not-promoted "${dir}"
+
+# Both readers must reject the same hand-made, checksum-valid records.
+parity_fail=0
+for name in foreign-variable duplicate-key tab-order padded-counter; do
+  fields=(BOOT_STATE_VERSION=2 'BOOT_ORDER=A B' BOOT_A_LEFT=3 BOOT_B_LEFT=3)
+  case "${name}" in
+    foreign-variable) fields+=('cera_transient_bootargs=extra' 'cera_slot=B') ;;
+    duplicate-key) fields+=('BOOT_ORDER=B A') ;;
+    tab-order) fields[1]=$'BOOT_ORDER=A\tB' ;;
+    padded-counter) fields[2]=BOOT_A_LEFT=03 ;;
+  esac
+  dir="$(fat_dir "${name}" "${fields[@]}")"
+  cp "${dir}/boot_state.txt" "${dir}/original"
+  refused "${name}" "${dir}" || parity_fail=1
+  if CERALIVE_BOOT_STATE_FILE="${dir}/original" \
+    bash "${HERE}/../mkosi/platform/boot/ceralive-boot-state.sh" dump >/dev/null 2>&1; then
+    printf 'FAIL %s: Linux accepted invalid record\n' "${name}" >&2
+    parity_fail=1
+  fi
+done
+(( parity_fail == 0 ))
+
+# The allow-list import itself must ignore opaque keys and use the first
+# duplicate. The selector then rejects the noncanonical original bytes.
+dir="$(fat_dir opaque-duplicate)"
+python3 -I - "${dir}/boot_state.txt" <<'PY'
+import pathlib, struct, sys, zlib
+data = b"BOOT_A_LEFT=3\0BOOT_B_LEFT=3\0BOOT_ORDER=A B\0BOOT_ORDER=B\0BOOT_STATE_VERSION=2\0\xff=1\0".ljust(4092, b"\0")
+pathlib.Path(sys.argv[1]).write_bytes(struct.pack("<I", zlib.crc32(data)) + data)
+PY
+[[ "$(python3 -I "${HERE}/lib/uboot-env-c.py" import "${dir}/boot_state.txt" 1000 BOOT_ORDER)" == 'BOOT_ORDER=A B' ]] ||
+  { printf 'FAIL opaque-duplicate: U-Boot import model did not keep first listed value\n' >&2; exit 1; }
+refused opaque-duplicate "${dir}"
+
 assert_case valid-b-primary 'B A' 3 1 'B|rootfs_b|3|B A|3|0'
 
 # Every step of the budget must actually move. A decrement table that only handles
@@ -105,6 +147,14 @@ assert_case rollover-to-b 'A B' 0 3 'B|rootfs_b|3|A B|0|2'
 
 # All budgets spent -> last-resort boot the head of BOOT_ORDER, decrementing nothing.
 assert_case exhausted-last-resort 'A B' 0 0 'A|rootfs_a|2|A B|0|0'
+# Membership admits, the counter only bounds retries: an unlisted slot is never
+# tried, even with attempts left and the listed one exhausted.
+assert_case unlisted-never-tried 'A' 0 3 'A|rootfs_a|2|A|0|3'
+
+# The whole B A 3/3 countdown from one record: B three times, then A.
+dir="$(fat_dir b-first-countdown BOOT_STATE_VERSION=2 'BOOT_ORDER=B A' BOOT_A_LEFT=3 BOOT_B_LEFT=3)"
+got="$(boot_scr_boots "${dir}" 5 | tr '\n' ' ')"
+[[ "${got}" == 'B B B A A ' ]] || { printf 'FAIL b-first-countdown: %s\n' "${got}" >&2; exit 1; }
 
 # THE CRASH LOOP. A slot whose kernel cannot be loaded must abandon the device so
 # the bootflow scan reaches the next one, NOT `booti` into unloaded DRAM.
@@ -141,6 +191,38 @@ CERA_DEFAULT_LOADADDR='' assert_case default-env-without-loadaddr 'A B' 3 3 'A|r
 CERA_DEFAULT_LOADADDR='' CERA_ABSENT_PATHS='/boot/initrd.img' \
   assert_case default-env-without-loadaddr-no-initrd 'A B' 3 3 'A|rootfs_a|2|A B|2|3'
 
+# The spent attempt boots only once the medium reads it back. A failed, lost or
+# torn write leaves an unspent attempt, so no kernel may be loaded for it.
+for fault in fail lost torn; do
+  dir="$(fat_dir "decrement-${fault}" BOOT_STATE_VERSION=2 'BOOT_ORDER=A B' BOOT_A_LEFT=3 BOOT_B_LEFT=3)"
+  CERA_FATWRITE="${fault}" decide "${dir}" ABORTED "decrement-${fault}"
+  grep -q 'could not persist and read back' "${dir}.result.log" \
+    || { printf 'FAIL decrement-%s: stop not reported\n' "${fault}" >&2; exit 1; }
+done
+
+# The persisted bytes are exactly the record the Linux adapter reads, and the
+# adapter's own writes are what this selector imports: one format, both ways.
+dir="$(fat_dir linux-interop BOOT_STATE_VERSION=2 'BOOT_ORDER=B A' BOOT_A_LEFT=3 BOOT_B_LEFT=2)"
+decide "${dir}" 'B|rootfs_b|3|B A|3|1' linux-interop
+adapter() {
+  CERALIVE_BOOT_STATE_FILE="${dir}/boot_state.txt" CERALIVE_BOOT_ATTEMPTS=3 \
+    bash "${HERE}/../mkosi/platform/boot/ceralive-boot-state.sh" "$@"
+}
+[[ "$(adapter dump | tail -3 | tr '\n' ' ')" == 'BOOT_ORDER=B A BOOT_A_LEFT=3 BOOT_B_LEFT=1 ' ]] \
+  || { printf 'FAIL linux-interop: adapter read %s\n' "$(adapter dump 2>&1)" >&2; exit 1; }
+adapter set-state B bad
+decide "${dir}" 'A|rootfs_a|2|A|2|0' linux-interop-revoked
+
+# Factory media: the shipped installer's seed boots the intended slot.
+for slots in false true; do
+  dir="${TMP}/factory-${slots}"
+  SERIAL_CONSOLE=ttyS2:1500000 DTB_NAME=rk3588-rock-5b-plus.dtb BOARD_ID=rock-5b-plus \
+    SINGLE_SLOT_FALLBACK="${slots}" bash "${HERE}/../mkosi/platform/boot/install-boot.sh" \
+    boot-partition "${dir}" --allow-uncompiled >/dev/null 2>&1
+  if [[ "${slots}" == false ]]; then expected='A|rootfs_a|2|A B|2|3'; else expected='A|rootfs_a|2|A|2|0'; fi
+  decide "${dir}" "${expected}" "factory-single-slot-${slots}"
+done
+
 # Non-vacuity: the harness must be able to FAIL. If `setexpr` were reachable the
 # selector would be depending on a command this board does not have.
 if grep -vE '^[[:space:]]*#' "${BOOT_SCRIPT}" | grep -q 'setexpr'; then
@@ -157,4 +239,4 @@ if [[ -z "${loadaddr_set}" || -z "${loadaddr_use}" || "${loadaddr_set}" -ge "${l
   exit 1
 fi
 
-printf 'boot.scr malformed-state sanitization + bootcount + load guards: PASS\n'
+printf 'boot.scr record admission + bootcount + persist read-back + load guards: PASS\n'

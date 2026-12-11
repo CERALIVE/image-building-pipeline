@@ -422,7 +422,23 @@ build_missing_artifact_image() {
   corrupt="$BATS_TEST_TMPDIR/stale-state.raw"
   state="$BATS_TEST_TMPDIR/boot_state.txt"
   cp --sparse=always "$base/image.raw" "$corrupt"
-  printf 'BOOT_ORDER=A B\nBOOT_A_LEFT=99\nBOOT_B_LEFT=3\n' >"$state"
+  # Same envelope/CRC algorithm for both inputs. Only A's counter differs.
+  for a in 3 99; do
+    python3 -I "$PIPELINE_DIR/tests/lib/uboot-env-c.py" export 1000 "$state" \
+      BOOT_STATE_VERSION=2 'BOOT_ORDER=A B' "BOOT_A_LEFT=$a" BOOT_B_LEFT=3
+    mcopy -o -i "$corrupt@@16777216" "$state" ::/boot_state.txt
+    run bash "$PREFLASH" \
+      --image "$corrupt" --bundle "$base/update.raucb" \
+      --board rock-5b-plus --keyring "$base/keyring.pem" --target-size-bytes "$bytes"
+    if [[ "$a" == 3 ]]; then
+      [ "$status" -eq 0 ]
+      [[ "$output" == *"[PASS] Boot state"* ]]
+    else
+      [ "$status" -ne 0 ]
+      [[ "$output" == *"[FAIL] Boot state"* && "$output" == *"invalid state fields"* ]]
+    fi
+  done
+  printf 'BOOT_ORDER=A B\nBOOT_A_LEFT=3\nBOOT_B_LEFT=3\n' >"$state"
   mcopy -o -i "$corrupt@@16777216" "$state" ::/boot_state.txt
 
   run bash "$PREFLASH" \
@@ -431,6 +447,7 @@ build_missing_artifact_image() {
     --target-size-bytes "$bytes"
   [ "$status" -ne 0 ]
   [[ "$output" == *"[FAIL] Boot state"* ]]
+  [[ "$output" == *"not a version-2 record"* ]]
 }
 
 @test "blocking v2 gate includes boot fallback rollback real RAUC and preflash negatives" {
