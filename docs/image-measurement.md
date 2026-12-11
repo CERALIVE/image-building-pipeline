@@ -370,7 +370,7 @@ local path. Either array may be omitted; the combined selection must be nonempty
 For example, assuming these are the exact files in the authenticated stanza:
 
 ```json
-{"sources":[{"repository":"debian-source","name":"rauc","version":"1.15.2-1","files":{"rauc_1.15.2-1.dsc":"/srv/public-sources/rauc_1.15.2-1.dsc","rauc_1.15.2.orig.tar.xz":"/srv/public-sources/rauc-1.15.2.tar.xz","rauc_1.15.2-1.debian.tar.xz":"/srv/public-sources/rauc_1.15.2-1.debian.tar.xz"}}]}
+{"sources":[{"repository":"debian-source","name":"rauc","version":"1.15.2-2","files":{"rauc_1.15.2-2.dsc":"/srv/public-sources/rauc_1.15.2-2.dsc","rauc_1.15.2.orig.tar.xz":"/srv/public-sources/rauc-1.15.2.tar.xz","rauc_1.15.2.orig.tar.xz.asc":"/srv/public-sources/rauc_1.15.2.orig.tar.xz.asc","rauc_1.15.2-2.debian.tar.xz":"/srv/public-sources/rauc_1.15.2-2.debian.tar.xz"}}]}
 ```
 
 The local basename may differ from the signed filename. The source selection
@@ -378,6 +378,14 @@ must include the `.dsc` and every other file listed in `Checksums-Sha256`, even
 when the build uses only a subset. Discovery neither obtains missing files nor
 infers paths from staged filenames. Supply only staged public files, never
 credentials or private signing material.
+
+When re-pinning a measurement, put the original signed Debian Sources metadata
+in the offline replay cache alongside the binary indexes. Before invoking APT,
+the producer verifies that the authenticated Sources contains the manifest's
+exact RAUC version and binds the packaging tarball URL, size, and SHA-256 to the
+reviewed inventory. An offline binary solve cannot refresh a stale RAUC source
+pin. Supply replay debs built at the new local version whenever the source pin
+changes, rather than relabeling the previous debs.
 
 For the measurement closure, include all 16 exact pins from
 `manifests/first-party-deb-versions.txt`, the released ceralive8 kernel, and the

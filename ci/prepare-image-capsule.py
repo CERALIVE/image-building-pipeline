@@ -28,6 +28,7 @@ from image_candidate import FIELD as CANDIDATE_FIELD, KIND as CANDIDATE_KIND
 from image_candidate import check_sealed_candidate_archive, select_candidate, stage_candidate
 from kernel_release import KernelReleaseError, local_status, read_kernel_json
 from image_policy import archive_policies, parse_policy, read_policy
+from image_sources import verify_rauc_source_pin
 from image_stream import Identity, StreamError
 from image_transport import (INDEX_LIMIT, SEALED, TransportParser, copy_local, fetch, metadata_base,
                              read_json, shell, transport_clients)
@@ -233,18 +234,25 @@ def prepare(args: argparse.Namespace) -> str:
         public = set()
         if replay:
             repo_names = {name for name, _, _ in replay}
-            replay_rows = {name: reviewed["repositories"][name] for name in repo_names}
+            source = policy.repositories["debian-source"]
+            has_sources = source.index_path.startswith("main/source/Sources.")
+            metadata_names = repo_names | ({"debian-source"} if has_sources else set())
+            replay_rows = {name: reviewed["repositories"][name] for name in metadata_names}
             keyrings = {row["keyring"] for row in replay_rows.values()}
             if any("path" not in objects[digest] or objects[digest]["urls"] for digest in keyrings):
                 raise StreamError("Debian APT replay keyring must be local")
             public = metadata_ids(replay_rows)
-            if any(allowed[digest][0] not in repo_names for digest in public - keyrings):
+            if any(allowed[digest][0] not in metadata_names for digest in public - keyrings):
                 raise StreamError("Debian APT replay requires public Debian metadata routes")
             # The public archives and local keyrings are checked before the
             # first-party identity config is even opened.
             for digest in sorted(public):
                 stage(digest, cached=args.replay_metadata)
-            indices = authenticated_indices(data, work, reviewed, policy.repositories, replay)
+            indices = authenticated_indices(data, work, reviewed, policy.repositories, replay,
+                                            source=has_sources)
+            if has_sources:
+                verify_rauc_source_pin(source, data / replay_rows["debian-source"]["index"],
+                                       work, objects, env)
             selected = selected_pins(list(packages.values()), objects, repo_names)
             plan = replay_selection(indices, work, selected, args.apt_get, args.apt_file_method)
             runtime_plan = {}

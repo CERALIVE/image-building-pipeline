@@ -237,11 +237,11 @@ rauc:
   kind: platform-pin
   pin: v1.15.2
   # Packaged with Debian unstable's OWN, byte-unmodified packaging directory
-  # (source version 1.15.2-1) — see manifests/rauc-deb-versions.txt for the full
+  # (source version 1.15.2-2) — see manifests/rauc-deb-versions.txt for the full
   # rationale, including why unstable's packaging is used rather than trixie's
   # own (trixie's 1.13-3+deb13u1 patch series does not apply cleanly to 1.15.2;
   # four of its six patches are already incorporated upstream, empirically
-  # verified). Built version: 1.15.2-1+ceralive.1 (rauc + rauc-service).
+  # verified). Built version: 1.15.2-2+ceralive.1 (rauc + rauc-service).
 
 # ── Local PKI (no remote, no pin) ─────────────────────────────────────────────
 

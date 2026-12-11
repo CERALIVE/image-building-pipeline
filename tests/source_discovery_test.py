@@ -18,15 +18,16 @@ from capsule_producer_test import ROOT, command, fixture, run
 @contextmanager
 def source_fixture(case: str = "valid"):
     with fixture() as (work, reviewed, producer_args, env, requests, remote):
-        names = ("rauc_1.15.2-1.dsc", "rauc_1.15.2.orig.tar.xz", "rauc_1.15.2-1.debian.tar.xz")
+        names = ("rauc_1.15.2-2.dsc", "rauc_1.15.2.orig.tar.xz", "rauc_1.15.2.orig.tar.xz.asc",
+                 "rauc_1.15.2-2.debian.tar.xz")
         payloads = {name: ("staged " + name).encode() for name in names}
         paths = {}
         for name, data in payloads.items():
             # The staged upstream tarball need not have Debian's filename.
-            path = work / ("rauc-1.15.2.tar.xz" if ".orig." in name else name)
+            path = work / ("rauc-1.15.2.tar.xz" if name.endswith(".orig.tar.xz") else name)
             path.write_bytes(data)
             paths[name] = str(path)
-        stanza = "Package: rauc\nVersion: 1.15.2-1\nDirectory: pool/main/r/rauc\nFiles:\n"
+        stanza = "Package: rauc\nVersion: 1.15.2-2\nDirectory: pool/main/r/rauc\nFiles:\n"
         stanza += "".join(f" {'0' * 32} {len(data)} {name}\n" for name, data in payloads.items())
         stanza += "Checksums-Sha256:\n"
         stanza += "".join(f" {hashlib.sha256(data).hexdigest()} {len(data)} {name}\n"
@@ -36,7 +37,7 @@ def source_fixture(case: str = "valid"):
             case "missing-source":
                 stanza = stanza.replace("Package: rauc", "Package: other")
             case "missing-version":
-                stanza = stanza.replace("Version: 1.15.2-1", "Version: 1.15.2-2")
+                stanza = stanza.replace("Version: 1.15.2-2", "Version: 1.15.2-1")
             case "duplicate-stanza":
                 stanza += stanza
             case "duplicate-field":
@@ -115,7 +116,7 @@ def source_fixture(case: str = "valid"):
         (work / "policy.json").write_text(json.dumps(policy))
         (work / "archives.json").write_text(json.dumps({"schema": 1, "repositories": {"debian-source": repo}}))
         selection = {"sources": [{"repository": "debian-source", "name": "rauc",
-                                  "version": "1.15.2-1", "files": paths}]}
+                                  "version": "1.15.2-2", "files": paths}]}
         (work / "selection.json").write_text(json.dumps(selection))
         args = ["python3", str(ROOT / "ci/discover-image-metadata.py"),
                 "--selection", str(work / "selection.json"), "--trust-policy", str(work / "archives.json"),
@@ -148,7 +149,7 @@ def test_source_files_match_staged_inputs_and_feed_unchanged_producer() -> None:
                 expected, key=lambda row: row["sha256"])
             assert fragment["packages"] == []
             assert receipt["sources"] == [
-                {"repository": "debian-source", "name": "rauc", "version": "1.15.2-1",
+                {"repository": "debian-source", "name": "rauc", "version": "1.15.2-2",
                  "filename": name, "directory": "pool/main/r/rauc", "path": paths[name],
                  "sha256": hashlib.sha256(data).hexdigest(), "length": len(data),
                  "url": repo["origin"] + "/pool/main/r/rauc/" + name, "index_sha256": repo["index"],

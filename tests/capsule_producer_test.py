@@ -751,7 +751,7 @@ def command(args: list[str], work: Path) -> bytes:
 
 @contextmanager
 def fixture(case: str = "valid", *, redirects: dict[str, tuple[int, str]] | None = None,
-            require_client: bool = True) -> Iterator[tuple]:
+            require_client: bool = True, rauc_source_version: str = "") -> Iterator[tuple]:
     with tempfile.TemporaryDirectory(prefix="capsule-producer-test-") as temporary:
         work = Path(temporary)
         work.chmod(0o700)
@@ -833,12 +833,25 @@ def fixture(case: str = "valid", *, redirects: dict[str, tuple[int, str]] | None
                             "debian-security": "trixie-security"}.get(name)
             if replay_suite:
                 suite = replay_suite
+            if name == "debian-source" and rauc_source_version:
+                suite = "unstable"
             base = origin + "/dists/" + suite
             if name == "firstparty":
                 base += "/binary-arm64"
             index_path = "Packages.gz" if name == "firstparty" else "main/binary-arm64/Packages.gz"
             index_bytes = b"Package: source-fixture\n"
-            if replay_suite:
+            if name == "debian-source" and rauc_source_version:
+                index_path = "main/source/Sources.xz"
+                filename = f"rauc_{rauc_source_version}.debian.tar.xz"
+                body = b"fixture Debian packaging"
+                url = origin + "/pool/main/r/rauc/" + filename
+                digest = store(body, "pinned-source")
+                next(row for row in objects if row["sha256"] == digest)["urls"] = [url]
+                index_bytes = (f"Package: rauc\nVersion: {rauc_source_version}\n"
+                               f"Directory: pool/main/r/rauc\n"
+                               f"Files:\n {hashlib.md5(body).hexdigest()} {len(body)} {filename}\n"
+                               f"Checksums-Sha256:\n {digest} {len(body)} {filename}\n").encode()
+            elif replay_suite:
                 index_bytes = b""
                 debs = {
                     "debian-trixie": (("base-files", "1", "Essential: yes\nDepends: libssl3t64\n", True),

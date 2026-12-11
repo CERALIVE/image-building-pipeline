@@ -11,6 +11,7 @@ import tempfile
 from image_capsule import INPUT_LIMIT, digest_file, object_id, original_url
 from image_policy import ArchivePolicy
 from image_stream import StreamError
+from image_transport import SEALED, shell
 
 
 @dataclass(frozen=True, slots=True)
@@ -29,6 +30,37 @@ class SourceFile:
     length: int
     url: str
     path: str
+
+
+def verify_rauc_source_pin(repo: ArchivePolicy, index: Path, work: Path,
+                           objects: dict, env: dict) -> None:
+    """Bind the build's Debian packaging pin to the authenticated replay index."""
+    root = Path(__file__).resolve().parents[2]
+    pins = dict(line.split("=", 1) for line in
+                (root / "manifests/rauc-deb-versions.txt").read_text().splitlines()
+                if line and not line.startswith("#"))
+    version = pins["DEBIAN_SOURCE_VERSION"]
+    filename = pins["DEBIAN_DEBIAN_TAR_FILENAME"]
+    component = pins["DEBIAN_COMPONENT"]
+    if (repo.codename or repo.suite, repo.component, repo.index_path) != (
+            pins["DEBIAN_SUITE"], component, f"{component}/source/Sources.xz"):
+        raise StreamError("Debian Sources policy differs from the RAUC pin")
+    decoded = work / "rauc.Sources"
+    SEALED["decompress_index"](index, decoded, repo.index_path)
+    try:
+        records = shell('source "$1/lib/rauc-build/source.sh"; rauc_debian_source_lookup "$2" rauc "$3" identity',
+                        [str(decoded), version], env)
+    except StreamError as error:
+        raise StreamError(f"no unique rauc {version} in authenticated Sources") from error
+    for record in records.splitlines():
+        name, digest, length, directory = record.split("\t")
+        if name == filename and directory == "pool/main/r/rauc":
+            row = objects.get(digest, {})
+            url = original_url(repo.origin + "/" + directory + "/" + filename)
+            if (row.get("kind") == "pinned-source" and row.get("length") == int(length)
+                    and url in row["urls"]):
+                return
+    raise StreamError(f"reviewed RAUC packaging differs from authenticated Sources: {filename}")
 
 
 def source_selections(rows: list, policies: dict[str, ArchivePolicy]) -> tuple[SourceSelection, ...]:
