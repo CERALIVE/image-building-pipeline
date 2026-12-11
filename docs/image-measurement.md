@@ -370,7 +370,7 @@ local path. Either array may be omitted; the combined selection must be nonempty
 For example, assuming these are the exact files in the authenticated stanza:
 
 ```json
-{"sources":[{"repository":"debian-source","name":"rauc","version":"1.15.2-1","files":{"rauc_1.15.2-1.dsc":"/srv/public-sources/rauc_1.15.2-1.dsc","rauc_1.15.2.orig.tar.xz":"/srv/public-sources/rauc-1.15.2.tar.xz","rauc_1.15.2-1.debian.tar.xz":"/srv/public-sources/rauc_1.15.2-1.debian.tar.xz"}}]}
+{"sources":[{"repository":"debian-source","name":"rauc","version":"1.15.2-2","files":{"rauc_1.15.2-2.dsc":"/srv/public-sources/rauc_1.15.2-2.dsc","rauc_1.15.2.orig.tar.xz":"/srv/public-sources/rauc-1.15.2.tar.xz","rauc_1.15.2.orig.tar.xz.asc":"/srv/public-sources/rauc_1.15.2.orig.tar.xz.asc","rauc_1.15.2-2.debian.tar.xz":"/srv/public-sources/rauc_1.15.2-2.debian.tar.xz"}}]}
 ```
 
 The local basename may differ from the signed filename. The source selection
@@ -378,6 +378,15 @@ must include the `.dsc` and every other file listed in `Checksums-Sha256`, even
 when the build uses only a subset. Discovery neither obtains missing files nor
 infers paths from staged filenames. Supply only staged public files, never
 credentials or private signing material.
+
+Re-pin and seal both require the Debian `InRelease` and `main/source/Sources.xz`
+URLs used by the RAUC build. For offline replay, put that original signed metadata
+in the cache alongside the binary indexes. Before invoking APT or fetching
+package payloads, the producer verifies the exact RAUC version and binds the
+packaging tarball URL, size, and SHA-256 to the reviewed inventory. A binary
+index cannot stand in for Sources. Discovery may still inspect a gzip Sources
+index, but the image build consumes xz. Supply replay debs built at the new
+local version whenever the source pin changes, rather than relabeling them.
 
 For the measurement closure, include all 16 exact pins from
 `manifests/first-party-deb-versions.txt`, the released ceralive8 kernel, and the
@@ -920,25 +929,38 @@ does no mount, filesystem repair, chroot, package installation or tar extraction
 The same locked unit then starts a fresh no-network verifier overlay using
 the approved source/base and public metadata. It rechecks tar size, boot,
 firmware closure/inventory, package identities, kernel metadata and actual
-clean ext4 reserves. A missing sweep candidate fails if Bluetooth needs it or
-if a module or built-in references that candidate and the firmware package
-owns anything at or below it. The requested file need not be one the package
-ships. The verifier also checks preserved roots and rejects leftover sweep
-candidates with neither a driver reference nor Bluetooth use. Each slot reports
+clean ext4 reserves. Driver declarations use the tar closure gate's grammar,
+including punctuation and basename `*` patterns. As in the build sweep, a
+declaration below a candidate's literal prefix protects that candidate, even
+when it is a named file. A missing candidate fails if Bluetooth needs it or
+if both a declaration and the Armbian ownership list match that literal
+prefix. A basename wildcard can also be attributed to a named-file candidate
+in its exact parent for the receipt, but that does not change retention or
+Nouveau proof. The build sweep is unchanged, and the slot still observes
+only the configured literal candidate, not `.xz` or `.zst` alternatives. The
+tar gate checks individual package-owned targets across all packages, including
+compressed representations. The verifier also checks preserved roots and
+rejects leftover sweep candidates with neither a literal-prefix declaration
+nor Bluetooth use. Each slot reports
 two views of the firmware check. The retention view records the reference rows
-that informed each candidate decision, path presence, and the count of distinct
-rows read. The emitted view separately selects the flat candidate reference rows
+attributed to each candidate, path presence, and the count of distinct rows
+read. The emitted view separately selects the flat candidate reference rows
 from the reader output and reports the removed and retained sets and scan count.
 The consumer map comes from the retention rows, not the emitted rows. The host
 requires exact agreement on candidate rows, consumers, paths and count, including
 a positive count when no references match candidates.
+
+The image-profile base must bake `firmware_closure_paths.py` beside
+`image_verify.py`. A new, separately approved base and base digest are needed
+to use this verifier; changing the capsule's source checkout alone does not
+replace the installed verifier or its helper.
 
 | Firmware fact | First source | Host cross-check |
 |---|---|---|
 | Complete candidate domain | Per-candidate slot decisions and consumer keys | The exact `resolved.json` bytes in the verified artifact inventory: the verifier checks these against the approved source's resolver before scanning either slot. Every declared prefix and file needs a decision even with no references. |
 | Removed and retained paths | Flat path lists | The retention scan's path-presence decisions; every candidate is covered, the fixed RK3588 floor is present, and optional preserved entries are limited to resolver policy. |
 | Retained candidate type | Type observed without following symlinks in the mounted slot | Bound `resolved.json` requires a real directory for a sweep prefix and a regular file for a single-file candidate. The type map must cover exactly the retained candidates. |
-| Candidate reference rows and consumers | Flat emitted request rows | The per-candidate rows that informed retention, and the consumer names derived from those rows. |
+| Candidate reference rows and consumers | Flat emitted request rows | The per-candidate attributed rows, and the consumer names derived from those rows. |
 | Total inspected references | Positive flat scan count | Distinct rows counted in the retention scan, including noncandidate rows. |
 | Examined installed modules | Independent walk of the mounted slot's installed module files | Digest-pinned `built-modules.txt` basenames, with installed compression suffixes removed. Older source readers, including `9d74a7de`, need no inventory-reporting option. |
 | Nouveau presence and NVIDIA proof | Receipt flag and request rows | The same approved module list. If it includes Nouveau, each slot needs an NVIDIA request from it; otherwise a positive scan with no candidate consumers can have no candidate rows. |
