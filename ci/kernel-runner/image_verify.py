@@ -146,40 +146,53 @@ def firmware_path(path: str) -> bool:
             and not {"", ".", ".."}.intersection(path.split("/")))
 
 
-def firmware_reference(row: str) -> FirmwareReference:
-    try:
-        return FirmwareReference(row.partition("\t")[0])
-    except ClosureError as error:
-        raise StreamError("invalid candidate firmware reference") from error
+def sweep_matches(path: str, name: str) -> bool:
+    return path == name or path.startswith(name + "/")
 
 
-def matches_candidate(ref: FirmwareReference, name: str, kind: str) -> bool:
-    # The sweep protects a candidate prefix even when the configured candidate is a file.
-    if ref.path == name or ref.path.startswith(name + "/"):
+def module_consumers(owner: str) -> list[str]:
+    leaf = owner.rsplit("/", 1)[-1]
+    module = re.fullmatch(r"([A-Za-z0-9_-]+)\.ko(?:\.(?:xz|zst|gz))?", leaf)
+    builtin = re.fullmatch(r"([A-Za-z0-9_]+(?::[A-Za-z0-9_]+)*) \(built-in\)", owner)
+    if module and firmware_path(owner):
+        return [module[1]]
+    return builtin[1].split(":") if builtin else []
+
+
+def matches_candidate(row: str, name: str, kind: str) -> bool:
+    """Attribute receipt rows without extending the sweep's retention rule."""
+    path, _, owner = row.partition("\t")
+    if sweep_matches(path, name):
         return True
-    return kind == "file" and ref.matches_file(name)
+    if kind != "file" or "*" not in path or not module_consumers(owner):
+        return False
+    try:
+        return FirmwareReference(path).matches_file(name)
+    except ClosureError:
+        return False  # The tar gate still validates declarations outside the candidate rows.
 
 
 def candidate_consumers(candidates: Mapping[str, str], references: list[str]) -> dict[str, list[str]]:
     """Project exact reader rows to the module names responsible for each candidate."""
     consumers: dict[str, set[str]] = {candidate: set() for candidate in candidates}
     for row in references:
-        ref = firmware_reference(row)
-        owner = row.partition("\t")[2]
-        leaf = owner.rsplit("/", 1)[-1]
-        module = re.fullmatch(r"([A-Za-z0-9_-]+)\.ko(?:\.(?:xz|zst|gz))?", leaf)
-        builtin = re.fullmatch(r"([A-Za-z0-9_]+(?::[A-Za-z0-9_]+)*) \(built-in\)", owner)
-        matched = [name for name, kind in candidates.items() if matches_candidate(ref, name, kind)]
-        if not matched or not ((module and firmware_path(owner)) or builtin):
+        path, _, owner = row.partition("\t")
+        try:
+            FirmwareReference(path)
+        except ClosureError as error:
+            raise StreamError("invalid candidate firmware reference") from error
+        names = module_consumers(owner)
+        matched = [name for name, kind in candidates.items() if matches_candidate(row, name, kind)]
+        if not matched or not names:
             raise StreamError("invalid candidate firmware reference")
-        names = [module[1]] if module else builtin[1].split(":")
         for candidate in matched:
             consumers[candidate].update(names)
     return {name: sorted(names) for name, names in consumers.items()}
 
 
-def check_nouveau_evidence(expected: bool, references: list[str]) -> None:
-    nouveau = [row for row in references if re.search(r"(?:\t|/)nouveau\.ko(?:\.(?:xz|zst|gz))?$", row)]
+def check_nouveau_evidence(expected: bool, references: list[str], candidates: Mapping[str, str]) -> None:
+    nouveau = [row for row in references if re.search(r"(?:\t|/)nouveau\.ko(?:\.(?:xz|zst|gz))?$", row)
+               and any(sweep_matches(row.partition("\t")[0], name) for name in candidates)]
     if (expected and not any(row.startswith("nvidia/") for row in nouveau)) or (not expected and nouveau):
         raise StreamError("Nouveau firmware proof differs from the approved module inventory")
 
@@ -188,8 +201,7 @@ def firmware_rows(refs: list[str], candidates: Mapping[str, str]) -> list[str]:
     """Select the flat receipt rows directly from the reader output."""
     rows = []
     for row in refs:
-        ref = firmware_reference(row)
-        if any(matches_candidate(ref, name, kind) for name, kind in candidates.items()):
+        if any(matches_candidate(row, name, kind) for name, kind in candidates.items()):
             rows.append(row)
     return sorted(rows)
 
@@ -216,10 +228,9 @@ def check_firmware(source: Path, slot: Path, params: dict[str, str],
         str(source / "manifests/rk3588-bluetooth-firmware-roots.txt"), str(firmware)],
         env=env, capture_output=True, text=True, timeout=300).stdout.splitlines()
     owners = (slot / "var/lib/dpkg/info/armbian-firmware-full.list").read_text().splitlines()
-    owned_names = {line.removeprefix("/usr/lib/firmware/") for line in owners
-                   if line.startswith("/usr/lib/firmware/")}
-    owned = {name.removesuffix(".zst").removesuffix(".xz") for name in owned_names}
-    references = [(firmware_reference(line), line) for line in refs]
+    owned = {line.removeprefix("/usr/lib/firmware/").removesuffix(".zst").removesuffix(".xz")
+             for line in owners if line.startswith("/usr/lib/firmware/")}
+    references = [(line.partition("\t")[0], line) for line in refs]
     # The existing RK3588 retention floor includes Marvell and six populated
     # roots. The registry may also protect roots not shipped by this archive.
     retained = set(FIRMWARE_FLOOR)
@@ -236,12 +247,14 @@ def check_firmware(source: Path, slot: Path, params: dict[str, str],
     removed = set()
     sweep_rows = {}
     candidate_types = {}
-    candidates = (dict.fromkeys(params["FIRMWARE_SWEEP_PREFIXES"].split(), "directory")
-                  | dict.fromkeys(params["FIRMWARE_SWEEP_FILES"].split(), "file"))
+    prefixes = set(params["FIRMWARE_SWEEP_PREFIXES"].split())
+    candidates = {name: "directory" if name in prefixes else "file"
+                  for name in (params["FIRMWARE_SWEEP_PREFIXES"] + " " + params["FIRMWARE_SWEEP_FILES"]).split()}
     for name, expected in candidates.items():
-        matched = [(ref, line) for ref, line in references if matches_candidate(ref, name, expected)]
-        sweep_rows[name] = sorted(line for _, line in matched)
-        runtime = any(path == name or path.startswith(name + "/") for path in bluetooth)
+        # A basename expansion is receipt evidence, not a reason to second-guess the unchanged writer.
+        matched = any(sweep_matches(path, name) for path, _ in references)
+        sweep_rows[name] = sorted(line for line in refs if matches_candidate(line, name, expected))
+        runtime = any(sweep_matches(path, name) for path in bluetooth)
         info = listed_entry(firmware, name)
         present = info is not None
         decisions[name] = present
@@ -255,17 +268,12 @@ def check_firmware(source: Path, slot: Path, params: dict[str, str],
                 raise StreamError(f"firmware sweep left an unreferenced candidate: {name}")
             retained.add(name)
         else:
-            if matched and expected == "file" and all(ref.pattern for ref, _ in matched):
-                # New wildcard attribution must not turn a compressed-only claim into a removal error.
-                shipped = name in owned_names and not any(path.startswith(name + "/") for path in owned_names)
-            else:
-                shipped = any(path == name or path.startswith(name + "/") for path in owned)
-            if runtime or (matched and shipped):
+            if runtime or (matched and any(sweep_matches(path, name) for path in owned)):
                 raise StreamError(f"firmware sweep removed a referenced candidate: {name}")
             removed.add(name)
     consumers = {name: candidate_consumers({name: candidates[name]}, rows)[name] for name, rows in sweep_rows.items()}
     evidence = firmware_rows(refs, candidates)
-    check_nouveau_evidence(nouveau_present, evidence)
+    check_nouveau_evidence(nouveau_present, evidence, candidates)
     return {"removed": sorted(removed), "retained": sorted(retained), "firmware_references": evidence,
             "candidate_consumers": consumers, "nouveau_present": nouveau_present,
             "examined_firmware_references": len(refs), "examined_modules": modules,

@@ -325,8 +325,8 @@ def test_tar_and_slot_firmware_declaration_matching() -> None:
     sweep_declarations = (f"{rom}/child.bin", f"{rom}/child*.bin")
     # Declaration, claimed object, installed object, tar verdict, slot error.
     cases = [
-        (pattern, rom, rom, True, ""),
-        (pattern, rom, None, False, "removed a referenced candidate"),
+        (pattern, rom, rom, True, "left an unreferenced candidate"),
+        (pattern, rom, None, False, ""),
         ("other/" + pattern, rom, rom, True, "left an unreferenced candidate"),
         ("ath11k/board:*.bin", "ath11k/board:alpha.bin", "ath11k/board:alpha.bin", True, ""),
         ("ath11k/board alpha.bin", "ath11k/board alpha.bin", "ath11k/board alpha.bin", True, ""),
@@ -412,6 +412,8 @@ def test_tar_and_slot_firmware_declaration_matching() -> None:
                 if installed == rom:
                     assert proof["candidate_consumers"][rom] == ["fixture"], declaration
                     assert proof["retention_scan"]["candidate_rows"][rom] == [declaration + "\tfixture (built-in)"]
+                if declaration == pattern and installed is None:
+                    assert rom in proof["removed"] and proof["candidate_consumers"][rom] == ["fixture"]
     assert not failures, failures
 
 

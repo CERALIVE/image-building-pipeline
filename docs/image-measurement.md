@@ -923,20 +923,19 @@ firmware closure/inventory, package identities, kernel metadata and actual
 clean ext4 reserves. Driver declarations use the tar closure gate's grammar,
 including punctuation and basename `*` patterns. As in the build sweep, a
 declaration below a candidate's literal prefix protects that candidate, even
-when it is a named file. A basename wildcard can also match a named-file
-candidate directly in the declaration's exact parent. A missing candidate
-fails if Bluetooth needs it or if a matching declaration and the Armbian
-ownership list require it. For a named
-file matched only by a wildcard, the slot requires an exact, unsuffixed
-package leaf claim to infer removal. The build sweep is unchanged, and the
-slot still observes only the configured literal candidate, not `.xz` or
-`.zst` alternatives. The tar gate still checks individual package-owned
-targets across all packages, including compressed representations. The
-verifier also checks preserved roots and rejects leftover sweep candidates
-with neither a driver reference nor Bluetooth use. Each slot reports
+when it is a named file. A missing candidate fails if Bluetooth needs it or
+if both a declaration and the Armbian ownership list match that literal
+prefix. A basename wildcard can also be attributed to a named-file candidate
+in its exact parent for the receipt, but that does not change retention or
+Nouveau proof. The build sweep is unchanged, and the slot still observes
+only the configured literal candidate, not `.xz` or `.zst` alternatives. The
+tar gate checks individual package-owned targets across all packages, including
+compressed representations. The verifier also checks preserved roots and
+rejects leftover sweep candidates with neither a literal-prefix declaration
+nor Bluetooth use. Each slot reports
 two views of the firmware check. The retention view records the reference rows
-that informed each candidate decision, path presence, and the count of distinct
-rows read. The emitted view separately selects the flat candidate reference rows
+attributed to each candidate, path presence, and the count of distinct rows
+read. The emitted view separately selects the flat candidate reference rows
 from the reader output and reports the removed and retained sets and scan count.
 The consumer map comes from the retention rows, not the emitted rows. The host
 requires exact agreement on candidate rows, consumers, paths and count, including
@@ -952,7 +951,7 @@ replace the installed verifier or its helper.
 | Complete candidate domain | Per-candidate slot decisions and consumer keys | The exact `resolved.json` bytes in the verified artifact inventory: the verifier checks these against the approved source's resolver before scanning either slot. Every declared prefix and file needs a decision even with no references. |
 | Removed and retained paths | Flat path lists | The retention scan's path-presence decisions; every candidate is covered, the fixed RK3588 floor is present, and optional preserved entries are limited to resolver policy. |
 | Retained candidate type | Type observed without following symlinks in the mounted slot | Bound `resolved.json` requires a real directory for a sweep prefix and a regular file for a single-file candidate. The type map must cover exactly the retained candidates. |
-| Candidate reference rows and consumers | Flat emitted request rows | The per-candidate rows that informed retention, and the consumer names derived from those rows. |
+| Candidate reference rows and consumers | Flat emitted request rows | The per-candidate attributed rows, and the consumer names derived from those rows. |
 | Total inspected references | Positive flat scan count | Distinct rows counted in the retention scan, including noncandidate rows. |
 | Examined installed modules | Independent walk of the mounted slot's installed module files | Digest-pinned `built-modules.txt` basenames, with installed compression suffixes removed. Older source readers, including `9d74a7de`, need no inventory-reporting option. |
 | Nouveau presence and NVIDIA proof | Receipt flag and request rows | The same approved module list. If it includes Nouveau, each slot needs an NVIDIA request from it; otherwise a positive scan with no candidate consumers can have no candidate rows. |
