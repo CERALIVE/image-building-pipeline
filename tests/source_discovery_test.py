@@ -171,12 +171,21 @@ def test_source_files_match_staged_inputs_and_feed_unchanged_producer() -> None:
             assert (directory / "inventory-fragment.json").read_bytes() == fragment_bytes
             digests = {row["sha256"] for row in fragment["objects"]} | {
                 reviewed["repositories"]["debian-source"][key] for key in ("inrelease", "index")}
-            reviewed["objects"] = [row for row in reviewed["objects"] if row["sha256"] not in digests]
+            discovered_urls = {url for row in fragment["objects"] for url in row["urls"]}
+            reviewed["objects"] = [row for row in reviewed["objects"] if row["sha256"] not in digests
+                                   and not discovered_urls.intersection(row["urls"])]
             reviewed["objects"] += fragment["objects"]
             reviewed["repositories"].update(fragment["repositories"])
             (work / "reviewed.json").write_text(json.dumps(reviewed))
             produced = run(producer_args, env)
-            assert produced.returncode == 0, produced.stderr
+            if case == "gzip":
+                assert produced.returncode == 1 and "Debian Sources policy differs from the RAUC pin" in produced.stderr
+                assert not (work / "capsule.tar").exists()
+            elif case == "signed-release":
+                assert produced.returncode == 1 and "metadata URL is outside the exact approved repository objects" in produced.stderr
+                assert not (work / "capsule.tar").exists()
+            else:
+                assert produced.returncode == 0, produced.stderr
             assert not any(url.endswith(tuple(payloads)) for url, _ in requests)
 
 

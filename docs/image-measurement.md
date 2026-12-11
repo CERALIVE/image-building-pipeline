@@ -379,13 +379,14 @@ when the build uses only a subset. Discovery neither obtains missing files nor
 infers paths from staged filenames. Supply only staged public files, never
 credentials or private signing material.
 
-When re-pinning a measurement, put the original signed Debian Sources metadata
-in the offline replay cache alongside the binary indexes. Before invoking APT,
-the producer verifies that the authenticated Sources contains the manifest's
-exact RAUC version and binds the packaging tarball URL, size, and SHA-256 to the
-reviewed inventory. An offline binary solve cannot refresh a stale RAUC source
-pin. Supply replay debs built at the new local version whenever the source pin
-changes, rather than relabeling the previous debs.
+Re-pin and seal both require the Debian `InRelease` and `main/source/Sources.xz`
+URLs used by the RAUC build. For offline replay, put that original signed metadata
+in the cache alongside the binary indexes. Before invoking APT or fetching
+package payloads, the producer verifies the exact RAUC version and binds the
+packaging tarball URL, size, and SHA-256 to the reviewed inventory. A binary
+index cannot stand in for Sources. Discovery may still inspect a gzip Sources
+index, but the image build consumes xz. Supply replay debs built at the new
+local version whenever the source pin changes, rather than relabeling them.
 
 For the measurement closure, include all 16 exact pins from
 `manifests/first-party-deb-versions.txt`, the released ceralive8 kernel, and the

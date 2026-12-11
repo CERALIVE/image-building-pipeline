@@ -32,9 +32,8 @@ class SourceFile:
     path: str
 
 
-def verify_rauc_source_pin(repo: ArchivePolicy, index: Path, work: Path,
-                           objects: dict, env: dict) -> None:
-    """Bind the build's Debian packaging pin to the authenticated replay index."""
+def rauc_source_pin(repo: ArchivePolicy) -> tuple[str, str]:
+    """Require the Sources route the image build actually reads."""
     root = Path(__file__).resolve().parents[2]
     pins = dict(line.split("=", 1) for line in
                 (root / "manifests/rauc-deb-versions.txt").read_text().splitlines()
@@ -45,6 +44,13 @@ def verify_rauc_source_pin(repo: ArchivePolicy, index: Path, work: Path,
     if (repo.codename or repo.suite, repo.component, repo.index_path) != (
             pins["DEBIAN_SUITE"], component, f"{component}/source/Sources.xz"):
         raise StreamError("Debian Sources policy differs from the RAUC pin")
+    return version, filename
+
+
+def verify_rauc_source_pin(repo: ArchivePolicy, index: Path, work: Path,
+                           objects: dict, env: dict, pin: tuple[str, str]) -> None:
+    """Bind the build's Debian packaging pin to an authenticated index."""
+    version, filename = pin
     decoded = work / "rauc.Sources"
     SEALED["decompress_index"](index, decoded, repo.index_path)
     try:

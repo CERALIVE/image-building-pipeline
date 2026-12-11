@@ -399,12 +399,10 @@ def selected_pins(packages: list[dict], objects: dict[str, dict],
 
 def authenticated_indices(data: Path, scratch: Path, reviewed: dict,
                           policies: dict[str, ArchivePolicy],
-                          repositories: tuple[tuple[str, str, str], ...],
-                          *, source: bool = False) -> list[ReplayIndex]:
+                          repositories: tuple[tuple[str, str, str], ...]) -> list[ReplayIndex]:
     """Authenticate the staged and digest-checked public metadata."""
     rows = {name: reviewed["repositories"][name] for name, _, _ in repositories}
-    if source:
-        rows["debian-source"] = reviewed["repositories"]["debian-source"]
+    rows["debian-source"] = reviewed["repositories"]["debian-source"]
     objects = {item["sha256"]: item for item in reviewed["objects"]}
     ids = metadata_ids(rows)
     (data / "inventory.json").write_text(json.dumps(

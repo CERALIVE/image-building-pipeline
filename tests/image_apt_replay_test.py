@@ -70,8 +70,8 @@ def reject_before_identity_config() -> None:
         assert result.returncode == 1 and "replay differs from reviewed selection: libssl3t64" in result.stderr, (
             result.returncode, result.stdout, result.stderr, requests)
         expected = {url for row in inventory["objects"] if row["kind"] == "apt-metadata"
-                    for url in row["urls"] if "/dists/trixie" in url}
-        assert len(expected) == 6 and set(requests) == {(url, False) for url in expected}, requests
+                    for url in row["urls"] if "/dists/trixie" in url or "/dists/unstable" in url}
+        assert len(expected) == 8 and set(requests) == {(url, False) for url in expected}, requests
         assert not (work / "capsule.tar").exists()
 
 
@@ -203,6 +203,30 @@ def reject_stale_rauc_source_during_offline_repin() -> None:
         assert requests == [] and not (work / "capsule.tar").exists()
 
 
+def reject_binary_index_in_place_of_rauc_sources(*, offline: bool) -> None:
+    """A signed binary index is not RAUC source evidence for re-pin or seal."""
+    case = "replay-stale" if offline else "valid"
+    with fixture(case, require_client=False, rauc_source_version="") as (
+            work, inventory, args, env, requests, remote):
+        identity = args.index("--client-identity-config")
+        del args[identity:identity + 2]
+        if offline:
+            apt, method = apt_tools()
+            cache = work / "public-index-cache"
+            cache.mkdir()
+            for row in inventory["objects"]:
+                for url in row["urls"]:
+                    if row["kind"] == "apt-metadata" and "/dists/trixie" in url:
+                        (cache / row["sha256"]).write_bytes(remote[url])
+            args += ["--apt-get", str(apt), "--apt-file-method", str(method),
+                     "--replay-metadata", str(cache), "--write-replayed-inventory"]
+        result = run(args, env)
+        assert (result.returncode, result.stdout, result.stderr) == (
+            1, "", "capsule preparation rejected: Debian Sources policy differs from the RAUC pin\n"
+        ), (result.returncode, result.stdout, result.stderr)
+        assert requests == [] and not (work / "capsule.tar").exists()
+
+
 def runtime_rauc_replays_target_dependencies_not_the_archive_rauc(
         *, requires_upgrade: bool = False, shared_pool_url: bool = False) -> None:
     """Replay the built pair over installed ARM64 state; retain the chosen signed URL."""
@@ -296,6 +320,8 @@ if __name__ == "__main__":
     reject_reviewed_package_missing_from_plan()
     regenerate_then_verify_in_another_directory()
     reject_stale_rauc_source_during_offline_repin()
+    reject_binary_index_in_place_of_rauc_sources(offline=True)
+    reject_binary_index_in_place_of_rauc_sources(offline=False)
     runtime_rauc_replays_target_dependencies_not_the_archive_rauc()
     runtime_rauc_replays_target_dependencies_not_the_archive_rauc(requires_upgrade=True)
     runtime_rauc_replays_target_dependencies_not_the_archive_rauc(shared_pool_url=True)
