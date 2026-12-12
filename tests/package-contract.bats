@@ -2052,7 +2052,7 @@ REPRO
   packages+=(gstreamer1.0-rockchip-ceralive rockchip-multimedia-config ceralive-device cerastream srtla)
   write_installed_package_status "$root/var/lib/dpkg/status" "${packages[@]}"
 
-  run "$LIB_DIR/parity-check.sh" "$root"
+  run "$LIB_DIR/parity-check.sh" "$root" "$PIPELINE_DIR/manifests/boards/rock-5b-plus.yaml"
   [[ "$output" == *"all Debian-sourced shared.list packages installed"* ]]
   [[ "$output" != *"python3"* ]]
   [[ "$output" != *"strace"* ]]
@@ -2064,7 +2064,7 @@ REPRO
   # correctly not required".
   local root="$BATS_TEST_TMPDIR/devdelta-debug-rootfs"
   make_parity_rootfs "$root"          # production package set only
-  run env CERALIVE_DEBUG_IMAGE=1 "$LIB_DIR/parity-check.sh" "$root"
+  run env CERALIVE_DEBUG_IMAGE=1 "$LIB_DIR/parity-check.sh" "$root" "$PIPELINE_DIR/manifests/boards/rock-5b-plus.yaml"
   [ "$status" -ne 0 ]
   [[ "$output" == *"python3"* ]]
   [[ "$output" == *"strace"* ]]
@@ -2116,7 +2116,7 @@ SH
     done
 
     run env CERALIVE_DEBUG_IMAGE=0 PATH="$bin:$PATH" REAL_DPKG="$real_dpkg" \
-      DPKG_COMPARE_FAULT="$fault" "$LIB_DIR/parity-check.sh" "$root"
+      DPKG_COMPARE_FAULT="$fault" "$LIB_DIR/parity-check.sh" "$root" "$PIPELINE_DIR/manifests/boards/rock-5b-plus.yaml"
     if [[ "$rejected" == - ]]; then
       [[ "$status" -eq 0 ]] && continue
     elif [[ "$status" -eq 1 && "$output" == *"nginx security floor: $rejected "* ]]; then

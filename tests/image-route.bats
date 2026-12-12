@@ -92,6 +92,12 @@
   [ "$status" -eq 0 ]
 }
 
+@test "kernel return runs real parity for both slots and refuses a bad slot B" {
+  run python3 "${BATS_TEST_DIRNAME}/kernel_slot_parity_test.py"
+  printf '%s\n' "$output"
+  [ "$status" -eq 0 ]
+}
+
 @test "bootstrap metadata validity is enforced before mirror delivery" {
   run python3 "${BATS_TEST_DIRNAME}/bootstrap_metadata_test.py"
   printf '%s\n' "$output"

@@ -402,7 +402,7 @@ run_mkosi_build() {
     SHARED_PACKAGES SINGLE_SLOT_FALLBACK
     APT_CLIENT_CRT_B64 APT_CLIENT_KEY_B64 APT_GPG_PUBLIC_B64
     RAUC_ROOT_CA_B64 ADDON_KEYRING_B64 PASETO_PUBLIC_KEY_B64 COMPATIBLE_STRING
-    CERALIVE_INTERFACES_eth0 CERALIVE_INTERFACES_eth1 CERALIVE_INTERFACES_wlan0
+    CERALIVE_INTERFACES_eth0 CERALIVE_INTERFACES_eth1
     CERALIVE_MODEM_PORTS_STATUS CERALIVE_MODEM_PORTS_SLOTS CERALIVE_BOARD_QUIRKS
     CERALIVE_DEBUG_IMAGE CERALIVE_DEBUG_PASSWORD_HASH CERALIVE_IMAGE_BUILD_COMMIT
     CERALIVE_OS_RELEASE_VERSION
@@ -514,12 +514,12 @@ run_mkosi_build() {
   export COMPATIBLE_STRING="${COMPATIBLE_STRING:-ceralive-${BOARD_ID}}"
 
   # Deterministic interface naming (postinst-lib.sh::install_interface_naming).
-  # The manifest interfaces: block flattens to INTERFACES_ETH0/ETH1/WLAN0; forward
+  # The manifest interfaces: block flattens to INTERFACES_ETH0/ETH1; forward
   # each as CERALIVE_INTERFACES_<role> so the runtime postinst emits per-role
-  # systemd .link Path= rules. Empty/FIXME values are skipped on-device.
+  # systemd .link Path= rules. networking.sh::ethernet_link_unit skips empty and
+  # FIXME* values; parity uses the same renderer for its expectations.
   export CERALIVE_INTERFACES_eth0="${INTERFACES_ETH0:-}"
   export CERALIVE_INTERFACES_eth1="${INTERFACES_ETH1:-}"
-  export CERALIVE_INTERFACES_wlan0="${INTERFACES_WLAN0:-}"
 
   # Fail-closed modem slot-UID naming (udev.sh::generate_modem_slot_uid_rules).
   # The manifest modem_ports: block flattens to MODEM_PORTS_STATUS + one

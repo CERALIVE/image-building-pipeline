@@ -974,8 +974,9 @@ print('CEILING-POLICY-OK')
   # value from there into the base/platform/runtime/app SUBIMAGES, where the
   # postinst scripts that consume it actually run. A name in env_names that is
   # missing from PassEnvironment reads EMPTY in every subimage chroot — silently.
-  # That drift shipped two production bugs: eth0/eth1 never renamed (dropped from
-  # SRTLA's eth*/wlan* bonding globs) and an empty add-on keyring (rejects every
+  # That drift shipped two production bugs: eth0/eth1 never renamed (which then
+  # dropped them from the since-retired SRTLA eth*/wlan* bonding globs) and an
+  # empty add-on keyring (rejects every
   # add-on signature). This test asserts env_names is a SUBSET of PassEnvironment
   # so any FUTURE name added to env_names without a matching PassEnvironment=
   # entry fails here — the lockstep the mkosi.conf comment already demands.
@@ -1025,9 +1026,9 @@ print('CEILING-POLICY-OK')
 
 @test "mkosi PassEnvironment forwards interface-naming + add-on keyring into subimages" {
   # Explicit regression pin for the two instances the lockstep guard above closed:
-  #   * CERALIVE_INTERFACES_eth0/eth1/wlan0 → runtime install_interface_naming()
-  #     emits per-role .link Path= rules; empty ⇒ ethernet keeps its kernel name
-  #     (enP4p65s0) and SRTLA's eth*/wlan* glob never matches the wired uplink.
+  #   * CERALIVE_INTERFACES_eth0/eth1 → runtime install_interface_naming()
+  #     emits per-role .link Path= rules; empty ⇒ the wired port keeps its kernel
+  #     name (enP4p65s0) and loses its eth0/eth1 role.
   #   * ADDON_KEYRING_B64 → runtime setup_addon_keyring() bakes the PUBLIC add-on
   #     keyring; empty ⇒ EMPTY placeholder that rejects ALL add-on signatures.
   local pass_names
@@ -1039,7 +1040,7 @@ print('CEILING-POLICY-OK')
 
   local want missing=()
   for want in CERALIVE_INTERFACES_eth0 CERALIVE_INTERFACES_eth1 \
-              CERALIVE_INTERFACES_wlan0 ADDON_KEYRING_B64; do
+              ADDON_KEYRING_B64; do
     [ -n "${in_pass[$want]:-}" ] || missing+=("$want")
   done
 
@@ -1245,7 +1246,7 @@ SH
 ExecStart=/opt/ceralive/ceralive
 UNIT
 
-  run "$LIB_DIR/parity-check.sh" "$root"
+  run "$LIB_DIR/parity-check.sh" "$root" "$PIPELINE_DIR/manifests/boards/rock-5b-plus.yaml"
   [ "$status" -ne 0 ]
   [[ "$output" == *"ceralive.service ExecStart target missing/not executable: /opt/ceralive/ceralive"* ]]
 }
@@ -1261,7 +1262,7 @@ UNIT
 ExecStart=/usr/local/bin/ceralive
 UNIT
 
-  run "$LIB_DIR/parity-check.sh" "$root"
+  run "$LIB_DIR/parity-check.sh" "$root" "$PIPELINE_DIR/manifests/boards/rock-5b-plus.yaml"
   [ "$status" -ne 0 ]
   [[ "$output" == *"ceralive.service is not enabled for multi-user boot"* ]]
 }

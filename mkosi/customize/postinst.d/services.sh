@@ -343,8 +343,8 @@ setup_pipewire_system_mode() {
 # CRITICALLY, this does NOT touch interface naming. The `.link` files
 # install_interface_naming writes are consumed by udev's BUILT-IN `net_setup_link`,
 # which lives in systemd-udevd and is a completely separate mechanism from whether
-# the networkd DAEMON runs. eth0/wlan0 renaming — and therefore SRTLA's `eth*`/`wlan*`
-# bonding globs — are unaffected. Do NOT widen this to NetworkManager.service or systemd-udevd.
+# the networkd DAEMON runs. The image's wired roles and stock Wi-Fi naming
+# are unaffected. Do NOT widen this to NetworkManager.service or systemd-udevd.
 #
 # 4. NetworkManager-wait-online.service is also structurally unusable for a device
 # that is expected to boot without an uplink and establish connectivity later. Its

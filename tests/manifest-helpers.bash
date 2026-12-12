@@ -344,6 +344,8 @@ run_hostname_script() {
       AVAHI_SHARED_DIR="$shared" \
       CERALIVE_HOSTNAME_STATE_DIR="$root/state" \
       CERALIVE_HOSTNAME_LOCK_FILE="$root/run/hostname.lock" \
+      CERALIVE_PROVISION_ACTIVE_FLAG="$root/portal-active" \
+      BOOT_ID_FILE="$root/boot-id" \
       CERALIVE_HOSTS_FILE="$root/hosts" \
       CERALIVE_HOSTNAME_FILE="$root/hostname" \
       CERALIVE_MACHINE_ID_FILE="$root/machine-id" \
@@ -494,11 +496,27 @@ runtime_pkg_lists() {
     "$COMMON_SH" "$PIPELINE_DIR/manifests/packages/shared.list" "$PIPELINE_DIR/manifests/packages"
 }
 
+# Write the naming subset into a sandbox using the real postinst writer and
+# the same manifest resolver as a build.
+make_naming_tree() (
+  local root="$1" board="$2" params body
+  params="$("${PIPELINE_DIR}/lib/resolve.sh" "${board}")" || return
+  eval "${params}"
+  export CERALIVE_INTERFACES_eth0="${INTERFACES_ETH0:-}" CERALIVE_INTERFACES_eth1="${INTERFACES_ETH1:-}"
+  # shellcheck source=mkosi/customize/postinst.d/networking.sh
+  source "${PIPELINE_DIR}/mkosi/customize/postinst.d/networking.sh"
+  log() { :; }
+  body="$(declare -f install_interface_naming)"
+  eval "${body//\/etc\//${root}/etc/}"
+  install_interface_naming
+)
+
 make_parity_rootfs() {
   local root="$1"
   mkdir -p \
-    "$root/var/lib/dpkg" \
+    "$root/var/lib/dpkg/info" \
     "$root/etc/systemd/system" \
+    "$root/usr/lib/systemd/system" \
     "$root/usr/bin" \
     "$root/etc/iproute2" \
     "$root/etc/dhcp/dhclient-exit-hooks.d" \
@@ -534,7 +552,7 @@ make_parity_rootfs() {
   : >"$root/etc/udev/rules.d/99-ceralive-hardware.rules"
   : >"$root/etc/apt/sources.list.d/debian.sources"
   : >"$root/etc/apt/sources.list.d/ceralive.sources"
-  : >"$root/etc/systemd/network/10-ceralive-wlan0.link"
+  make_naming_tree "$root" rock-5b-plus
 }
 
 # serialize <name> — hold an exclusive, suite-scoped lock for the REST of the

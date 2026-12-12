@@ -56,8 +56,8 @@ AVAHI_SET_HOSTNAME_BIN="${AVAHI_SET_HOSTNAME_BIN:-avahi-set-host-name}"
 BUSCTL_BIN="${BUSCTL_BIN:-busctl}"
 AVAHI_RESOLVE_BIN="${AVAHI_RESOLVE_BIN:-avahi-resolve}"
 SYSTEMCTL_BIN="${SYSTEMCTL_BIN:-systemctl}"
-AP_IFACE="${CERALIVE_AP_IFACE:-wlan0}"
-AP_ADDRESS="${CERALIVE_AP_ADDRESS:-192.168.42.1}"
+ACTIVE_FLAG="${CERALIVE_PROVISION_ACTIVE_FLAG:-/run/ceralive/provision/portal-active}"
+BOOT_ID_FILE="${BOOT_ID_FILE:-/proc/sys/kernel/random/boot_id}"
 MAX_INDEX="${CERALIVE_HOSTNAME_MAX_INDEX:-9999}"
 MAX_WAIT="${CERALIVE_HOSTNAME_MAX_WAIT:-120}"
 MAX_PROBES="${CERALIVE_HOSTNAME_MAX_PROBES:-120}"
@@ -127,14 +127,37 @@ candidate_for_index() {
     fi
 }
 
+current_ap_pair() {
+    local boot_id line marker_boot iface gateway
+    [[ -f "$ACTIVE_FLAG" ]] || return 1
+    IFS= read -r boot_id 2>/dev/null <"$BOOT_ID_FILE" || return 1
+    [[ -n "$boot_id" ]] || return 1
+    # The marker is atomically replaced. Read one snapshot and never execute its values.
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        case "$line" in
+            boot_id=*) [[ ! -v marker_boot ]] || return 1; marker_boot="${line#*=}" ;;
+            iface=*) [[ ! -v iface ]] || return 1; iface="${line#*=}" ;;
+            gateway=*) [[ ! -v gateway ]] || return 1; gateway="${line#*=}" ;;
+            *=*) ;;
+            *) return 1 ;;
+        esac
+    done 2>/dev/null <"$ACTIVE_FLAG" || return 1
+    [[ "${marker_boot:-}" == "$boot_id" &&
+       "${iface:-}" =~ ^[^/:[:space:][:cntrl:]]{1,15}$ && "$iface" != . && "$iface" != .. &&
+       "${gateway:-}" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || return 1
+    printf '%s/%s\n' "$iface" "$gateway"
+}
+
 publishable_address_present() {
+    local ap_pair
+    ap_pair="$(current_ap_pair)" || ap_pair=
     "$IP_BIN" -o addr show up 2>/dev/null \
-        | awk -v ap_iface="$AP_IFACE" -v ap_address="$AP_ADDRESS" '
+        | AP_PAIR="$ap_pair" awk '
             $2 == "lo" { next }
             $3 == "inet" {
                 split($4, parts, "/")
                 ip = parts[1]
-                if (ip ~ /^127\./ || ($2 == ap_iface && ip == ap_address)) next
+                if (ip ~ /^127\./ || ($2 "/" ip) == ENVIRON["AP_PAIR"]) next
                 found = 1
             }
             $3 == "inet6" {
