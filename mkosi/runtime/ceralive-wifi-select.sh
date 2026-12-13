@@ -1,7 +1,7 @@
 #!/bin/bash
 # Read-only first-boot Wi-Fi selection. Lists emit ifname<TAB>ifindex<TAB>perm_mac.
 # 0 = success (profile-radios may be empty); 3 = no AP candidate or unusable
-# recheck; 1 = incomplete evidence or bad arguments. Diagnostics go to stderr.
+# recheck or wlan0 still present; 1 = incomplete evidence or bad arguments.
 set -uo pipefail
 export LC_ALL=C
 shopt -s nullglob dotglob
@@ -255,6 +255,11 @@ main() {
   (( $# )) && shift
   case "${mode}:$#" in
     profile-radios:0|ap-radios:0) ;;
+    wlan0-absent:0)
+      read_phys phys && read_nm profile-radios nm_devices && list_radios profile-radios >/dev/null || return 1
+      [[ -d "${SYSFS_NET}" && -r "${SYSFS_NET}" && -x "${SYSFS_NET}" ]] || return 1
+      [[ ! -e "${SYSFS_NET}/wlan0" && ! -L "${SYSFS_NET}/wlan0" ]] && return 0
+      return 3 ;;
     ap-radios:4|check-radio:3|check-radio:4)
       if ! valid_ifname "$1" || [[ ! "$2" =~ ${INDEX_RE} || ! "${3,,}" =~ ${MAC_RE} ]]; then
         error "invalid radio identity"; return 1
@@ -265,7 +270,7 @@ main() {
         # that this exact ifname, ifindex, MAC and active UUID still coincide.
         owned_radio="$1:$2:${3,,}:${4,,}"
       fi ;;
-    *) error "usage: ceralive-wifi-select profile-radios | ap-radios [iface ifindex perm_mac ap_uuid] | check-radio iface ifindex perm_mac [ap_uuid]"
+    *) error "usage: ceralive-wifi-select profile-radios | wlan0-absent | ap-radios [iface ifindex perm_mac ap_uuid] | check-radio iface ifindex perm_mac [ap_uuid]"
        return 1 ;;
   esac
   read_phys phys && read_nm "${mode}" nm_devices || return 1

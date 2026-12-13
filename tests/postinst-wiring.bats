@@ -191,7 +191,6 @@ os_release_version_writer() {
     install() {
       local dest="${@: -1}"
       [[ "$dest" = /* ]]
-      printf "%s\n" "$*"
       command install "${@:1:$#-1}" "$root$dest"
     }
     systemctl() { printf "unexpected systemctl call: %s\n" "$*" >&2; exit 1; }
@@ -201,7 +200,10 @@ os_release_version_writer() {
     setup_provisioning
   ' _ "$POSTINST_ENTRY" "$runtime" "$root"
   [ "$status" -eq 0 ]
-  grep -Fx -- "-m 0755 $runtime/ceralive-wifi-select.sh /usr/local/sbin/ceralive-wifi-select" <<<"$output"
+  local selector="$root/usr/local/sbin/ceralive-wifi-select"
+  [ -f "$selector" ]
+  [ "$(stat -c '%a' "$selector")" = 755 ]
+  cmp "$PIPELINE_DIR/mkosi/runtime/ceralive-wifi-select.sh" "$selector"
 }
 
 @test "provision wiring: portal socket requires its runtime binding and has no static device" {

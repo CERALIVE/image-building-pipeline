@@ -294,7 +294,7 @@ HTML
 
 # --- credential handoff -------------------------------------------------------
 # The display name is not ownership. Add a fresh, in-memory NM profile and hand
-# only its UUID to the worker, which saves it after a successful join.
+# its UUID and the serving AP generation to the worker.
 write_user_profile() {
   local uuid="$1" ssid="$2" psk="$3"
   local -a security=()
@@ -310,11 +310,11 @@ trigger_connect() {
     --unit=ceralive-provision-connect \
     --property=RuntimeMaxSec="${CONNECT_RUNTIME_MAX}" \
     --setenv=CERALIVE_CONNECT_RUNTIME_MAX="${CONNECT_RUNTIME_MAX}" \
-    "${PROVISION_BIN}" connect "$1" >/dev/null 2>&1
+    "${PROVISION_BIN}" connect "$1" "$2" >/dev/null 2>&1
 }
 
 handle_post() {
-  local body="$1" ssid psk uuid profiles
+  local body="$1" ssid psk uuid profiles ap_uuid
   ssid="$(urldecode "$(form_field "${body}" ssid)")"
   psk="$(urldecode "$(form_field "${body}" psk)")"
 
@@ -327,7 +327,9 @@ handle_post() {
     return 0
   fi
 
-  if ! IFS= read -r uuid <"${UUID_FILE}" ||
+  ap_uuid="$(sed -n 's/^ap_uuid=//p' "${ACTIVE_FLAG}" 2>/dev/null)"
+  if [[ ! "${ap_uuid}" =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]] ||
+    ! IFS= read -r uuid <"${UUID_FILE}" ||
     [[ ! "${uuid}" =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]] ||
     ! profiles="$("${NMCLI}" -g UUID connection show 2>/dev/null)" ||
     grep -qxF -- "${uuid}" <<<"${profiles}"; then
@@ -350,7 +352,7 @@ handle_post() {
   log "stored NM profile '${USER_CON_NAME}' for SSID '${ssid}'; triggering handoff"
   send_response "200 OK" "$(render_connecting "${ssid}")"
   # Answer first, hand off second — the worker drops the AP that is carrying this socket.
-  if ! trigger_connect "${uuid}"; then
+  if ! trigger_connect "${uuid}" "${ap_uuid}"; then
     "${NMCLI}" connection delete uuid "${uuid}" >/dev/null 2>&1 ||
       log "could not remove the unscheduled setup profile (${uuid})"
     log "could not queue setup handoff (${uuid})"

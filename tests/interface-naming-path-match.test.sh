@@ -178,20 +178,17 @@ path_matches '${VENDOR_ETH0}' "\$line" \
   || { echo "B5: the written .link Path= does not match the vendor ID_PATH: \$line"; exit 1; }
 grep -q '^Name=eth0\$' "\$f" || { echo "B5: the .link file lost its Name=eth0"; exit 1; }
 
-# Exercise both inputs that previously caused the writer to install a Wi-Fi rule.
-failed=0
-if [[ -e "\${ROOT}/etc/systemd/network/10-ceralive-wlan0.link" ]]; then
-  echo "B6: writer still emits the legacy Wi-Fi PCIe slot rule"
-  failed=1
-fi
-rm -f "\${ROOT}/etc/systemd/network/10-ceralive-wlan0.link"
+# Both inputs must emit the exact same wired + USB73 policy. Part C applies
+# that policy to representative Wi-Fi and wired devices.
+policy_files() { cd "\${ROOT}/etc/systemd/network" && find . -type f -print | LC_ALL=C sort; }
+expected=\$'./10-ceralive-eth0.link\n./73-usb-net-by-mac.link.d/10-ceralive-keep.conf'
+[[ "\$(policy_files)" == "\$expected" ]] ||
+  { echo "B6: stale Wi-Fi PCIe input changed the emitted naming policy"; exit 1; }
+rm -r "\${ROOT}/etc/systemd/network"
 unset CERALIVE_INTERFACES_wlan0
 install_interface_naming
-if [[ -e "\${ROOT}/etc/systemd/network/10-ceralive-wlan0.link" ]]; then
-  echo "B6: writer still emits the generic Type=wlan fallback"
-  failed=1
-fi
-exit "\$failed"
+[[ "\$(policy_files)" == "\$expected" ]] ||
+  { echo "B6: absent Wi-Fi input changed the emitted naming policy"; exit 1; }
 REPRO_EOF
 
 if bash "${REPRO}"; then

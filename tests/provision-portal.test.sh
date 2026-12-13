@@ -69,6 +69,10 @@ make_stub nmcli \
 
 make_stub ip \
   'echo "ip $*" >>"$CALL_LOG"' \
+  'case "$*" in' \
+  '  "-o -4 address show dev "* ) [[ "${STUB_STATION_ADDR4:-yes}" == yes && -f "$FIXTURE_NM/station-$6" ]] && echo "4: $6 inet 10.0.0.2/24 scope global $6"; exit 0 ;;' \
+  '  "-o -6 address show dev "* ) [[ "${STUB_STATION_ADDR6:-no}" == yes && -f "$FIXTURE_NM/station-$6" ]] && echo "4: $6 inet6 2001:db8::2/64 scope global"; exit 0 ;;' \
+  'esac' \
   '[ -n "${STUB_DEFAULT_ROUTE:-}" ] && echo "default via 10.0.0.1"; exit 0'
 
 # Queue the detached worker without executing it on the request's stdin/stdout.
@@ -84,7 +88,7 @@ make_stub timeout \
   'echo "timeout $*" >>"$CALL_LOG"' \
   '{ printf "argv timeout"; printf " %q" "$@"; printf "\n"; } >>"$CALL_LOG"' \
   'if [[ -n "${STUB_TIMEOUT_RC:-}" && ( "$1" == 5 || ( "$1" == --kill-after=1 && "$2" == 5 ) ||' \
-  '    " $* " == *" connection up uuid "*" ifname "* ) ]]; then exit "$STUB_TIMEOUT_RC"; fi' \
+  '    " $* " == *" connection up uuid "*" ifname "* ) && " $* " != *" connection delete uuid "* ]]; then exit "$STUB_TIMEOUT_RC"; fi' \
   'if [[ "${STUB_WORKER_CLOCK:-}" == 1 && "$1" == --signal=KILL ]]; then' \
   '  limit="$2"; read -r time _ <"$CERALIVE_UPTIME_FILE"; now="${time%%.*}"' \
   '  cost=0' \
@@ -95,7 +99,10 @@ make_stub timeout \
   '      if [[ "$(<"$FIXTURE_NM/ap-active")" == wlxUSB ]]; then cost=7; fi ;;' \
   '  esac' \
   '  if (( now >= 178 )); then cost="$limit"; fi' \
-  '  if (( cost > limit )); then printf "%s.00 0.00\n" "$((now+limit))" >"$CERALIVE_UPTIME_FILE"; exit 137; fi' \
+  '  if (( cost > limit )); then' \
+  '    printf "%s.00 0.00\n" "$((now+limit))" >"$CERALIVE_UPTIME_FILE"' \
+  '    printf "%s\n" "${*:3}" >"$FIXTURE_JOBS/timed-out-command"; exit 137' \
+  '  fi' \
   '  printf "%s.00 0.00\n" "$((now+cost))" >"$CERALIVE_UPTIME_FILE"' \
   'fi' \
   'while [ "${1#-}" != "$1" ]; do shift; done' \
@@ -171,7 +178,7 @@ called "nmcli -g SSID dev wifi list"              && pass "scan performed before
 [ -s "$(state_file scan.txt)" ]                   && pass "scan cached for the portal"   || fail "scan cached for the portal"
 [ -f "${DNSDIR}/ceralive-portal.conf" ]           && pass "DNS capture written"          || fail "DNS capture written"
 grep -qF 'address=/#/192.168.42.1' "${DNSDIR}/ceralive-portal.conf" && pass "DNS wildcard to gateway" || fail "DNS wildcard to gateway"
-called "nmcli connection up ceralive-ap"          && pass "AP profile activated"         || fail "AP profile activated"
+portal_on wlP2p33s0                              && pass "AP profile activated"         || fail "AP profile activated"
 called "job blocking stop ceralive.service"       && pass "CeraUI stopped (frees port 80)" || fail "CeraUI stopped (frees port 80)"
 called "job blocking start ceralive-portal.socket" && pass "portal socket started on 80"  || fail "portal socket started on 80"
 [ -f "$(state_file portal-active)" ]              && pass "portal-active marker written" || fail "portal-active marker written"
@@ -207,7 +214,7 @@ grep -qF '200 OK' <<<"${MISSING_OUT}" && pass "missing mark keeps HTTP 200" || f
 # ===========================================================================
 echo "== Scenario C: POST writes the NM profile + triggers the detached handoff =="
 reset_state
-printf 'portal-active' >"$(state_file portal-active)"
+setup_recovery_ap
 printf '2\n' >"${HOST_INDEX_FILE}"
 printf 'ceralive2\n' >"${HOSTNAME_FILE}"
 export STUB_RUNTIME_HOSTNAME=ceralive2
@@ -217,7 +224,8 @@ called "nmcli connection add type wifi con-name ceralive-wifi" && pass "writes N
 called "con-name ceralive-wifi ifname * ssid HomeNet"  && pass "user network is not tied to a radio name" || fail "user network is not tied to a radio name"
 called "wifi-sec.psk hunter2pass"                && pass "passphrase handed to NM only (not a file)" || fail "passphrase handed to NM only"
 called "systemd-run"                             && pass "detached worker launched"     || fail "detached worker launched"
-called "ceralive-provision.sh connect ${SUBMISSION}" && pass "handoff = provision connect <uuid>" || fail "handoff = provision connect <uuid>"
+called "ceralive-provision.sh connect ${SUBMISSION} $(<"${FIXTURE_NM}/ap-uuid")" &&
+  pass "handoff identifies both submission and setup instance" || fail "handoff identifies both submission and setup instance"
 grep -qiF 'Connecting' <<<"${POST_OUT}"          && pass "browser gets a connecting page" || fail "browser gets a connecting page"
 grep -qF '<b>ceralive2.local</b>' <<<"${POST_OUT}" && pass "connecting page uses the committed collision name" || fail "connecting page uses the committed collision name"
 ! grep -qF 'selected deterministic address' <<<"${POST_OUT}" && pass "committed collision name does not fall back to deterministic guidance" || fail "committed collision name does not fall back to deterministic guidance"
@@ -245,15 +253,17 @@ printf '%s\n' "${SUBMISSION}" >"${CERALIVE_UUID_FILE}"
 echo "== Scenario D: connect SUCCESS -> all four MAC6 conditions =="
 reset_state
 setup_recovery_ap
+ap_uuid="$(<"${FIXTURE_NM}/ap-uuid")"
 recovery_post >/dev/null
 : >"$(state_file force-portal)"
-env STUB_USER_UP_RC=0 STUB_CONNECTIVITY=full STUB_CON_SSID=HomeNet \
-    bash "${PROVISION}" connect "${SUBMISSION}" >/dev/null 2>&1
+STUB_USER_UP_RC=0 STUB_CONNECTIVITY=full STUB_CON_SSID=HomeNet \
+    run_queued_worker >/dev/null 2>&1
 rc=$?
 [ "${rc}" -eq 0 ]                                && pass "connect worker exits 0 on success" || fail "connect worker exits 0 on success"
 called "connection up uuid ${SUBMISSION} ifname wlP2p33s0" && pass "(b) joined target network" || fail "(b) joined target network"
-called "nmcli -t -f CONNECTIVITY general status" && pass "(b) join verified by connectivity" || fail "(b) join verified by connectivity"
-called "nmcli connection delete uuid ${FIXTURE_AP_UUID}" && [ ! -e "${FIXTURE_NM}/ap-profile" ] &&
+[[ "$(<"${FIXTURE_NM}/${SUBMISSION}")" == $'HomeNet\n*\nyes\nyes' ]] &&
+  pass "(b) verified join saved" || fail "(b) verified join saved"
+called "nmcli connection delete uuid ${ap_uuid}" && [ ! -e "${FIXTURE_NM}/ap-profile" ] &&
   pass "(a) AP profile deleted" || fail "(a) AP profile deleted"
 called "job blocking stop ceralive-portal.socket" && pass "(c) portal socket stopped (port 80 freed)" || fail "(c) portal socket stopped"
 called "job blocking start ceralive.service"     && pass "(d) CeraUI restarted on new IP" || fail "(d) CeraUI restarted on new IP"
@@ -267,14 +277,14 @@ echo "== Scenario E: connect FAILURE (wrong passphrase) -> back to AP mode =="
 reset_state
 STUB_RADIOS="${OLD_SOLE_ROW}" setup_recovery_ap
 recovery_post >/dev/null
-env STUB_RADIOS="${OLD_SOLE_ROW}" STUB_USER_UP_RC=4 STUB_CON_SSID=HomeNet STUB_CONNECTIVITY=none \
-    bash "${PROVISION}" connect "${SUBMISSION}" >/dev/null 2>&1
+STUB_RADIOS="${OLD_SOLE_ROW}" STUB_USER_UP_RC=4 STUB_CON_SSID=HomeNet STUB_CONNECTIVITY=none \
+    run_queued_worker >/dev/null 2>&1
 rc=$?
 [ "${rc}" -ne 0 ]                                && pass "connect worker exits non-zero on failure" || fail "connect worker exits non-zero on failure"
 called "nmcli connection delete uuid ${SUBMISSION}" && pass "bad profile deleted" || fail "bad profile deleted"
 [ -f "$(state_file last-error)" ]                && pass "error marker written for the portal" || fail "error marker written for the portal"
 grep -qF 'reason=auth_or_timeout' "$(state_file last-error)" && pass "error reason recorded" || fail "error reason recorded"
-called "nmcli connection up ceralive-ap"         && pass "AP re-armed for retry"         || fail "AP re-armed for retry"
+portal_on wlP3p1s0                              && pass "AP re-armed for retry"         || fail "AP re-armed for retry"
 called "ifname wlP3p1s0 con-name ceralive-ap"    && pass "retry keeps the marker's radio" || fail "retry keeps the marker's radio"
 portal_on wlP3p1s0 && pass "sole eligible previous radio serves the portal" || fail "sole eligible previous radio serves the portal"
 called "job blocking start ceralive-portal.socket" && pass "portal restarted for retry"    || fail "portal restarted for retry"
@@ -293,23 +303,24 @@ echo "== Scenario G: hard timeout during join -> back to AP mode (not headless-d
 reset_state
 STUB_RADIOS="${OLD_SOLE_ROW}" setup_recovery_ap
 recovery_post >/dev/null
-env STUB_RADIOS="${OLD_SOLE_ROW}" STUB_TIMEOUT_RC=124 STUB_CON_SSID=HomeNet STUB_CONNECTIVITY=none \
-    bash "${PROVISION}" connect "${SUBMISSION}" >/dev/null 2>&1
+STUB_RADIOS="${OLD_SOLE_ROW}" STUB_TIMEOUT_RC=124 STUB_CON_SSID=HomeNet STUB_CONNECTIVITY=none \
+    run_queued_worker >/dev/null 2>&1
 rc=$?
 [ "${rc}" -ne 0 ]                                && pass "timeout -> connect worker fails closed" || fail "timeout -> connect worker fails closed"
 called "timeout"                                 && pass "outer hard-timeout guard engaged" || fail "outer hard-timeout guard engaged"
-called "nmcli connection up ceralive-ap"         && pass "AP re-armed after timeout"     || fail "AP re-armed after timeout"
+portal_on wlP3p1s0                              && pass "AP re-armed after timeout"     || fail "AP re-armed after timeout"
 called "ifname wlP3p1s0 con-name ceralive-ap"    && pass "timeout retry keeps the marker's radio" || fail "timeout retry keeps the marker's radio"
 called "job blocking start ceralive-portal.socket" && pass "portal restarted after timeout" || fail "portal restarted after timeout"
 
 # ===========================================================================
 echo "== Scenario H: out-of-band teardown verb releases everything =="
 reset_state
-printf 'ssid=x\niface=wlP2p33s0\n' >"$(state_file portal-active)"
+setup_recovery_ap
 : >"$(state_file teardown-requested)"
 bash "${PROVISION}" teardown >/dev/null 2>&1
-called "nmcli connection delete ceralive-ap"     && pass "(a) AP profile deleted"        || fail "(a) AP profile deleted"
-called "nmcli device disconnect wlP2p33s0"       && pass "marker radio released (no client link)" || fail "marker radio released (no client link)"
+control_plane_on                                && pass "(a) owned AP removed, listener closed and CeraUI restored" ||
+  fail "(a) owned AP removed, listener closed and CeraUI restored"
+! called "nmcli device disconnect"              && pass "no device-wide disconnect" || fail "no device-wide disconnect"
 called "job blocking stop ceralive-portal.socket" && pass "(c) portal stopped"            || fail "(c) portal stopped"
 called "job blocking start ceralive.service"     && pass "(d) CeraUI restored"           || fail "(d) CeraUI restored"
 [ ! -e "$(state_file portal-active)" ]           && pass "portal-active cleared"         || fail "portal-active cleared"
@@ -349,7 +360,7 @@ rc=$?
 called "job blocking start ceralive.service"     && pass "CeraUI start requested" || fail "CeraUI start requested"
 [ ! -e "$(state_file portal-active)" ] && [ ! -e "${DROPIN}" ] && [ ! -e "${DNSDIR}/ceralive-portal.conf" ] &&
   pass "marker, binding and DNS capture removed" || fail "marker, binding and DNS capture removed"
-awk '/^job blocking start ceralive-portal.socket$/ {s = NR} /^nmcli connection delete ceralive-ap$/ {d = NR} /^job blocking start ceralive.service$/ {c = NR} END {exit !(s && d > s && c > d)}' "${CALL_LOG}" &&
+awk '/^job blocking start ceralive-portal.socket$/ {s = NR} /^nmcli connection delete uuid / {d = NR} /^job blocking start ceralive.service$/ {c = NR} END {exit !(s && d > s && c > d)}' "${CALL_LOG}" &&
   pass "AP delete requested before CeraUI start request" || fail "AP delete requested before CeraUI start request"
 for failing in STUB_AP_ADD_RC STUB_AP_UP_RC; do
   reset_state
@@ -357,18 +368,25 @@ for failing in STUB_AP_ADD_RC STUB_AP_UP_RC; do
   env "${failing}=4" STUB_PROFILES_FILE=/dev/null bash "${PROVISION}" start >/dev/null 2>&1
   rc=$?
   [ "${rc}" -ne 0 ] && called "job blocking start ceralive.service" && ! called "job blocking stop ceralive.service" &&
-    awk '/^nmcli connection (add type wifi ifname|up ceralive-ap)/ {f = NR} /^nmcli connection delete ceralive-ap$/ {d = NR} END {exit !(f && d > f)}' "${CALL_LOG}" &&
+    awk '/^nmcli connection (add type wifi ifname|up uuid )/ {f = NR} /^job blocking start ceralive.service$/ {c = NR} END {exit !(f && c > f)}' "${CALL_LOG}" &&
+    control_plane_on && [ ! -e "$(state_file setup-ap-uuid)" ] &&
     [ ! -e "${DNSDIR}/ceralive-portal.conf" ] &&
     pass "AP failure (${failing}) requests AP delete and CeraUI start" || fail "AP failure (${failing}) requests AP delete and CeraUI start"
 done
 
 echo "== Scenario N: leftovers of an unclean shutdown are removed when setup is skipped =="
 reset_state
+setup_recovery_ap
+rm -f "$(state_file portal-active)" "$(state_file force-portal)" "${DROPIN}" \
+  "${FIXTURE_NM}/ap-active" "${FIXTURE_JOBS}/ceralive-portal.socket"
+touch "${FIXTURE_JOBS}/ceralive.service"
+: >"${CALL_LOG}"
 mkdir -p "${DNSDIR}"; : >"${DNSDIR}/ceralive-portal.conf"; : >"${DNSDIR}/unrelated.conf"
 env STUB_CONNECTIVITY=full STUB_PROFILES_FILE=/dev/null CERALIVE_PROVISION_GRACE=1 bash "${PROVISION}" start >/dev/null 2>&1
 [ ! -e "${DNSDIR}/ceralive-portal.conf" ] && [ -e "${DNSDIR}/unrelated.conf" ] &&
   pass "leftover DNS capture removed, other drop-ins kept" || fail "leftover DNS capture removed, other drop-ins kept"
-called "nmcli connection delete ceralive-ap"     && pass "leftover AP profile delete requested" || fail "leftover AP profile delete requested"
+control_plane_on && [ ! -e "$(state_file setup-ap-uuid)" ] &&
+  pass "inactive recorded setup profile removed without a marker" || fail "inactive recorded setup profile removed without a marker"
 ! called "job blocking stop ceralive.service"    && pass "CeraUI stop not requested" || fail "CeraUI stop not requested"
 reset_state
 env STUB_CONNECTIVITY=full STUB_PROFILES_FILE=/dev/null CERALIVE_PROVISION_GRACE=1 bash "${PROVISION}" start >/dev/null 2>&1
@@ -393,18 +411,15 @@ legacy_case "another pin is kept" kept STUB_PIN=wlan1
 legacy_case "a MAC-pinned profile is kept" kept STUB_MAC=02:00:00:00:00:01
 legacy_case "a BSSID-restricted profile is kept" kept STUB_BSSID=02:00:00:00:00:02
 reset_state
-env STUB_UUIDS_FILE="${UUIDS}" STUB_BSSID=02:00:00:00:00:02 STUB_CONNECTIVITY=full STUB_PROFILES_FILE=/dev/null \
-  CERALIVE_PROVISION_GRACE=1 bash "${PROVISION}" start >/dev/null 2>&1
-! called "nmcli connection modify" &&
-  [ "$(grep -c '^nmcli -g .*connection show uuid aaaa$' "${CALL_LOG}")" -eq 3 ] &&
-  called "nmcli -g 802-11-wireless.bssid connection show uuid aaaa" &&
-  pass "BSSID-restricted wlan0 profile is kept and lookup stops at BSSID" ||
-  fail "BSSID-restricted wlan0 profile is kept and lookup stops at BSSID"
+legacy_case "BSSID-restricted open network is also kept" kept STUB_BSSID=02:00:00:00:00:02 STUB_KEY=''
 legacy_case "an SAE profile is kept" kept STUB_KEY=sae
 legacy_case "a network literally named like the profile is kept" kept STUB_CON_SSID=ceralive-wifi
 printf 'aaaa:802-11-wireless:ceralive-wifi\ncccc:802-11-wireless:ceralive-wifi\n' >"${UUIDS}"
 legacy_case "two matching profiles are both left alone" kept
 
+check_gate_regressions
+check_connection_ownership
+check_station_connectivity
 check_provision_recovery
 check_review_recovery
 check_initial_handoff
