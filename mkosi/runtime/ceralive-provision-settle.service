@@ -12,4 +12,7 @@ StartLimitIntervalSec=0
 Type=oneshot
 ExecStart=/usr/local/sbin/ceralive-provision settle
 Restart=on-failure
+# Back off up to five minutes while a fault persists.
 RestartSec=5
+RestartSteps=5
+RestartMaxDelaySec=300

@@ -6,3 +6,5 @@ Type=oneshot
 ExecStart=/usr/local/sbin/ceralive-provision settle
 Restart=on-failure
 RestartSec=5
+RestartSteps=5
+RestartMaxDelaySec=300
