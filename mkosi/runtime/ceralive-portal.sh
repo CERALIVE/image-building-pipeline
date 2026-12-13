@@ -309,6 +309,7 @@ trigger_connect() {
   "${SYSTEMD_RUN}" --no-block --collect \
     --unit=ceralive-provision-connect \
     --property=RuntimeMaxSec="${CONNECT_RUNTIME_MAX}" \
+    --property="ExecStopPost=${PROVISION_BIN} recover-worker $1" \
     --setenv=CERALIVE_CONNECT_RUNTIME_MAX="${CONNECT_RUNTIME_MAX}" \
     "${PROVISION_BIN}" connect "$1" "$2" >/dev/null 2>&1
 }
