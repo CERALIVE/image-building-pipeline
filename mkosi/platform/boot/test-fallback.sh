@@ -229,6 +229,9 @@ boot_record "${selector_fat}/boot_state.txt" BOOT_STATE_VERSION=2 'BOOT_ORDER=A 
 boot_scr_run "${selector_fat}" "${WORK}/selector.result"
 assert_eq "checked record import does not alter a foreign environment variable" \
   owner-setting "$(cat "${WORK}/selector.result.foreign")"
+[[ ! -s "${WORK}/selector.result.unchecked" ]] \
+  && ok "CRC-valid state never reaches unchecked operations" \
+  || bad "unchecked record operation: $(<"${WORK}/selector.result.unchecked")"
 
 printf 'BOOT_ORDER=A B\nBOOT_A_LEFT=3\nBOOT_B_LEFT=3\n' >"${WORK}/legacy-state"
 cp "${WORK}/legacy-state" "${selector_fat}/boot_state.txt"
@@ -240,6 +243,9 @@ if [[ "$(<"${WORK}/selector.result")" == ABORTED &&
 else
   bad "selector accepted or rewrote a legacy record"
 fi
+[[ ! -s "${WORK}/selector.result.unchecked" ]] \
+  && ok "wrong-length state never reaches unchecked operations" \
+  || bad "unchecked record operation: $(<"${WORK}/selector.result.unchecked")"
 assert_contains "console from manifest env"        "${BOOT_DIR}/boot.scr.cmd" "console=\${console}"
 assert_contains "fdtfile from manifest env (under rockchip/ vendor subdir)" "${BOOT_DIR}/boot.scr.cmd" "/boot/dtb/rockchip/\${fdtfile}"
 assert_contains "selects rootfs_a slot"            "${BOOT_DIR}/boot.scr.cmd" "cera_root rootfs_a"

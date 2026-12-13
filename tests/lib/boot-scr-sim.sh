@@ -8,7 +8,8 @@
 #   boot_scr_run <fat-dir> <result>        one power-on; <result> holds
 #       slot|root|part|order|a_left|b_left at booti, RESET, ABORTED (script exit:
 #       the bootflow scan moves on) or SERROR (wild write). <result>.writes lists
-#       every fatwrite and <result>.log the script output.
+#       every fatwrite, <result>.unchecked any unchecked record operation,
+#       and <result>.log the script output.
 #   boot_scr_boots <fat-dir> <count>       power-ons without a mark-good: prints the
 #       booted slot per power-on, or the terminal result, on a scratch copy
 #
@@ -28,7 +29,9 @@ boot_scr_run() (
   fat="$1" result="$2"
   mem="$(mktemp -d)"
   trap 'rm -rf -- "${mem}"' EXIT
-  rm -f -- "${result}" "${result}.writes" "${result}.loads" "${result}.imports" "${result}.foreign"
+  rm -f -- "${result}" "${result}.writes" "${result}.loads" "${result}.imports" \
+    "${result}.foreign" "${result}.unchecked"
+  declare -A loaded_file=()
   devtype=mmc devnum=0 kernel_addr_r=0x2000 fdt_addr_r=0x3000 ramdisk_addr_r=0x4000 filesize=0
   # The board DEFAULT environment differs: the Orange Pi 5 Plus has no `loadaddr`.
   [[ -z "${CERA_DEFAULT_LOADADDR-0x1000}" ]] || loadaddr="${CERA_DEFAULT_LOADADDR-0x1000}"
@@ -43,14 +46,20 @@ boot_scr_run() (
   load() {
     [[ "$3" == 0x* && -f "${fat}/$4" ]] || return 1
     cp -- "${fat}/$4" "${mem}/$3"
+    loaded_file["$3"]="${4##*/}"
     printf -v filesize '%x' "$(stat -c '%s' "${fat}/$4")"
   }
+  fatload() { load "$@"; }
   env() {
     local mode="$2" addr size name line out
     local -a pairs=()
     case "$1/${mode}" in
-      import/-t)
+      import/-t|import/-b)
         require_addr "$3"
+        if [[ "${loaded_file[$3]:-}" == boot_state.txt ]]; then
+          printf 'env import %s from boot_state.txt\n' "${mode}" >>"${result}.unchecked"
+        fi
+        [[ "${mode}" == -t ]] || return 1
         while IFS='=' read -r name line; do [[ -z "${name}" ]] || printf -v "${name}" '%s' "${line}"; done <"${mem}/$3" ;;
       import/-c)
         require_addr "$3"
@@ -61,10 +70,16 @@ boot_scr_run() (
           case "${line}" in "") ;; -*) unset "${line#-}" ;; *) printf -v "${line%%=*}" '%s' "${line#*=}" ;; esac
         done <<<"${out}"
         printf '%s\n' "${cera_transient_bootargs:-}" >>"${result}.foreign" ;;
+      export/-t|export/-b)
+        # The automatic selector exports only the boot record. In particular,
+        # exporting the entire environment must not bypass the witness.
+        printf 'unchecked env export %s\n' "${mode}" >>"${result}.unchecked"
+        return 1 ;;
       export/-c)
         [[ "$3" == -s ]] || return 1
         require_addr "$5"
         size="$4" addr="$5"; shift 5
+        unset 'loaded_file[$addr]'
         for name in "$@"; do [[ -z "${!name+set}" ]] || pairs+=("${name}=${!name}"); done
         python3 -I "${BOOT_SCR_SIM_LIB}/uboot-env-c.py" export "${size#0x}" "${mem}/${addr}" "${pairs[@]}" || return 1
         # do_env_export sets ${filesize} to the whole env block, never to -s.
@@ -112,6 +127,11 @@ boot_scr_boots() {
   cp -a -- "$1/." "${copy}/"
   while (( count-- > 0 )); do
     boot_scr_run "${copy}" "${copy}.result"
+    if [[ -s "${copy}.result.unchecked" ]]; then
+      printf 'unchecked record operation: %s\n' "$(<"${copy}.result.unchecked")" >&2
+      rm -rf -- "${copy}" "${copy}.result"*
+      return 1
+    fi
     outcome="$(<"${copy}.result")"
     printf '%s\n' "${outcome%%|*}"
     [[ "${outcome}" == *"|"* ]] || break
