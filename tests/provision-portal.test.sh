@@ -123,6 +123,9 @@ make_stub flock \
   'exec /usr/bin/flock "$@"'
 make_stub sleep \
   'if [[ "${STUB_UPLINK_AT_DEADLINE:-}" == 1 && "$1" == 1 ]]; then : >"$FIXTURE_NM/uplink"; fi' \
+  'if [[ -n "${STUB_SLEEP_CLOCK:-}" ]]; then' \
+  '  read -r t _ <"$CERALIVE_UPTIME_FILE"; printf "%s.00 0.00\n" "$(( ${t%%.*} + $1 ))" >"$CERALIVE_UPTIME_FILE"' \
+  'fi' \
   'exit 0'
 make_stub hostname 'printf "%s\n" "${STUB_RUNTIME_HOSTNAME:-factory-seed}"'
 make_stub busctl \

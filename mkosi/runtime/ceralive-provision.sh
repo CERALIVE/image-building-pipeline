@@ -170,11 +170,13 @@ session_wanted() { [[ ! -e "${REVOKED}" ]]; }
 
 # Revocations are written and cleared under a short lock never held while
 # waiting for the session lock. Each carries a fresh token; an actor that began
-# earlier passes the one it last saw and never replaces a newer one (2).
+# earlier passes the one it last saw and never replaces a newer one (2). An
+# endpoint start holds it for its bounded submission (5 s at most), so no
+# shutdown is recorded between its check and its job.
 with_intent() {
   local fd rc=1
   mkdir -p -- "$(dirname -- "${REVOKED}")" && exec {fd}>"${REVOKED}.lock" || return 1
-  if flock -w 2 "${fd}"; then "$@"; rc=$?; fi
+  if flock -w 6 "${fd}"; then "$@"; rc=$?; fi
   exec {fd}>&-
   return "${rc}"
 }
@@ -197,6 +199,9 @@ revoked_mode() {
   if [[ -f "${REVOKED}" ]]; then read -r mode <"${REVOKED}"; fi
   printf '%s\n' "${mode:-recover}"
 }
+
+# Run under with_intent: starts an endpoint unless a shutdown is recorded.
+unless_shutdown() { [[ "$(revoked_mode)" != shutdown ]] && "$@"; }
 
 # Stops and hooks try briefly; the settle service retries them. A start or a
 # submitted join has nobody to retry it and waits: lock_session <seconds>.
@@ -412,7 +417,9 @@ should_start_portal() {
   fi
 
   log "no saved Wi-Fi profile can block setup; waiting up to ${GRACE_SECONDS}s for connectivity"
-  local waited=0
+  # Grace runs from when this start began, so a wait for the session counts.
+  local waited=0 now
+  if [[ -n "$1" ]] && now="$(uptime_seconds)"; then waited=$(( now - $1 )); fi
   while [ "${waited}" -lt "${GRACE_SECONDS}" ]; do
     session_wanted || return 1
     if have_connectivity; then
@@ -464,23 +471,23 @@ manager_allows_restore() {
   return 2
 }
 
-# CeraUI stays owed until it is active, and nothing starts during shutdown.
-# Job mode "fail" never replaces a stop queued after these reads. ExecStop only
-# queues it (after the portal stops, by Before=); the post-stop settle observes.
+# CeraUI stays owed until it is active, and nothing starts during shutdown; a
+# recorded one leaves it owed. Job mode "fail" never replaces a stop queued after
+# these reads. ExecStop only queues it (after the portal stops, by Before=); the
+# post-stop settle observes.
 restore_ceraui() {
   local rc=0
-  [[ "$(revoked_mode)" != shutdown ]] || return 0
   manager_allows_restore || rc=$?
   case "${rc}" in
     1) return 0 ;;
     2) log "WARN: manager state unknown; CeraUI restoration is still owed"; return 1 ;;
   esac
   if [[ "$1" == unit-stop ]]; then
-    "${SYSTEMCTL}" --no-block --job-mode=fail start "${CERAUI_SERVICE}" >/dev/null ||
+    with_intent unless_shutdown "${SYSTEMCTL}" --no-block --job-mode=fail start "${CERAUI_SERVICE}" >/dev/null ||
       { log "ERROR: could not queue ${CERAUI_SERVICE} restoration"; return 1; }
     return
   fi
-  recovery_call 5 "${SYSTEMCTL}" --job-mode=fail start "${CERAUI_SERVICE}" >/dev/null 2>&1 &&
+  with_intent unless_shutdown recovery_call 5 "${SYSTEMCTL}" --job-mode=fail start "${CERAUI_SERVICE}" >/dev/null 2>&1 &&
     recovery_call 2 "${SYSTEMCTL}" is-active --quiet "${CERAUI_SERVICE}" ||
     { log "WARN: ${CERAUI_SERVICE} is not active yet; restoration is still owed"; return 1; }
 }
@@ -588,8 +595,8 @@ owned_setup_radio() {
   iface="$(setup_radio "$1")" || return "$?"
   fields="$(recovery_call 2 "${NMCLI}" --escape no -g 802-11-wireless.mode,connection.interface-name \
     connection show uuid "$1" 2>/dev/null)" || return 2
-  # A profile no longer in AP mode is not our hotspot.
-  [[ "${fields%%$'\n'*}" == ap ]] || return 1
+  # A profile now in another known mode is not our hotspot; a blank is unknown.
+  [[ "${fields%%$'\n'*}" != @(infrastructure|adhoc|mesh) ]] || return 1
   [[ "${fields}" == $'ap\n'"${iface}" ]] || return 2
   printf '%s\n' "${iface}"
 }
@@ -622,7 +629,12 @@ ap_inactive() {
 
 # The recorded UUID is our hotspot only while it is an AP-mode profile; each
 # action proves that right before it and leaves a repurposed profile alone.
-ap_mode() { recovery_call 2 "${NMCLI}" -g 802-11-wireless.mode connection show uuid "$1" 2>/dev/null; }
+# Only a known mode is an answer; an empty or unrecognised reply proves nothing.
+ap_mode() {
+  local mode
+  mode="$(recovery_call 2 "${NMCLI}" -g 802-11-wireless.mode connection show uuid "$1" 2>/dev/null)" &&
+    [[ "${mode}" == @(ap|infrastructure|adhoc|mesh) ]] && printf '%s\n' "${mode}"
+}
 
 # Only a confirmed inactive (or repurposed) AP counts as down.
 ap_down() {
@@ -659,9 +671,10 @@ close_setup() {
   if [[ -n "${uuid}" ]]; then
     if [[ "${mode}" == @(retry|recover|teardown) ]] && ! delete_ap "${uuid}"; then owed=1; fi
     if ! ap_down "${uuid}"; then
-      # While the AP may be up its page must be too: reopen one a handoff drained.
+      # While the AP may be up its page must be too: reopen one a handoff
+      # drained, unless shutting down.
       if [[ -e "${SOCKET_DROPIN}" ]] && ! recovery_call 2 "${SYSTEMCTL}" is-active --quiet "${PORTAL_SOCKET}" &&
-        ! recovery_call 4 "${SYSTEMCTL}" --job-mode=fail start "${PORTAL_SOCKET}" >/dev/null 2>&1; then
+        ! with_intent unless_shutdown recovery_call 4 "${SYSTEMCTL}" --job-mode=fail start "${PORTAL_SOCKET}" >/dev/null 2>&1; then
         log "WARN: could not reopen the setup page"
       fi
       return 1
@@ -707,13 +720,13 @@ setup_serving() {
 # The reconcile step of the post-stop hooks and the settle service: keep a
 # wanted, serving session, change nothing on unknown evidence, and close any
 # other session by its recorded intent; a requested teardown stays owed on
-# /data unless shutting down. Callers hold the lock, so a pending transition
-# has lost its process. Unlike ExecStop this may wait, so it finishes a manual
-# stop in blocking mode.
+# /data while a stop or shutdown is recorded. Callers hold the lock, so a
+# pending transition has lost its process. Unlike ExecStop this may wait, so it
+# finishes a manual stop in blocking mode.
 settle_session() {
   local pending='' rc=0 mode owed_teardown=''
   mode="$(revoked_mode)"
-  if [[ -e "${TEARDOWN_FLAG}" && "${mode}" != shutdown ]]; then mode=teardown owed_teardown=1; fi
+  if [[ -e "${TEARDOWN_FLAG}" && "${mode}" == @(recover|teardown) ]]; then mode=teardown owed_teardown=1; fi
   if [[ "${mode}" == unit-stop ]]; then mode=stop; fi
   if [[ -f "${PENDING}" ]]; then pending="$(<"${PENDING}")"; fi
   if [[ "${pending}" == worker:* ]]; then discard_submission "${pending#worker:}" || true; fi
@@ -736,11 +749,11 @@ queue_settle() {
   return 1
 }
 
-# Ends setup by teardown, which stays owed on /data until it completes. Only a
-# revocation the caller last saw is replaced; a newer stop or shutdown rules.
+# Ends setup by teardown, which stays owed on /data until it completes. A
+# recorded stop or shutdown is newer than the caller and rules this close.
 finish_teardown() {
   mkdir -p -- "${STATE_DIR}" && : >"${TEARDOWN_FLAG}" || return 1
-  revoke teardown "$1" || [[ "$?" == 2 ]] || return 1
+  revoke teardown '' || [[ "$?" == 2 ]] || return 1
   settle_session
 }
 
@@ -920,7 +933,7 @@ joined_on_radio() {
       pending=0; next
     }
     { invalid=1 }
-    END { if (invalid || pending) exit 2; exit !found }
+    END { if (invalid || pending || dev == "") exit 2; exit !found }
     ' <<<"${devices}"
 }
 
@@ -1008,7 +1021,7 @@ connect_target() {
     session_wanted &&
     work_call 4 "${NMCLI}" connection modify uuid "${con}" connection.autoconnect yes; then
     log "joined target network (${con}) — finalising provisioning teardown"
-    finish_teardown ''
+    finish_teardown
     return "$?"
   fi
 
@@ -1054,19 +1067,18 @@ main() {
     *)        die "unknown command: ${cmd} (use: start | stop | teardown | settle | connect <submission-uuid> <ap-uuid>)" ;;
   esac
   # A revocation that exists now predates this start; only such may be cleared.
-  local seen
+  local seen started
   seen="$(cat -- "${REVOKED}" 2>/dev/null)"
+  started="$(uptime_seconds)"
   # Nobody retries a start, so it waits out the longest holder, a join.
   lock_session "${CONNECT_RUNTIME_MAX}" || exit 1
 
-  # Out-of-band teardown request (alt exit path): honor it and exit.
-  if [ -e "${TEARDOWN_FLAG}" ]; then
-    finish_teardown "${seen}"
-    exit "$?"
-  fi
   if [[ -e "${REVOKED}" || -e "${PENDING}" ]]; then settle_session || exit 1; fi
   # A stop that arrived after this start began wins.
   with_intent swap_revocation '' "${seen}" || exit 0
+  # Teardown still owed, even from before a reboot, is finished; setup is then
+  # decided as on any start.
+  if [[ -e "${TEARDOWN_FLAG}" ]]; then settle_session || exit 1; fi
 
   local iface rc=0 uplink=0
   iface="$(setup_serving)" || rc=$?
@@ -1076,7 +1088,7 @@ main() {
       # evidence must not close an already-serving setup, either.
       no_other_uplink "${iface}" || uplink=$?
       if [[ "${uplink}" == 1 && ! -e "${FORCE_FLAG}" ]]; then
-        finish_teardown ''
+        finish_teardown
         exit "$?"
       fi
       log "setup already serving on ${iface}"
@@ -1093,7 +1105,7 @@ main() {
   fi
 
   normalize_legacy_portal_profile
-  if should_start_portal; then
+  if should_start_portal "${started}"; then
     bring_up_ap
     exit "$?"
   fi
