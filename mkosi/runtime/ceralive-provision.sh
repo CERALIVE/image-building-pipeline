@@ -409,14 +409,16 @@ should_start_portal() {
     return 0
   fi
 
+  # Only a confirmed saved profile ends the decision now; unreadable evidence is
+  # read again at the deadline, so one refused request does not skip setup.
   local admission=0
   profiles_allow_setup || admission=$?
-  if (( admission != 0 )); then
-    log "stored Wi-Fi profile or incomplete evidence; not starting setup"
-    return "${admission}"
+  if (( admission == 1 )); then
+    log "stored Wi-Fi profile; not starting setup"
+    return 1
   fi
 
-  log "no saved Wi-Fi profile can block setup; waiting up to ${GRACE_SECONDS}s for connectivity"
+  log "no confirmed Wi-Fi profile blocks setup; waiting up to ${GRACE_SECONDS}s for connectivity"
   # Grace runs from when this start began, so a wait for the session counts.
   local waited=0 now
   if [[ -n "$1" ]] && now="$(uptime_seconds)"; then waited=$(( now - $1 )); fi
@@ -1063,18 +1065,7 @@ main() {
       discard_submission "${2:-}" || true
       lock_session && settle_session && exit 0
       queue_settle; exit "$?" ;;
-    settle)
-      local owed=''
-      lock_session || exit 1
-      if [[ -e "${TEARDOWN_FLAG}" ]]; then owed=yes; fi
-      settle_session || exit 1
-      # A start that failed while teardown was owed (its post-stop hook records
-      # "recover") gets its turn once that teardown is paid.
-      if [[ -n "${owed}" && ! -e "${TEARDOWN_FLAG}" && -e "${REVOKED}" && "$(revoked_mode)" == recover ]] &&
-        ! "${SYSTEMCTL}" --no-block --job-mode=fail start ceralive-provision.service >/dev/null; then
-        log "WARN: could not queue ceralive-provision.service"
-      fi
-      exit 0 ;;
+    settle) lock_session && settle_session; exit "$?" ;;
     connect)  connect_target "${2:-}" "${3:-}"; exit "$?" ;;
     start)    ;;
     *)        die "unknown command: ${cmd} (use: start | stop | teardown | settle | connect <submission-uuid> <ap-uuid>)" ;;
@@ -1089,9 +1080,10 @@ main() {
   if [[ -e "${REVOKED}" || -e "${PENDING}" ]]; then settle_session || exit 1; fi
   # A stop that arrived after this start began wins.
   with_intent swap_revocation '' "${seen}" || exit 0
-  # Teardown still owed, even from before a reboot, is finished; setup is then
-  # decided as on any start.
-  if [[ -e "${TEARDOWN_FLAG}" ]]; then settle_session || exit 1; fi
+  # Teardown still owed, even from before a reboot, ends the last session. As in
+  # the released portal its flags go even if its cleanup fails; the receipt keeps
+  # that cleanup owed, and it must succeed below before setup is decided.
+  if [[ -e "${TEARDOWN_FLAG}" ]]; then settle_session || rm -f -- "${FORCE_FLAG}" "${TEARDOWN_FLAG}" "${ERROR_MARKER}"; fi
 
   local iface rc=0 uplink=0
   iface="$(setup_serving)" || rc=$?
