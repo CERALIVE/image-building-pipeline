@@ -49,7 +49,7 @@ make_stub() { local p="${BIN}/$1"; shift; printf '%s\n' '#!/usr/bin/env bash' "$
 make_stub nmcli \
   'echo "nmcli $*" >>"$CALL_LOG"' \
   '{ printf "argv nmcli"; printf " %q" "$@"; printf "\n"; } >>"$CALL_LOG"' \
-  'source "$RECOVERY_FIXTURE"; recovery_nm "$@"' \
+  'source "$RECOVERY_FIXTURE"; stub_fault nmcli "$@" || exit 1; recovery_nm "$@"' \
   'args="$*"' \
   'case "$args" in' \
   '  *"dev wifi list"*) [ -n "${STUB_SCAN_FILE:-}" ] && cat "$STUB_SCAN_FILE"; exit 0 ;;' \
@@ -80,7 +80,10 @@ make_stub systemd-run \
   'echo "systemd-run $*" >>"$CALL_LOG"' \
   '[[ "${STUB_QUEUE_RC:-0}" == 0 ]] || exit "$STUB_QUEUE_RC"' \
   'while [[ "${1:-}" == --* ]]; do' \
-  '  case "$1" in --property=ExecStopPost=*) printf "%s\n" "${1#--property=ExecStopPost=}" >"$FIXTURE_JOBS/worker-stop-post" ;; esac' \
+  '  case "$1" in' \
+  '    --property=ExecStopPost=*) printf "%s\n" "${1#--property=ExecStopPost=}" >"$FIXTURE_JOBS/worker-stop-post" ;;' \
+  '    --property=OnFailure=*) printf "%s\n" "${1#--property=OnFailure=}" >"$FIXTURE_JOBS/worker-on-failure" ;;' \
+  '  esac' \
   '  shift' \
   'done' \
   'printf "%s\0" "$@" >"$FIXTURE_JOBS/queued-worker"'
@@ -229,6 +232,11 @@ called "wifi-sec.psk hunter2pass"                && pass "passphrase handed to N
 called "systemd-run"                             && pass "detached worker launched"     || fail "detached worker launched"
 called "ceralive-provision.sh connect ${SUBMISSION} $(<"${FIXTURE_NM}/ap-uuid")" &&
   pass "handoff identifies both submission and setup instance" || fail "handoff identifies both submission and setup instance"
+SETTLE_UNIT="$(unit_setting ceralive-provision.service OnFailure)"
+[[ -n "${SETTLE_UNIT}" && "$(cat "${FIXTURE_JOBS}/worker-on-failure" 2>/dev/null)" == "${SETTLE_UNIT}" ]] &&
+  called "--property=OnFailureJobMode=fail" &&
+  pass "a failed worker starts the settle service without displacing shutdown" ||
+  fail "a failed worker starts the settle service without displacing shutdown"
 grep -qiF 'Connecting' <<<"${POST_OUT}"          && pass "browser gets a connecting page" || fail "browser gets a connecting page"
 grep -qF '<b>ceralive2.local</b>' <<<"${POST_OUT}" && pass "connecting page uses the committed collision name" || fail "connecting page uses the committed collision name"
 ! grep -qF 'selected deterministic address' <<<"${POST_OUT}" && pass "committed collision name does not fall back to deterministic guidance" || fail "committed collision name does not fall back to deterministic guidance"
@@ -422,6 +430,8 @@ legacy_case "two matching profiles are both left alone" kept
 
 check_gate_regressions
 check_session_lifecycle
+check_session_settlement
+check_cleanup_convergence
 check_uncertain_queries
 check_connection_ownership
 check_station_connectivity

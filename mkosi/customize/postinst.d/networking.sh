@@ -264,11 +264,13 @@ setup_provisioning() {
   install -m 0755 "${src}/ceralive-portal.sh"    /usr/local/sbin/ceralive-portal
   install -m 0755 "${src}/ceralive-wifi-select.sh" /usr/local/sbin/ceralive-wifi-select
   install -m 0644 "${src}/ceralive-provision.service"  /etc/systemd/system/ceralive-provision.service
+  install -m 0644 "${src}/ceralive-provision-settle.service" /etc/systemd/system/ceralive-provision-settle.service
   install -m 0644 "${src}/ceralive-portal.socket"      /etc/systemd/system/ceralive-portal.socket
   install -m 0644 "${src}/ceralive-portal@.service"    /etc/systemd/system/ceralive-portal@.service
   install -D -m 0644 "${src}/brand/ceralive-mark-small-dark.svg" /usr/share/ceralive/brand/ceralive-mark-small-dark.svg
   # Only the trigger service is enabled at boot; the portal socket + template are driven
-  # imperatively by ceralive-provision (start on AP up, stop on teardown).
+  # imperatively by ceralive-provision (start on AP up, stop on teardown), and the
+  # settle service is started only on failure (OnFailure=) or by a provisioning command.
   enable_service ceralive-provision.service
 }
 

@@ -92,9 +92,10 @@ if the listener and handlers have stopped, the socket has no queued job, the
 binding and DNS capture are removed, and the attempt's AP UUID is no longer
 saved or attached to a device. Uncertain cleanup or exhausted work time stops
 the search. The worker reserves 38 seconds of its 120-second limit for cleanup
-and CeraUI recovery, including margin for local work and exit. Restoration is
-best effort if the service manager is unresponsive. `last-error` and any force
-flag survive a failed retry.
+and CeraUI recovery, including margin for local work and exit. Cleanup or a
+CeraUI restoration it cannot confirm, for example while the service manager is
+unresponsive, is finished by the settle service (see the setup session
+invariant below). `last-error` and any force flag survive a failed retry.
 
 1. **Scan + cache** visible SSIDs to `scan.txt`. A single radio cannot scan while in AP
    mode, so this must happen *before* the AP is up.
@@ -111,8 +112,8 @@ flag survive a failed retry.
    does not start without the drop-in.
 
 If creating or activating the AP fails, or the socket is not active afterwards, the script
-removes the AP, marker, drop-in and DNS capture and asks CeraUI to start; if that start
-fails, the journal carries a warning.
+removes the AP, drop-in and DNS capture, asks CeraUI to start and only then drops the
+marker and receipt. Anything it cannot confirm stays recorded for the settle service.
 
 The DNS capture file is slot-local. The saved AP and its UUID receipt live on
 `/data`. Startup can remove an inactive AP identified by that receipt after a
@@ -122,8 +123,9 @@ but is not proof that the AP is still active. Repeating `start` keeps a verified
 serving AP open unless another uplink is detected (or teardown was requested).
 
 Radio checks are observations, not reservations. They do not make NetworkManager's
-later activation atomic with inventory or occupancy. Recovery from concurrent
-administrative changes or abrupt termination is outside the normal retry contract.
+later activation atomic with inventory or occupancy. A start, stop or worker that is
+killed is closed by its unit's post-stop hook and, failing that, by the settle
+service. Concurrent administrative changes remain outside the retry contract.
 
 ## The captive page (`ceralive-portal.sh`)
 
@@ -200,13 +202,28 @@ network is not repaired by submitting its credentials through this form.
 
 ### Setup session invariant
 
-Only one setup session owns the AP profile and portal listener. Stop and
-shutdown revoke that session before requesting cleanup. A queued or running
-handoff cannot reopen a revoked session. An AP and its listener are either
-serving together or being cleaned up together; failed reads do not prove
-either endpoint is gone. The AP UUID receipt and boot-local radio identity
-remain available until cleanup has been confirmed. A failed or interrupted
-transition is reconciled by its service's post-stop hook or a later start.
+Only one setup session owns the AP profile and portal listener. After any
+single failed query or command, or a killed process, the device ends in one of
+two states on its own: AP and setup page both serving, or both gone and CeraUI
+running.
+
+- Stop, shutdown, teardown and a verified join first record a revocation. A
+  queued or running handoff cannot reopen a revoked session, and the portal
+  refuses credentials once it exists. Each revocation carries a fresh token; a
+  start clears only a revocation it saw before it began, so a later stop wins.
+- One closing routine (`close_setup`) takes the AP down by its recorded UUID
+  first and leaves the AP and listener serving together while that is
+  unconfirmed. Then it stops the listener, removes the binding and DNS capture,
+  and restarts CeraUI unless the manager is shutting down. The AP UUID receipt,
+  marker and pending record are dropped last, so whatever is still owed stays
+  recorded. Failed reads change nothing.
+- The same reconcile step (`ceralive-provision settle`) runs in the post-stop
+  hooks of the provisioning unit and of the credential worker. When it cannot
+  confirm the end state, `ceralive-provision-settle.service` runs it again: it is
+  started by `OnFailure=` with job mode `fail`, so it never displaces a pending
+  shutdown, and `Restart=on-failure` repeats it until it succeeds. The `stop` and
+  `teardown` commands queue it themselves. Profiles that the stop modes retain
+  are removed by the next start.
 
 | # | Condition | How |
 |---|-----------|-----|
@@ -219,7 +236,7 @@ Two teardown entry points:
 
 - **`connect` success** → bounded cleanup of the portal and its AP UUID. It does
   not disconnect the radio carrying the freshly joined client connection.
-- **`ceralive-provision teardown`** (verb) or a `teardown-requested` flag → `teardown_ap`
+- **`ceralive-provision teardown`** (verb) or a `teardown-requested` flag → `close_setup teardown`
   removes the owned setup profile, never disconnects the device, and clears the
   marker and force flag only after cleanup succeeds.
 
@@ -242,7 +259,8 @@ and portal DNS snippet after the AP is confirmed down.
   `stopping` selects this path. It never waits for portal stop jobs or
   requests a CeraUI start. An unconfirmed AP down leaves the binding intact
   and reports failure. A rejected stop request retains the cleanup record.
-  An unreadable manager state does not authorize CeraUI restoration.
+  An unreadable manager state does not authorize CeraUI restoration; the
+  restoration stays owed and the settle service retries it on a running system.
 
 ## Port-80 / 443 coexistence
 
@@ -316,9 +334,20 @@ POST/retry alongside a prior `ceralive-wifi` profile. The fake records the save
 request; NetworkManager `Filename`, `Unsaved` and reboot reconnect are still
 R6/O6 board checks. R5b and O5d also remain board checks.
 
+The settlement checks inject one failed or killed `nmcli`/`systemctl` call at
+each step of a teardown and of a manual unit stop. They then run the
+unit's post-stop hook and the settle service the way the manager would, and
+require the settled end state with the user's saved profile and station
+untouched. Separate cases cover a failed manager read during cleanup, a failed
+deletion after a killed start, CeraUI restoration after a verified join while
+the manager is unreadable, a stop issued after a start began, a revoked portal
+POST with a late AP deactivation, and a worker that never took the lock. The
+fake manager runs hooks only when the test calls them; real `OnFailure=` and
+`Restart=` timing is a board check.
+
 The unit check uses native `systemctl --root` and `systemd-analyze verify` in
 scratch roots with generators disabled. It compares the installed and preset
-links, dependency edges on the three guarded units and three boot and shutdown
+links, dependency edges on the four guarded units and three boot and shutdown
 targets, ordered commands, selected lifecycle settings, conditions, assertions,
 and selected execution context against a separate expected fixture. The
 execution context projection includes environment directives, `ExecSearchPath`,
@@ -346,8 +375,9 @@ hostname (`ceralive.local`, `ceralive2.local`, and so on).
 `service-stop` dispatches on the output of `systemctl is-system-running`,
 regardless of its exit status. `stopping` selects shutdown cleanup even on a
 nonzero exit. Any other output, including empty output from a failed query,
-selects manual cleanup. The explicit `stop` and `teardown` commands also request
-CeraUI startup; neither checks the manager state.
+selects manual cleanup. The explicit `stop` and `teardown` commands request
+CeraUI startup once the manager reports a running system, and queue the settle
+service in case they cannot finish.
 
 Both unit paths attempt AP deactivation with `timeout --kill-after=1 5` and
 `nmcli --wait 3`. The manual unit path rechecks the manager after cleanup and

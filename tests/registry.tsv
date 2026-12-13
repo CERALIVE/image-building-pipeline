@@ -231,6 +231,7 @@ tests/lib/provision-recovery.sh	helper	support	invoked-by-suite	file-backed setu
 tests/lib/provision-units.sh	helper	support	invoked-by-suite	native offline systemd lifecycle contracts for provisioning and portal units
 tests/lib/provision-observables.awk	helper	support	invoked-by-suite	normalizes native provisioning unit and target observations
 tests/fixtures/provision-units/ceralive-provision.service	fixture	support	not-executed	expected provisioning activation and shutdown contract
+tests/fixtures/provision-units/ceralive-provision-settle.service	fixture	support	not-executed	expected settle retry contract after a provisioning failure
 tests/fixtures/provision-units/ceralive-portal.socket	fixture	support	not-executed	expected portal listener lifecycle
 tests/fixtures/provision-units/ceralive-portal@.service	fixture	support	not-executed	expected portal handler lifecycle
 tests/package-migration-coverage.sh	tool	support	invoked-by-suite	legacy-to-v2 package accounting set consumed by lib/parity-check.sh

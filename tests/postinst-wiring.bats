@@ -182,7 +182,7 @@ os_release_version_writer() {
   local runtime="$BATS_TEST_TMPDIR/runtime" root="$BATS_TEST_TMPDIR/root"
   mkdir -p "$runtime/brand" "$root/etc/systemd/system"
   touch "$runtime"/ceralive-{provision,portal}.sh \
-    "$runtime"/ceralive-{provision.service,portal.socket,portal@.service} \
+    "$runtime"/ceralive-{provision.service,provision-settle.service,portal.socket,portal@.service} \
     "$runtime/brand/ceralive-mark-small-dark.svg"
   ln -s "$PIPELINE_DIR/mkosi/runtime/ceralive-wifi-select.sh" "$runtime/ceralive-wifi-select.sh"
   run bash -eu -c '
