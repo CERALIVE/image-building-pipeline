@@ -57,8 +57,9 @@ static `Condition`):
 2. Else a saved WiFi profile normally keeps setup down after an OTA. The exception
    is an infrastructure WPA3-Personal (`sae`) profile pinned to `wlan0` when a
    successful physical-radio inventory and sysfs both show that `wlan0` is absent.
-   The profile is left intact. Any other non-setup profile, a present `wlan0`, or
-   unreadable profile or radio evidence keeps setup down.
+   The profile is left intact. Any other non-setup profile or a present `wlan0`
+   keeps setup down. Unreadable profile or radio evidence keeps it down only if
+   it is still unreadable at the deadline below; it does not skip the grace window.
 3. Else wait a **60–90 s grace window** (default 75 s): if NM reports connectivity
    (`full`/`limited`/`portal`) or a default route appears, an uplink exists → **do not
    start**. Recheck connectivity and profiles at the deadline before opening setup.
@@ -218,9 +219,9 @@ running.
   AP profile and force flag stay) and leaves the teardown for the next start.
   A start finishes owed teardown first, even one left from before a reboot,
   then decides on setup as any start does, so an offline device still gets
-  its hotspot. If that teardown cannot finish, the start fails; once the
-  post-stop hook and the settle service finish it, the settle service queues
-  the start again, once.
+  its hotspot. As in the released portal, the teardown's flags go even if its
+  cleanup fails. The setup profile then stays recorded, and the start cleans it
+  up once more before it decides on setup; it fails if that cleanup fails too.
 - A start or a submitted join that finds the session busy waits for it. A
   start's connectivity grace counts from when it began, so the wait comes out
   of the grace. The unit's 225-second start limit covers the longest wait

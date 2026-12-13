@@ -873,6 +873,18 @@ check_session_intent() {
 check_session_resume() {
   local revoked="${STATE}/portal-active.revoked" signal="${SANDBOX}/flock-signal" sig lock pid status
   local limit ready ap_uuid
+  # A previous boot's AP profile and receipt with its teardown still owed.
+  seed_owed_teardown() {
+    reset_state
+    setup_recovery_ap
+    ap_uuid="$(<"${FIXTURE_NM}/ap-uuid")"
+    rm "$(state_file force-portal)"
+    : >"$(state_file teardown-requested)"
+    rm -f "$(state_file portal-active)" "${revoked}" "$(state_file portal-active.pending)" \
+      "${FIXTURE_NM}/ap-active" "${FIXTURE_JOBS}/ceralive-portal.socket" "${DROPIN}"
+    : >"${FIXTURE_JOBS}/ceralive.service"
+    : >"${CALL_LOG}"
+  }
   echo "== Startup and stop intent under contention and partial replies =="
   # A start that waited 110 s for the session, then met a 64 s AP and an 8 s
   # listener, has its page listening before the unit's start limit.
@@ -897,29 +909,39 @@ check_session_resume() {
     pass "resume: after a long wait for the session the page listens before the unit's start limit" ||
     fail "resume: after a long wait for the session the page listens before the unit's start limit (ready at ${ready}, limit ${limit}s)"
 
-  # A teardown owed from before a reboot whose first delete is refused: the
-  # recovery route finishes it and queues the start that the refusal ended.
-  reset_state
-  setup_recovery_ap
-  ap_uuid="$(<"${FIXTURE_NM}/ap-uuid")"
-  rm "$(state_file force-portal)"
-  : >"$(state_file teardown-requested)"
-  rm -f "$(state_file portal-active)" "${revoked}" "$(state_file portal-active.pending)" \
-    "${FIXTURE_NM}/ap-active" "${FIXTURE_JOBS}/ceralive-portal.socket" "${DROPIN}"
-  : >"${FIXTURE_JOBS}/ceralive.service"
-  : >"${CALL_LOG}"
+  # A teardown owed from before a reboot whose first delete is refused: like the
+  # released portal the start goes on, and its own next cleanup clears the way.
+  seed_owed_teardown
   status=0
   STUB_FAULT='fail|nmcli connection delete uuid *|1|1' STUB_CONNECTIVITY=none CERALIVE_PROVISION_GRACE=0 \
     bash "${PROVISION}" start >/dev/null 2>&1 || status=$?
-  systemd_stop_hooks "${status}"
-  # The manager runs a start that was queued for the provisioning unit.
+  [[ "${status}" == 0 && ! -e "$(state_file teardown-requested)" && "$(<"${FIXTURE_NM}/ap-uuid")" != "${ap_uuid}" ]] &&
+    portal_on wlP2p33s0 && ! called 'start ceralive-provision.service' &&
+    pass "resume: a refused delete of owed teardown still ends with setup on an offline boot" ||
+    fail "resume: a refused delete of owed teardown still ends with setup on an offline boot"
+
+  # After that, a stop stays a stop, even once the manager has run any
+  # provisioning start that was still queued.
+  seed_owed_teardown
+  status=0
+  STUB_FAULT='fail|nmcli connection delete uuid *|1|1' STUB_CONNECTIVITY=none CERALIVE_PROVISION_GRACE=0 \
+    bash "${PROVISION}" start >/dev/null 2>&1 || status=$?
+  if [[ "${status}" != 0 ]]; then systemd_stop_hooks "${status}"; fi
+  bash "${PROVISION}" stop >/dev/null 2>&1
   if grep -qxF 'job async start ceralive-provision.service' "${CALL_LOG}"; then
     STUB_CONNECTIVITY=none CERALIVE_PROVISION_GRACE=0 bash "${PROVISION}" start >/dev/null 2>&1
   fi
-  [[ "${status}" != 0 && ! -e "$(state_file teardown-requested)" && "$(<"${FIXTURE_NM}/ap-uuid")" != "${ap_uuid}" ]] &&
-    portal_on wlP2p33s0 &&
-    pass "resume: a refused delete of owed teardown still ends with setup on an offline boot" ||
-    fail "resume: a refused delete of owed teardown still ends with setup on an offline boot"
+  [[ "$(head -n1 "${revoked}" 2>/dev/null)" == stop ]] && setup_closed &&
+    pass "resume: a stop after recovering from a refused delete stays stopped" ||
+    fail "resume: a stop after recovering from a refused delete stays stopped"
+
+  # One refused profile list at startup does not skip setup for the whole boot.
+  reset_state
+  STUB_FAULT='fail|nmcli -t -f UUID,TYPE connection show|1|1' STUB_CONNECTIVITY=none CERALIVE_PROVISION_GRACE=0 \
+    bash "${PROVISION}" start >/dev/null 2>&1
+  portal_on wlP2p33s0 &&
+    pass "resume: one refused profile list still ends with setup on an offline boot" ||
+    fail "resume: one refused profile list still ends with setup on an offline boot"
 
   # A device list that answers but omits the serving radio proves nothing.
   reset_state
