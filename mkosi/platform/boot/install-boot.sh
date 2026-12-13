@@ -80,11 +80,13 @@ resolve_partlabel() {
   printf '%s%s' "$(partlabel_prefix)" "${1:?resolve_partlabel needs a partition role}"
 }
 
-# render_selector <src> — print a U-Boot selector source, rewriting the
+# render_selector <src> [label_a label_b] — print a U-Boot selector source, rewriting the
 # rootfs PARTLABEL it assigns. `setenv cera_root <label>` is the ONLY place a
 # selector names one; the bootargs line reads ${cera_root} back out.
 render_selector() {
-  sed "s|setenv cera_root rootfs_|setenv cera_root $(partlabel_prefix)rootfs_|g" "$1"
+  local a="${2:-$(resolve_partlabel rootfs_a)}" b="${3:-$(resolve_partlabel rootfs_b)}"
+  sed -e "s|setenv cera_root rootfs_a\\>|setenv cera_root ${a}|g" \
+      -e "s|setenv cera_root rootfs_b\\>|setenv cera_root ${b}|g" "$1"
 }
 
 # render <template> <dest> — substitute @CONSOLE@/@DTB_NAME@/@BOARD_ID@ placeholders.
@@ -297,7 +299,8 @@ Usage: install-boot.sh <target> [args]
   boot-payload <dir>             compile boot.scr + SHA-256 into <dir> for the rootfs
                                  (ceralive-boot-script-sync ships it to /boot after a
                                  health-confirmed boot)
-  selector-source                print the approved boot.scr body for this label policy
+  selector-source [label_a label_b]
+                                 print the approved boot.scr body for this label policy
 
 Board specifics come from the environment (manifest-resolved + orchestrator):
   SERIAL_CONSOLE DTB_NAME BOARD_ID SINGLE_SLOT_FALLBACK COMPATIBLE_STRING
@@ -310,7 +313,7 @@ main() {
     rootfs)          install_rootfs ;;
     boot-partition)  install_boot_partition "$@" ;;
     boot-payload)    install_boot_payload "$@" ;;
-    selector-source) render_selector "${SCRIPT_DIR}/boot.scr.cmd" ;;
+    selector-source) render_selector "${SCRIPT_DIR}/boot.scr.cmd" "$@" ;;
     -h|--help|"")    usage; [[ -n "${target}" ]] ;;
     *) usage; die "unknown target '${target}'" ;;
   esac

@@ -185,8 +185,14 @@ the known-good path and the board boots `root=PARTLABEL=` directly.
 `boot.scr` lives on p1 and is written at disk assembly; a bundle contains only a rootfs
 image. So the build also ships the compiled script inside the rootfs
 (`install-boot.sh boot-payload <dir>` → `/usr/lib/ceralive/boot/boot.scr` + `.sha256`,
-injected into every slot image and the bundle by `lib/disk/slot-image.sh`). After a
-health-confirmed boot, `ceralive-boot-script-sync.service` replaces `/boot/boot.scr` when
+injected into every slot image and the bundle by `lib/disk/slot-image.sh`).
+Before signing, `lib/build-bundle.sh` checks the packaged ext4: the RAUC slot
+devices and the `/boot` and `/data` fstab mounts must match the build's production
+or bench label policy. These checks still apply if the bundle omits `boot.scr`
+and leaves the live selector in place. When present, the packaged selector
+must match the same policy.
+
+After a health-confirmed boot, `ceralive-boot-script-sync.service` replaces `/boot/boot.scr` when
 its body (everything after the 64-byte uImage header, which carries a build time) differs
 from the shipped one. It writes `boot.scr.new`, verifies it, renames it into place,
 verifies again and restores `boot.scr.prev` if the final check fails (and verifies the
