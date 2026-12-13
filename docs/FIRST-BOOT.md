@@ -175,7 +175,7 @@ After you submit, the portal page says "Connecting…". The device then:
 3. Switches the Wi-Fi radio to client mode and joins your network.
 4. Restarts CeraUI so it re-binds port 80 on the new IP.
 
-Source: `ceralive-provision.sh` `connect_target()` and `teardown_ap()`.
+Source: `ceralive-provision.sh` `connect_target()` and `close_setup()`.
 
 **If the hotspot reappears**, the password was wrong or the join timed out. The
 device deletes the bad profile, shows an error banner on the portal page, and

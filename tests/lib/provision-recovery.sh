@@ -9,6 +9,78 @@ SAVED_WPA3=61552c28-794a-46fb-8a8a-ed0a643abf95
 FIXTURE_AP_UUID=2438f9fe-af03-4ef1-b962-442cacfb9357
 SAME_NAME_STATION=912675fe-ec74-4c83-bf5b-b25b3f29d444
 
+# Fault injection for convergence checks. STUB_FAULT="action|argv glob|first|last"
+# makes matching stub calls first..last fail, or kill the provisioning process
+# (FIXTURE_PROCESS) before the call takes effect, or ("stop") run the unit's
+# stop command from inside the call and then let the call proceed.
+stub_fault() {
+  local action pattern first last count=0 file="${FIXTURE_JOBS}/fault-count"
+  [[ -n "${STUB_FAULT:-}" ]] || return 0
+  IFS='|' read -r action pattern first last <<<"${STUB_FAULT}"
+  # shellcheck disable=SC2053 # the pattern is a glob on purpose
+  [[ "$*" == ${pattern} ]] || return 0
+  if [[ -f "${file}" ]]; then count="$(<"${file}")"; fi
+  count=$(( count + 1 ))
+  printf '%s\n' "${count}" >"${file}"
+  (( count >= first && count <= last )) || return 0
+  case "${action}" in
+    kill) kill -KILL "${FIXTURE_PROCESS}" ;;
+    stop) bash "${CERALIVE_PROVISION_BIN}" service-stop >/dev/null 2>&1; return 0 ;;
+  esac
+  return 1
+}
+
+unit_setting() {
+  awk -F= -v key="$2" '$1 == key {sub(/^[^=]*=/, ""); print; exit}' "${RUNTIME}/$1" 2>/dev/null
+}
+
+# The manager's part once the settle unit is started: Restart=on-failure runs it
+# again after each failure; three attempts bound the check.
+run_settle_service() {
+  local unit
+  local -a start
+  unit="$(unit_setting ceralive-provision.service OnFailure)"
+  [[ -n "${unit}" && "$(unit_setting "${unit}" Restart)" == on-failure ]] || return 1
+  read -r -a start <<<"$(unit_setting "${unit}" ExecStart)"
+  [[ "${start[0]:-}" == /usr/local/sbin/ceralive-provision ]] || return 1
+  for _ in 1 2 3; do
+    bash "${PROVISION}" "${start[@]:1}" >/dev/null 2>&1 && return 0
+  done
+  return 1
+}
+
+# The manager's part when the provisioning unit's start or stop command ends:
+# ExecStopPost always runs; a failed command or hook starts the OnFailure unit.
+systemd_stop_hooks() {
+  local status="$1"
+  local -a post
+  read -r -a post <<<"$(unit_setting ceralive-provision.service ExecStopPost)"
+  [[ "${post[0]:-}" == /usr/local/sbin/ceralive-provision ]] || return 1
+  bash "${PROVISION}" "${post[@]:1}" >/dev/null 2>&1 || status=1
+  [[ "${status}" == 0 ]] || run_settle_service
+}
+
+# The same for the transient credential worker.
+run_worker_hooks() {
+  local unit
+  run_worker_stop_post >/dev/null 2>&1 && return 0
+  unit="$(unit_setting ceralive-provision.service OnFailure)"
+  [[ -n "${unit}" && "$(cat "${FIXTURE_JOBS}/worker-on-failure" 2>/dev/null)" == "${unit}" ]] && run_settle_service
+}
+
+# A saved profile and a live station of the user's own, on another radio.
+seed_user_wifi() {
+  printf 'sae\nwlan0\n' >"${FIXTURE_NM}/${SAVED_WPA3}"
+  printf 'HomeNet\n*\nyes\nyes\n' >"${FIXTURE_NM}/${SAME_NAME_STATION}"
+  printf '%s\n' "${SAME_NAME_STATION}" >"${FIXTURE_NM}/station-wlxUSB"
+  (cd "${FIXTURE_NM}" && cat "${SAVED_WPA3}" "${SAME_NAME_STATION}" station-wlxUSB) >"${SANDBOX}/user-wifi.expected"
+}
+
+user_wifi_intact() {
+  (cd "${FIXTURE_NM}" && cat "${SAVED_WPA3}" "${SAME_NAME_STATION}" station-wlxUSB 2>/dev/null) |
+    cmp -s - "${SANDBOX}/user-wifi.expected"
+}
+
 seed_recovery_radios() {
   local phy iface index
   while IFS=$'\t' read -r iface index _; do
@@ -435,10 +507,10 @@ check_session_lifecycle() {
   setup_recovery_ap
   status=0
   STUB_AP_DELETE_FAIL_ON=wlP2p33s0 bash "${PROVISION}" teardown >/dev/null 2>&1 || status=$?
-  [[ "${status}" != 0 && -e "$(state_file setup-ap-uuid)" ]] && portal_on wlP2p33s0 &&
+  [[ "${status}" != 0 && -e "$(state_file setup-ap-uuid)" && -e "${FIXTURE_NM}/ap-profile" ]] && setup_closed &&
     STUB_CONNECTIVITY=full bash "${PROVISION}" start >/dev/null 2>&1 && control_plane_on &&
-    pass "session: failed teardown retains authority for the next start to finish cleanup" ||
-    fail "session: failed teardown retains authority for the next start to finish cleanup"
+    pass "session: a failed teardown deletion still closes setup and leaves the profile for the next start" ||
+    fail "session: a failed teardown deletion still closes setup and leaves the profile for the next start"
 
   reset_state
   : >"$(state_file force-portal)"
@@ -463,6 +535,134 @@ check_session_lifecycle() {
     run_worker_stop_post >/dev/null 2>&1 && control_plane_on &&
     pass "session: detached unit hook reaps the replacement AP after a killed worker" ||
     fail "session: detached unit hook reaps the replacement AP after a killed worker"
+}
+
+# One failing-first case per reviewed gap in how a setup session ends.
+check_session_settlement() {
+  local status reply lock
+  echo "== Settlement: nothing owed is dropped before it is confirmed =="
+  # A failed manager read during cleanup keeps CeraUI owed, also over an uplink.
+  reset_state
+  setup_recovery_ap
+  rm "$(state_file force-portal)" "${FIXTURE_JOBS}/ceralive-portal.socket"
+  : >"${FIXTURE_NM}/uplink"
+  : >"${CALL_LOG}"
+  status=0
+  STUB_FAULT='fail|systemctl is-system-running|1|1' STUB_CONNECTIVITY=full \
+    bash "${PROVISION}" start >/dev/null 2>&1 || status=$?
+  [[ "${status}" != 0 ]] && no_start_requested &&
+    STUB_CONNECTIVITY=full systemd_stop_hooks "${status}" && control_plane_on && [[ -f "${FIXTURE_NM}/uplink" ]] &&
+    pass "settle: a failed manager read keeps CeraUI owed until the unit hooks restore it" ||
+    fail "settle: a failed manager read keeps CeraUI owed until the unit hooks restore it"
+
+  # A killed start, then one failed deletion in its post-stop hook.
+  reset_state
+  : >"$(state_file force-portal)"
+  STUB_KILL_ON_AP=wlP2p33s0 bash -c 'export FIXTURE_PROCESS=$$; exec bash "$@"' _ \
+    "${PROVISION}" start >/dev/null 2>&1
+  seed_user_wifi
+  status=0
+  STUB_FAULT='fail|nmcli connection delete uuid *|1|1' bash "${PROVISION}" \
+    "$(unit_setting ceralive-provision.service ExecStopPost | awk '{print $2}')" >/dev/null 2>&1 || status=$?
+  [[ ! -e "${FIXTURE_NM}/ap-active" && -e "${FIXTURE_NM}/ap-profile" ]] && setup_closed &&
+    pass "settle: a failed deletion after a killed start still hides the hotspot" ||
+    fail "settle: a failed deletion after a killed start still hides the hotspot"
+  [[ "${status}" != 0 ]] && run_settle_service && control_plane_on && user_wifi_intact &&
+    pass "settle: the settle service removes what the hook could not" ||
+    fail "settle: the settle service removes what the hook could not"
+
+  # A verified join whose CeraUI restoration meets an unreadable manager.
+  reset_state
+  setup_recovery_ap
+  recovery_post >/dev/null
+  run_queued_worker STUB_FAULT='fail|systemctl is-system-running|1|3' >/dev/null 2>&1
+  if [[ ! -e "${FIXTURE_JOBS}/ceralive.service" ]] &&
+    STUB_FAULT='fail|systemctl is-system-running|1|3' run_worker_hooks && control_plane_on &&
+    [[ "$(<"${FIXTURE_NM}/station-wlP2p33s0")" == "${SUBMISSION}" &&
+       "$(<"${FIXTURE_NM}/${SUBMISSION}")" == $'HomeNet\n*\nyes\nyes' && ! -e "$(state_file force-portal)" ]]; then
+    pass "settle: CeraUI after a verified join waits out an unreadable manager"
+  else
+    fail "settle: CeraUI after a verified join waits out an unreadable manager"
+  fi
+
+  # A stop issued after a start began, while that start clears an older stop.
+  reset_state
+  setup_recovery_ap
+  bash "${PROVISION}" service-stop >/dev/null 2>&1
+  STUB_FAULT='stop|nmcli -t -f UUID connection show*|1|1' bash "${PROVISION}" start >/dev/null 2>&1
+  [[ -e "$(state_file portal-active.revoked)" ]] && setup_closed &&
+    pass "settle: a start never consumes a stop issued after it began" ||
+    fail "settle: a start never consumes a stop issued after it began"
+
+  # Deactivation outlasts the stop and its hook, then completes late.
+  reset_state
+  setup_recovery_ap
+  STUB_TIMEOUT_RC=124 bash "${PROVISION}" service-stop >/dev/null 2>&1
+  STUB_TIMEOUT_RC=124 bash "${PROVISION}" \
+    "$(unit_setting ceralive-provision.service ExecStopPost | awk '{print $2}')" >/dev/null 2>&1
+  reply="$(recovery_post)"
+  [[ "${reply}" != *Connecting* && ! -e "${FIXTURE_JOBS}/queued-worker" && ! -e "${FIXTURE_NM}/${SUBMISSION}" ]] &&
+    pass "settle: a revoked portal refuses credentials" || fail "settle: a revoked portal refuses credentials"
+  rm -f "${FIXTURE_NM}/ap-active"
+  run_settle_service && setup_closed &&
+    pass "settle: a late AP deactivation still ends with the page gone and CeraUI back" ||
+    fail "settle: a late AP deactivation still ends with the page gone and CeraUI back"
+
+  # A worker that never took the session lock.
+  reset_state
+  setup_recovery_ap
+  recovery_post >/dev/null
+  exec {lock}>"$(state_file portal-active).lock"
+  flock "${lock}"
+  run_queued_worker >/dev/null 2>&1
+  run_worker_stop_post >/dev/null 2>&1
+  exec {lock}>&-
+  [[ ! -e "${FIXTURE_NM}/${SUBMISSION}" ]] && portal_on wlP2p33s0 &&
+    pass "settle: a worker that never took the lock leaves no unsaved submission" ||
+    fail "settle: a worker that never took the lock leaves no unsaved submission"
+}
+
+# One failed or killed call at each cleanup step must still end settled, with
+# the user's own profile and station untouched.
+check_cleanup_convergence() {
+  local verb step pattern nth action status
+  local -a steps
+  echo "== Convergence: one failed or killed call at each cleanup step =="
+  for verb in teardown service-stop; do
+    case "${verb}" in
+      teardown) steps=(
+        'nmcli -t -f UUID connection show#1' 'nmcli -g 802-11-wireless.mode connection show uuid *#1'
+        'nmcli connection delete uuid *#1' 'nmcli -t -f UUID connection show#2'
+        'nmcli -t -f UUID connection show --active#1' 'systemctl stop ceralive-portal.socket#1'
+        'systemctl stop ceralive-portal@[*].service#1' 'systemctl show --all *#1'
+        'systemctl is-system-running#1' 'systemctl start ceralive.service#1') ;;
+      service-stop) steps=(
+        'systemctl is-system-running#1' 'nmcli -t -f UUID connection show --active#1'
+        'nmcli --wait 3 connection down uuid *#1' 'nmcli -t -f UUID connection show --active#2'
+        'systemctl * stop ceralive-portal.socket#1' 'systemctl * stop ceralive-portal@[*].service#1'
+        'systemctl is-system-running#2' 'systemctl * start ceralive.service#1') ;;
+    esac
+    for step in "${steps[@]}"; do
+      pattern="${step%#*}" nth="${step##*#}"
+      for action in fail kill; do
+        reset_state
+        setup_recovery_ap
+        seed_user_wifi
+        : >"${CALL_LOG}"
+        status=0
+        STUB_FAULT="${action}|${pattern}|${nth}|${nth}" bash -c 'export FIXTURE_PROCESS=$$; exec bash "$@"' _ \
+          "${PROVISION}" "${verb}" >/dev/null 2>&1 || status=$?
+        if [[ "${verb}" == teardown ]]; then
+          called 'job async start ceralive-provision-settle.service' &&
+            { [[ "${status}" == 0 ]] || run_settle_service; } && control_plane_on
+        else
+          systemd_stop_hooks "${status}" && setup_closed
+        fi && user_wifi_intact && (( $(cat "${FIXTURE_JOBS}/fault-count" 2>/dev/null || echo 0) >= nth )) &&
+          pass "converges after ${action} at ${verb}: ${pattern} #${nth}" ||
+          fail "converges after ${action} at ${verb}: ${pattern} #${nth}"
+      done
+    done
+  done
 }
 
 check_uncertain_queries() {
@@ -513,10 +713,14 @@ portal_on() {
     grep -qxF "BindToDevice=$1" "${DROPIN}"
 }
 
-control_plane_on() {
+# Settled end state (b): the AP is down, the page is gone and CeraUI was started.
+setup_closed() {
   [[ -f "${FIXTURE_JOBS}/ceralive.service" && ! -e "${FIXTURE_JOBS}/ceralive-portal.socket" &&
-     ! -e "${FIXTURE_NM}/ap-profile" && ! -e "${FIXTURE_NM}/ap-active" &&
-     ! -e "$(state_file portal-active)" && ! -e "${DROPIN}" && ! -e "${DNSDIR}/ceralive-portal.conf" ]]
+     ! -e "${FIXTURE_NM}/ap-active" && ! -e "${DROPIN}" && ! -e "${DNSDIR}/ceralive-portal.conf" ]]
+}
+
+control_plane_on() {
+  setup_closed && [[ ! -e "${FIXTURE_NM}/ap-profile" && ! -e "$(state_file portal-active)" ]]
 }
 
 check_gate_regressions() {

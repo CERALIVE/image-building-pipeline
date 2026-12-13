@@ -304,12 +304,15 @@ write_user_profile() {
 }
 
 # Fire the detached handoff worker in its own transient unit so it survives this
-# per-connection service (and the AP) being torn down. RuntimeMaxSec caps the worker.
+# per-connection service (and the AP) being torn down. RuntimeMaxSec caps the worker;
+# its post-stop hook and, on failure, the settle service close what it leaves.
 trigger_connect() {
   "${SYSTEMD_RUN}" --no-block --collect \
     --unit=ceralive-provision-connect \
     --property=RuntimeMaxSec="${CONNECT_RUNTIME_MAX}" \
     --property="ExecStopPost=${PROVISION_BIN} recover-worker $1" \
+    --property=OnFailure=ceralive-provision-settle.service \
+    --property=OnFailureJobMode=fail \
     --setenv=CERALIVE_CONNECT_RUNTIME_MAX="${CONNECT_RUNTIME_MAX}" \
     "${PROVISION_BIN}" connect "$1" "$2" >/dev/null 2>&1
 }
@@ -328,6 +331,11 @@ handle_post() {
     return 0
   fi
 
+  # A stopped or ending setup session takes no more credentials.
+  if [[ -e "${ACTIVE_FLAG}.revoked" ]]; then
+    send_response "200 OK" "$(render_invalid "Setup is closing on this device, so the network was not saved.")"
+    return 0
+  fi
   ap_uuid="$(sed -n 's/^ap_uuid=//p' "${ACTIVE_FLAG}" 2>/dev/null)"
   if [[ ! "${ap_uuid}" =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]] ||
     ! IFS= read -r uuid <"${UUID_FILE}" ||

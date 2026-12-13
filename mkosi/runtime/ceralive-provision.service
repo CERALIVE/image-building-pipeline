@@ -8,6 +8,11 @@ Description=CeraLive first-boot WiFi provisioning portal (AP-mode trigger + brin
 RequiresMountsFor=/data
 After=ceralive-migrate-data.service NetworkManager.service
 Wants=NetworkManager.service
+# When the start, the stop or the post-stop cleanup fails, a separate unit retries
+# the cleanup until the hotspot is either fully serving or fully gone. Job mode
+# "fail" never displaces a pending shutdown.
+OnFailure=ceralive-provision-settle.service
+OnFailureJobMode=fail
 # DELIBERATELY NOT ordered After=network-online.target: the trigger's whole job is to
 # OBSERVE the absence of connectivity. The script runs a 60-90s in-process grace loop
 # instead, so a wired/modem/known-WiFi uplink still wins and suppresses the AP.
@@ -21,6 +26,8 @@ ExecStart=/usr/local/sbin/ceralive-provision start
 # The Task 14 FULL teardown (delete profile, release the radio, clear flags) is the
 # explicit `ceralive-provision teardown` verb, NOT this stop.
 ExecStop=/usr/local/sbin/ceralive-provision service-stop
+# Runs after every stop, including a failed or interrupted start: the unit is down,
+# so its setup session is closed.
 ExecStopPost=/usr/local/sbin/ceralive-provision recover-start
 # Grace window (<=90s) + NM AP bring-up must fit; never wedge boot on a slow NM.
 TimeoutStartSec=180

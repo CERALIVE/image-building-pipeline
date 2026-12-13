@@ -3,7 +3,8 @@
 /^[[:space:]]*[^[:alnum:][:space:]]+ Unit / {
     unit = substr($NF, 1, length($NF) - 1)
     target = unit ~ /^(shutdown|sockets|multi-user)\.target$/
-    guarded = unit == "ceralive-provision.service" || unit == "ceralive-portal.socket" ||
+    guarded = unit == "ceralive-provision.service" || unit == "ceralive-provision-settle.service" ||
+              unit == "ceralive-portal.socket" ||
               unit ~ /^ceralive-portal@.+\.service$/
     active = guarded || target
     if (active) { print unit; seen[unit] = 1 }
@@ -36,7 +37,7 @@
     }
 }
 END {
-    count = split(handler " ceralive-provision.service ceralive-portal.socket shutdown.target sockets.target multi-user.target", required)
+    count = split(handler " ceralive-provision.service ceralive-provision-settle.service ceralive-portal.socket shutdown.target sockets.target multi-user.target", required)
     for (i = 1; i <= count; i++) {
         if (seen[required[i]]) continue
         print "Native verification dump missing unit block: " required[i] > "/dev/stderr"

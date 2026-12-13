@@ -2,6 +2,8 @@
 RequiresMountsFor=/data
 Wants=NetworkManager.service
 After=NetworkManager.service ceralive-migrate-data.service
+OnFailure=ceralive-provision-settle.service
+OnFailureJobMode=fail
 
 [Service]
 Type=oneshot

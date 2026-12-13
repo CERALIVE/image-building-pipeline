@@ -4,6 +4,7 @@ stub_provision_jobs() {
   export INVALID_JOB_LOG="${SANDBOX}/invalid-jobs"
   : >"${INVALID_JOB_LOG}"
   make_stub systemctl \
+    'source "$RECOVERY_FIXTURE"; stub_fault systemctl "$@" || exit 1' \
     'mode=blocking job_mode=replace verb= options=1; targets=()' \
     'for arg; do' \
     '  case "$options:$arg" in' \
@@ -262,12 +263,18 @@ check_provision_stop() {
       fail "unit stop reports no permission to restart CeraUI (state=${system_state:-empty})"
     fi
     check_stop_nm_ledger "unit stop (state=${system_state:-empty})"
+    STUB_SYSTEM_STATE=running systemd_stop_hooks 1 && called 'start ceralive.service' && setup_closed &&
+      pass "unit stop restores CeraUI once the manager is running (state=${system_state:-empty})" ||
+      fail "unit stop restores CeraUI once the manager is running (state=${system_state:-empty})"
   done
   reset_state
   seed_stop_cleanup
   STUB_SYSTEM_STATE='' STUB_SYSTEM_RC=1 bash "${PROVISION}" "${stop_verb}" >/dev/null 2>&1
   no_start_requested && pass "unit stop does not restart CeraUI on empty failed query" || fail "unit stop does not restart CeraUI on empty failed query"
   check_stop_nm_ledger "unit stop on empty failed query"
+  STUB_SYSTEM_STATE=running systemd_stop_hooks 1 && called 'start ceralive.service' && setup_closed &&
+    pass "unit stop restores CeraUI after an empty failed query once the manager is running" ||
+    fail "unit stop restores CeraUI after an empty failed query once the manager is running"
 
   reset_state
   seed_stop_cleanup
@@ -358,7 +365,7 @@ check_provision_stop_mutations() {
     log="${copy}/result.log"
     native_field=
     mkdir -p "${root}/runtime"
-    cp "${RUNTIME}/ceralive-provision.service" "${PROVISION}" "${RUNTIME}"/ceralive-portal* "${root}/runtime/" || {
+    cp "${RUNTIME}"/ceralive-provision*.service "${PROVISION}" "${RUNTIME}"/ceralive-portal* "${root}/runtime/" || {
       fail "stage mutation ${mutation}"
       continue
     }
