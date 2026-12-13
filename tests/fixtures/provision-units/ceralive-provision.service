@@ -8,6 +8,7 @@ Type=oneshot
 RemainAfterExit=yes
 ExecStart=/usr/local/sbin/ceralive-provision start
 ExecStop=/usr/local/sbin/ceralive-provision service-stop
+ExecStopPost=/usr/local/sbin/ceralive-provision recover-start
 TimeoutStartSec=180
 TimeoutStopSec=10
 

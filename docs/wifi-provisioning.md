@@ -198,9 +198,19 @@ network is not repaired by submitting its credentials through this form.
 
 ## Teardown — MAC6 end-state (all four)
 
+### Setup session invariant
+
+Only one setup session owns the AP profile and portal listener. Stop and
+shutdown revoke that session before requesting cleanup. A queued or running
+handoff cannot reopen a revoked session. An AP and its listener are either
+serving together or being cleaned up together; failed reads do not prove
+either endpoint is gone. The AP UUID receipt and boot-local radio identity
+remain available until cleanup has been confirmed. A failed or interrupted
+transition is reconciled by its service's post-stop hook or a later start.
+
 | # | Condition | How |
 |---|-----------|-----|
-| a | AP mode disabled | `nmcli connection down` + `delete ceralive-ap` |
+| a | AP mode disabled | Deactivate or delete only the verified setup connection UUID |
 | b | Device joined target | Submitted UUID active on the selected radio + connectivity verified |
 | c | Portal no longer reachable | `systemctl stop ceralive-portal.socket` → port 80 freed |
 | d | CeraUI reachable on new IP | `systemctl start ceralive.service` → re-binds port 80 |
@@ -210,26 +220,29 @@ Two teardown entry points:
 - **`connect` success** → bounded cleanup of the portal and its AP UUID. It does
   not disconnect the radio carrying the freshly joined client connection.
 - **`ceralive-provision teardown`** (verb) or a `teardown-requested` flag → `teardown_ap`
-  also releases the marker's radio (no client connection in this path) and clears the
-  portal-active + force flags.
+  removes the owned setup profile, never disconnects the device, and clears the
+  marker and force flag only after cleanup succeeds.
 
 The unit remains active after a successful start, even if boot skipped the
 portal. At stop it runs `ExecStop=/usr/local/sbin/ceralive-provision service-stop`.
-Both paths attempt to remove the runtime socket binding and portal DNS snippet and deactivate
-`ceralive-ap` without deleting the AP profile or clearing provisioning flags.
+Both paths deactivate only the owned AP UUID without deleting its saved
+profile or clearing provisioning flags. They release the listener, binding,
+and portal DNS snippet after the AP is confirmed down.
 
-* **Manual unit stop:** queues the listener and handler stops, attempts DNS
-  and AP cleanup, then queues CeraUI startup without waiting. The portal
+* **Manual unit stop:** verifies the AP is down, queues the listener and
+  handler stops, removes the setup binding and DNS, then queues CeraUI
+  startup without waiting. The portal
   stops replace any reversible pending portal starts. Systemd runs the
   accepted stop jobs before CeraUI starts, even after `ExecStop` returns.
   If the manager rejects a job, `ExecStop` reports the failure and still
   attempts the remaining jobs unless shutdown intervenes. A stop command
   returning does not mean CeraUI is ready yet. The explicit
   `ceralive-provision stop` still waits for portal stops before requesting CeraUI.
-* **Shutdown cleanup:** only the manager output `stopping` selects this path.
-  It requests both portal stops without waiting for the jobs to complete and
-  never requests a CeraUI start. Failure to queue a stop does not prevent the
-  remaining cleanup attempts.
+* **Shutdown cleanup:** the explicit `shutdown` verb or manager state
+  `stopping` selects this path. It never waits for portal stop jobs or
+  requests a CeraUI start. An unconfirmed AP down leaves the binding intact
+  and reports failure. A rejected stop request retains the cleanup record.
+  An unreadable manager state does not authorize CeraUI restoration.
 
 ## Port-80 / 443 coexistence
 

@@ -169,6 +169,7 @@ expect 'replaced NM object cannot certify idle' 1 '' 'object changed' check-radi
 rm "${FIXTURE}/slot/replacement"
 prop slot wire 'slot\089'
 expect 'malformed NM escaping does not become an absent device' 1 '' '-' profile-radios
+expect 'successful but malformed NM output does not admit the legacy-pin exception' 1 '' '-' wlan0-absent
 rm "${FIXTURE}/slot/wire"
 prop slot GENERAL.CON-UUID invalid
 expect 'malformed occupancy UUID does not certify idle' 1 '' '-' check-radio slot 10 02:ab:00:00:00:0a

@@ -58,6 +58,7 @@ recovery_nm() {
       fi
       if [[ "${STUB_AP_UP_FAIL_ON:-}" == "${iface}" ]]; then exit 4; fi
       cp "${FIXTURE_NM}/ap-profile" "${FIXTURE_NM}/ap-active"
+      if [[ "${STUB_KILL_ON_AP:-}" == "${iface}" ]]; then kill -KILL "${FIXTURE_PROCESS}"; fi
       if [[ "${STUB_AP_UP_UPLINK:-}" == "${iface}" ]]; then : >"${FIXTURE_NM}/uplink"; fi
       exit ;;
     *'connection down ceralive-ap') rm -f "${FIXTURE_NM}/ap-active"; exit ;;
@@ -97,6 +98,7 @@ recovery_nm() {
       esac
       printf 'ap\n%s\n' "$(<"${FIXTURE_NM}/ap-profile")"; exit ;;
     '--mode multiline --terse --escape no --fields GENERAL.DEVICE,GENERAL.CON-UUID device show')
+      [[ "${STUB_ACTIVE_UUID_ERROR:-}" != 1 ]] || exit 1
       if [[ -f "${FIXTURE_NM}/ap-active" ]]; then
         printf 'GENERAL.DEVICE:%s\nGENERAL.CON-UUID:%s\n\n' "$(<"${FIXTURE_NM}/ap-active")" "${ap_uuid}"
       fi
@@ -139,7 +141,13 @@ recovery_nm() {
       uuid="$2"; iface="$4"
       [[ -f "${FIXTURE_NM}/${uuid}" && ! -f "${FIXTURE_NM}/ap-active" &&
          ! -e "${FIXTURE_NM}/busy-${iface}" && -d "${SYSFS_NET}/${iface}" ]] || exit 3
+      if [[ "${STUB_STOP_DURING_JOIN:-}" == 1 ]]; then
+        bash "${CERALIVE_PROVISION_BIN}" service-stop >/dev/null 2>&1
+      fi
       [[ "${STUB_USER_UP_RC:-0}" == 0 ]] || exit "${STUB_USER_UP_RC}"
+      if [[ -n "${STUB_SELECTED_STATION:-}" ]]; then
+        printf '%s\n' "${STUB_SELECTED_STATION}" >"${FIXTURE_NM}/station-${iface}"
+      fi
       printf '%s\n' "${uuid}" >"${FIXTURE_NM}/station-${STUB_WRONG_IFACE:-${iface}}"; exit ;;
     '-g GENERAL.CON-UUID device show '*)
       file="${FIXTURE_NM}/station-$5"; [[ -f "${file}" ]] && cat "${file}"; exit ;;
@@ -198,6 +206,8 @@ recovery_nm() {
       elif [[ "${field}" == 802-11-wireless.ssid ]]; then
         [[ "${STUB_SSID_ERROR:-}" != 1 ]] || exit 1
         head -n1 "${file}"
+      elif [[ "${field}" == connection.autoconnect ]]; then
+        tail -n1 "${file}"
       fi
       exit ;;
     *'dev wifi list '*)
@@ -209,6 +219,7 @@ recovery_nm() {
         : >"${FIXTURE_NM}/unplug-wlxUSB"
       fi ;;
     *'CONNECTIVITY general status')
+      if [[ "${STUB_CONNECTIVITY_READ_FAIL:-}" == 1 ]]; then echo none; exit 1; fi
       if [[ -f "${FIXTURE_NM}/uplink" ]]; then echo full; exit 0; fi
       if [[ "${STUB_AP_SELF_CONNECTIVITY:-}" == 1 && -f "${FIXTURE_NM}/ap-active" ]]; then echo limited; exit 0; fi ;;
   esac
@@ -247,10 +258,14 @@ check_review_recovery() {
                    ! -e "${FIXTURE_JOBS}/ceralive-portal.socket" ]] ;;
       socket-uncertain) [[ "${rc}" == 1 && -f "${FIXTURE_JOBS}/stop-unconfirmed" &&
                            ! -e "${FIXTURE_NM}/attempted-wlxUSB2" && ! -e "${FIXTURE_NM}/attempted-wlP2p33s0" ]] &&
-                         control_plane_on ;;
+                         [[ -e "$(state_file setup-ap-uuid)" && ! -e "${FIXTURE_NM}/ap-active" &&
+                            ! -e "${FIXTURE_JOBS}/ceralive-portal.socket" && -e "${FIXTURE_JOBS}/ceralive.service" ]] &&
+                         run_worker_stop_post >/dev/null 2>&1 && control_plane_on ;;
       pending-job) [[ "${rc}" == 1 && -f "${FIXTURE_JOBS}/pending-job-observed" &&
                       ! -e "${FIXTURE_NM}/attempted-wlxUSB2" && ! -e "${FIXTURE_NM}/attempted-wlP2p33s0" ]] &&
-                    control_plane_on ;;
+                    [[ -e "$(state_file setup-ap-uuid)" && ! -e "${FIXTURE_NM}/ap-active" &&
+                       ! -e "${FIXTURE_JOBS}/ceralive-portal.socket" && -e "${FIXTURE_JOBS}/ceralive.service" ]] &&
+                    run_worker_stop_post >/dev/null 2>&1 && control_plane_on ;;
       exhausted) [[ "${rc}" == 1 && -f "${FIXTURE_NM}/attempted-wlxUSB" &&
                      ! -e "${FIXTURE_NM}/attempted-wlxUSB2" && ! -e "${FIXTURE_NM}/attempted-wlP2p33s0" ]] &&
                    control_plane_on ;;
@@ -376,6 +391,120 @@ run_queued_worker() {
   env "$@" bash "${command[@]}"
 }
 
+run_worker_stop_post() {
+  local -a command
+  [[ -f "${FIXTURE_JOBS}/worker-stop-post" ]] || return 1
+  read -r -a command <"${FIXTURE_JOBS}/worker-stop-post" || return 1
+  SERVICE_RESULT=signal bash "${command[@]}"
+}
+
+check_session_lifecycle() {
+  local when status post
+  echo "== Setup session revocation and interrupted transitions =="
+  for when in queued running; do
+    reset_state
+    setup_recovery_ap
+    recovery_post >/dev/null
+    if [[ "${when}" == queued ]]; then
+      bash "${PROVISION}" service-stop >/dev/null 2>&1
+      STUB_CONNECTIVITY=none run_queued_worker >/dev/null 2>&1
+    else
+      run_queued_worker STUB_STOP_DURING_JOIN=1 STUB_USER_UP_RC=4 STUB_CONNECTIVITY=none >/dev/null 2>&1
+      if [[ -f "${FIXTURE_JOBS}/worker-stop-post" ]]; then run_worker_stop_post >/dev/null 2>&1; fi
+    fi
+    [[ -e "${FIXTURE_JOBS}/ceralive.service" && ! -e "${FIXTURE_JOBS}/ceralive-portal.socket" &&
+       ! -e "${FIXTURE_NM}/ap-active" && ! -e "${FIXTURE_NM}/${SUBMISSION}" ]] &&
+      pass "session: ${when} handoff cannot undo service-stop" ||
+      fail "session: ${when} handoff cannot undo service-stop"
+  done
+
+  reset_state
+  setup_recovery_ap
+  status=0
+  STUB_TIMEOUT_RC=124 bash "${PROVISION}" service-stop >/dev/null 2>&1 || status=$?
+  [[ "${status}" != 0 && -e "$(state_file setup-ap-uuid)" ]] && portal_on wlP2p33s0 &&
+    pass "session: a deactivation timeout reports failure and retains the pair" ||
+    fail "session: a deactivation timeout reports failure and retains the pair"
+  bash "${PROVISION}" service-stop >/dev/null 2>&1 &&
+    [[ ! -e "${FIXTURE_NM}/ap-active" && ! -e "${FIXTURE_JOBS}/ceralive-portal.socket" &&
+       -e "${FIXTURE_JOBS}/ceralive.service" ]] &&
+    pass "session: responsive stop settles a previously timed-out stop" ||
+    fail "session: responsive stop settles a previously timed-out stop"
+
+  reset_state
+  setup_recovery_ap
+  status=0
+  STUB_AP_DELETE_FAIL_ON=wlP2p33s0 bash "${PROVISION}" teardown >/dev/null 2>&1 || status=$?
+  [[ "${status}" != 0 && -e "$(state_file setup-ap-uuid)" ]] && portal_on wlP2p33s0 &&
+    STUB_CONNECTIVITY=full bash "${PROVISION}" start >/dev/null 2>&1 && control_plane_on &&
+    pass "session: failed teardown retains authority for the next start to finish cleanup" ||
+    fail "session: failed teardown retains authority for the next start to finish cleanup"
+
+  reset_state
+  : >"$(state_file force-portal)"
+  status=0
+  STUB_KILL_ON_AP=wlP2p33s0 bash -c 'export FIXTURE_PROCESS=$$; exec bash "$@"' _ \
+    "${PROVISION}" start >/dev/null 2>&1 || status=$?
+  post="$(awk -F= '$1=="ExecStopPost" {sub(/^[^ ]+ /,"",$0); print}' "${RUNTIME}/ceralive-provision.service")"
+  [[ "${status}" == 137 && -e "${FIXTURE_NM}/ap-active" && ! -e "${FIXTURE_JOBS}/ceralive-portal.socket" &&
+     "${post}" == recover-start ]] && SERVICE_RESULT=signal bash "${PROVISION}" "${post}" >/dev/null 2>&1 &&
+    control_plane_on && pass "session: installed startup hook reaps an AP after a killed start" ||
+    fail "session: installed startup hook reaps an AP after a killed start"
+
+  reset_state
+  setup_recovery_ap
+  recovery_post >/dev/null
+  local -a worker
+  mapfile -d '' -t worker <"${FIXTURE_JOBS}/queued-worker"
+  status=0
+  STUB_RADIOS="${OLD_ROW}"$'\n'"${USB_ROW}" STUB_USER_UP_RC=4 STUB_CONNECTIVITY=none STUB_KILL_ON_AP=wlxUSB \
+    bash -c 'export FIXTURE_PROCESS=$$; exec bash "$@"' _ "${worker[@]}" >/dev/null 2>&1 || status=$?
+  [[ "${status}" == 137 && -e "${FIXTURE_NM}/ap-active" && ! -e "${FIXTURE_JOBS}/ceralive-portal.socket" ]] &&
+    run_worker_stop_post >/dev/null 2>&1 && control_plane_on &&
+    pass "session: detached unit hook reaps the replacement AP after a killed worker" ||
+    fail "session: detached unit hook reaps the replacement AP after a killed worker"
+}
+
+check_uncertain_queries() {
+  local fault
+  echo "== Unavailable external observations do not authorize a transition =="
+  for fault in settings sysfs socket; do
+    reset_state
+    setup_recovery_ap
+    rm "$(state_file force-portal)"
+    case "${fault}" in
+      settings) STUB_AP_READ_ERROR=partial-mode bash "${PROVISION}" start >/dev/null 2>&1 ;;
+      sysfs) rm "${SYSFS_NET}/wlP2p33s0/ifindex"; bash "${PROVISION}" start >/dev/null 2>&1 ;;
+      socket) STUB_SOCKET_ACTIVE_RC=1 STUB_SOCKET_SHOW_FAIL=1 bash "${PROVISION}" start >/dev/null 2>&1 ;;
+    esac
+    portal_on wlP2p33s0 && pass "query: unavailable ${fault} leaves the serving pair intact" ||
+      fail "query: unavailable ${fault} leaves the serving pair intact"
+  done
+
+  reset_state
+  setup_recovery_ap
+  rm "$(state_file force-portal)" "${FIXTURE_NM}/ap-active"
+  STUB_CONNECTIVITY=full CERALIVE_PROVISION_GRACE=0 bash "${PROVISION}" start >/dev/null 2>&1 &&
+    control_plane_on && pass "query: confirmed absent AP still closes the stale listener" ||
+    fail "query: confirmed absent AP still closes the stale listener"
+
+  reset_state
+  STUB_CONNECTIVITY_READ_FAIL=1 CERALIVE_PROVISION_GRACE=0 bash "${PROVISION}" start >/dev/null 2>&1 &&
+    control_plane_on && pass "query: unknown cold connectivity does not authorize an AP" ||
+    fail "query: unknown cold connectivity does not authorize an AP"
+
+  reset_state
+  setup_recovery_ap
+  recovery_post >/dev/null
+  if run_queued_worker STUB_ACTIVE_UUID_ERROR=1 >/dev/null 2>&1; then
+    fail "query: unreadable active AP prevents handoff without closing the portal"
+  elif portal_on wlP2p33s0 && [[ ! -e "${FIXTURE_NM}/${SUBMISSION}" ]]; then
+    pass "query: unreadable active AP prevents handoff without closing the portal"
+  else
+    fail "query: unreadable active AP prevents handoff without closing the portal"
+  fi
+}
+
 portal_on() {
   [[ -f "${FIXTURE_JOBS}/ceralive-portal.socket" && ! -e "${FIXTURE_JOBS}/ceralive.service" &&
      -f "${FIXTURE_NM}/ap-active" && "$(<"${FIXTURE_NM}/ap-active")" == "$1" &&
@@ -391,7 +520,7 @@ control_plane_on() {
 }
 
 check_gate_regressions() {
-  local boot verb old_uuid
+  local boot verb old_uuid reply
   echo "== Merge gate: keep live stations and serving setup =="
   for boot in stale current absent; do
     reset_state
@@ -422,6 +551,22 @@ check_gate_regressions() {
     portal_on wlP2p33s0 && [[ "$(<"${FIXTURE_NM}/ap-uuid")" == "${old_uuid}" ]] &&
     pass "gate: repeat start with AP-only limited connectivity keeps listener and AP" ||
     fail "gate: repeat start with AP-only limited connectivity keeps listener and AP"
+
+  reset_state
+  setup_recovery_ap
+  old_uuid="$(<"${FIXTURE_NM}/ap-uuid")"
+  rm "$(state_file force-portal)"
+  STUB_ACTIVE_UUID_ERROR=1 STUB_AP_SELF_CONNECTIVITY=1 CERALIVE_PROVISION_GRACE=0 \
+    bash "${PROVISION}" start >/dev/null 2>&1
+  reply=''
+  if portal_on wlP2p33s0; then
+    reply="$(printf 'GET / HTTP/1.1\r\n\r\n' | bash "${PORTAL}" serve 2>/dev/null)"
+  fi
+  if [[ "${reply}" == *'<form method="POST"'* && "$(<"${FIXTURE_NM}/ap-uuid")" == "${old_uuid}" ]]; then
+    pass "gate: repeat start with a failed NM active UUID read keeps the setup page"
+  else
+    fail "gate: repeat start with a failed NM active UUID read keeps the setup page (AP=$([[ -e "${FIXTURE_NM}/ap-active" ]] && echo up || echo down), listener=$([[ -e "${FIXTURE_JOBS}/ceralive-portal.socket" ]] && echo up || echo down))"
+  fi
 
   reset_state
   setup_recovery_ap
@@ -552,7 +697,8 @@ check_provision_recovery() {
       busy) : >"${FIXTURE_NM}/busy-wlxUSB" ;;
       unplug) args+=(STUB_SCAN_UNPLUG=1) ;;
       uplink) args+=(STUB_SCAN_UPLINK=1) ;;
-      wrong-radio) args+=(STUB_WRONG_IFACE=wlxUSB STUB_USER_UP_RC=0 STUB_CONNECTIVITY=full) ;;
+      wrong-radio) args+=(STUB_WRONG_IFACE=wlxUSB STUB_SELECTED_STATION="${SAME_NAME_STATION}"
+                          STUB_USER_UP_RC=0 STUB_CONNECTIVITY=full) ;;
     esac
     rc=0
     run_queued_worker "${args[@]}" >/dev/null 2>&1 || rc=$?
@@ -569,7 +715,7 @@ check_provision_recovery() {
 
   echo "== Recovery: confirmed stale WPA3 vs matching and unknown evidence =="
   printf '%s:802-11-wireless:ceralive-wifi\n' "${SAVED_WPA3}" >"${SANDBOX}/wpa3-roster"
-  for case_name in stale matching unpinned mac-only other-profile roster-error malformed-roster profile-error partial-list bad-list uplink deadline forced; do
+  for case_name in stale matching unpinned mac-only other-profile roster-error profile-error partial-list bad-list uplink deadline forced; do
     reset_state
     printf 'sae\nwlan0\n' >"${FIXTURE_NM}/${SAVED_WPA3}"
     args=(STUB_UUIDS_FILE="${SANDBOX}/wpa3-roster" STUB_PROFILE_ROWS="${SAVED_WPA3}:802-11-wireless"
@@ -580,7 +726,6 @@ check_provision_recovery() {
       mac-only) printf 'sae\n\n02:00:00:00:00:04\n' >"${FIXTURE_NM}/${SAVED_WPA3}" ;;
       other-profile) args+=(STUB_PROFILE_ROWS="${SAVED_WPA3}:802-11-wireless"$'\n'"${SUBMISSION}:802-11-wireless") ;;
       roster-error) args+=(STUB_ROSTER_RC=1) ;;
-      malformed-roster) args+=(STUB_ROSTER_RC=1) ;; # Real selector validates records in wifi-select.test.sh.
       profile-error) args+=(STUB_KEY_RC=1) ;;
       partial-list|forced) args+=(STUB_PROFILE_RC=1) ;;
       bad-list) args+=(STUB_PROFILE_ROWS=broken) ;;

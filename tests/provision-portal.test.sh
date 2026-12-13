@@ -79,7 +79,10 @@ make_stub ip \
 make_stub systemd-run \
   'echo "systemd-run $*" >>"$CALL_LOG"' \
   '[[ "${STUB_QUEUE_RC:-0}" == 0 ]] || exit "$STUB_QUEUE_RC"' \
-  'while [[ "${1:-}" == --* ]]; do shift; done' \
+  'while [[ "${1:-}" == --* ]]; do' \
+  '  case "$1" in --property=ExecStopPost=*) printf "%s\n" "${1#--property=ExecStopPost=}" >"$FIXTURE_JOBS/worker-stop-post" ;; esac' \
+  '  shift' \
+  'done' \
   'printf "%s\0" "$@" >"$FIXTURE_JOBS/queued-worker"'
 
 # timeout: records, then either simulates a hard timeout (STUB_TIMEOUT_RC) or execs the
@@ -418,6 +421,8 @@ printf 'aaaa:802-11-wireless:ceralive-wifi\ncccc:802-11-wireless:ceralive-wifi\n
 legacy_case "two matching profiles are both left alone" kept
 
 check_gate_regressions
+check_session_lifecycle
+check_uncertain_queries
 check_connection_ownership
 check_station_connectivity
 check_provision_recovery
