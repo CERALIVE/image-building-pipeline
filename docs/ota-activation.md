@@ -73,6 +73,15 @@ valid v2 record. It also requires that record to list the running rootfs.
 Mixed, corrupt, missing or ambiguous media are refused before RAUC marks a
 slot bad or writes it.
 
+The bundle builder inspects the final ext4 payload before signing it as v2.
+It requires the v2 record reader and the configured v2 pre-install handler.
+If the rootfs ships a selector for boot-script sync, the builder requires a
+verified v2 image and matching checksum. A bundle may omit both selector
+files, as the rollback probe does, to leave the live selector in place.
+On the device, selector sync requires two verified v2 selectors and a readable
+v2 record before it can write anything to the boot FAT. Direct RAUC state
+changes, including activation, also require the live selector to verify as v2.
+
 - `is13_booted_slot_not_admitted`: after a manual recovery boot, boot from a
   slot already listed by the selector before retrying. If no admitted slot
   boots, back up settings and reflash. Do not manually mark a slot good.

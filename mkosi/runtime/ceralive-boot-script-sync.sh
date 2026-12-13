@@ -20,12 +20,9 @@
 # compiles of the same selector differ there. Sameness is judged on the bytes after
 # the header; a freshly flashed board therefore never rewrites its own boot.scr.
 #
-# RECORD VERSION: a selector declares the boot-state record it imports with its
-# `setenv cera_state_version N` line (none = the legacy text record). This never
-# replaces a selector with one implementing an older record: a version-2 selector
-# refuses to boot from a damaged record, a legacy one rebuilds defaults that can
-# re-admit a revoked slot. From v2 onward this only refreshes a selector in the same
-# generation over a readable record, never migrates a mixed pair.
+# RECORD VERSION: this v2 service only refreshes an already verified pair.
+# A legacy selector can rebuild defaults and re-admit a revoked slot. Never
+# install one, or try to migrate a legacy selector or record in place.
 #
 # Test seams (production uses every default):
 #   CERALIVE_BOOT_SCRIPT_SRC     shipped boot.scr (default /usr/lib/ceralive/boot/boot.scr)
@@ -65,11 +62,6 @@ fail() { printf 'ceralive-boot-script-sync: ERROR: %s\n' "$*" >&2; exit 1; }
 fail_unrestored() { printf 'ceralive-boot-script-sync: ERROR: %s\n' "$*" >&2; exit 2; }
 
 same_script() { cmp -s -i "${HEADER_BYTES}" -- "$1" "$2"; }
-record_version() {
-  local line
-  line="$(grep -a -o -E '^setenv cera_state_version [0-9]+' -- "$1" | tail -n1)"
-  printf '%s' "${line##* }"
-}
 
 [[ -r "${SRC}" ]] || { log "no shipped boot.scr at ${SRC} — nothing to sync"; exit 0; }
 
@@ -100,18 +92,10 @@ options=",${mount_info#* },"
 
 [[ -f "${DST}" ]] || fail "${DST} is absent — refusing to create a boot selector"
 
-live_version="$(record_version "${DST}")"
-shipped_version="$(record_version "${SRC}")"
-(( ${shipped_version:-0} >= ${live_version:-0} )) \
-  || fail "shipped boot.scr imports record version ${shipped_version:-legacy}, the live one version ${live_version} — refusing to downgrade the selector"
-if (( ${shipped_version:-0} >= 2 )); then
-  CERALIVE_BOOT_STATE_FILE="${BOOT_DIR}/boot_state.txt" "${BOOT_STATE_BIN}" dump >/dev/null \
-    || fail "the boot-state record does not read as version ${shipped_version} — installing this selector would stop automatic boot"
-  [[ "${live_version}" == "${shipped_version}" ]] \
-    || fail "fresh-flash only: refusing to replace a non-v${shipped_version} live selector"
-  bash "${BOOT_SCRIPT_ABI}" "${DST}" && bash "${BOOT_SCRIPT_ABI}" "${SRC}" \
-    || fail "fresh-flash only: cannot verify both v2 selector images"
-fi
+CERALIVE_BOOT_STATE_FILE="${BOOT_DIR}/boot_state.txt" "${BOOT_STATE_BIN}" dump >/dev/null \
+  || fail "the boot-state record does not read as version 2 — installing this selector would stop automatic boot"
+bash "${BOOT_SCRIPT_ABI}" "${DST}" && bash "${BOOT_SCRIPT_ABI}" "${SRC}" \
+  || fail "fresh-flash only: cannot verify both v2 selector images"
 
 rm -f -- "${NEW}"
 if same_script "${SRC}" "${DST}"; then
