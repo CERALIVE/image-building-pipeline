@@ -70,8 +70,8 @@ def reject_before_identity_config() -> None:
         assert result.returncode == 1 and "replay differs from reviewed selection: libssl3t64" in result.stderr, (
             result.returncode, result.stdout, result.stderr, requests)
         expected = {url for row in inventory["objects"] if row["kind"] == "apt-metadata"
-                    for url in row["urls"] if "/dists/trixie" in url}
-        assert len(expected) == 6 and set(requests) == {(url, False) for url in expected}, requests
+                    for url in row["urls"] if "/dists/trixie" in url or "/dists/unstable" in url}
+        assert len(expected) == 8 and set(requests) == {(url, False) for url in expected}, requests
         assert not (work / "capsule.tar").exists()
 
 
@@ -137,7 +137,8 @@ def reject_reviewed_package_missing_from_plan() -> None:
 
 def regenerate_then_verify_in_another_directory() -> None:
     """A corrected inventory can be replayed from its new private directory."""
-    with fixture("replay-stale") as (work, inventory, args, env, requests, remote):
+    with fixture("replay-stale", rauc_source_version="1.15.2-2") as (
+            work, inventory, args, env, requests, remote):
         apt, method = apt_tools()
         cache = work / "public-index-cache"
         cache.mkdir()
@@ -146,7 +147,8 @@ def regenerate_then_verify_in_another_directory() -> None:
             if row["sha256"] == keyring:
                 row["path"] = keyring
             for url in row["urls"]:
-                if row["kind"] == "apt-metadata" and "/dists/trixie" in url:
+                if row["kind"] == "apt-metadata" and (
+                        "/dists/trixie" in url or "/dists/unstable" in url):
                     (cache / row["sha256"]).write_bytes(remote[url])
         source = work / "reviewed.json"
         source.write_text(json.dumps(inventory))
@@ -176,6 +178,53 @@ def regenerate_then_verify_in_another_directory() -> None:
             assert result.returncode == 0 and "2 Debian packages" in result.stdout, (
                 case, result.stdout, result.stderr)
             assert requests == [] and not verify_only.exists()
+
+
+def reject_stale_rauc_source_during_offline_repin() -> None:
+    """The binary solver can repair its closure, but cannot authorize stale Sources."""
+    with fixture("replay-stale", rauc_source_version="1.15.2-1") as (
+            work, inventory, args, env, requests, remote):
+        apt, method = apt_tools()
+        cache = work / "public-index-cache"
+        cache.mkdir()
+        public = ("debian-trixie", "debian-updates", "debian-security", "debian-source")
+        rows = {row["sha256"]: row for row in inventory["objects"]}
+        for name in public:
+            for kind in ("index", "inrelease"):
+                digest = inventory["repositories"][name][kind]
+                url, = rows[digest]["urls"]
+                (cache / digest).write_bytes(remote[url])
+        identity = args.index("--client-identity-config")
+        del args[identity:identity + 2]
+        result = run([*args, "--apt-get", str(apt), "--apt-file-method", str(method),
+                      "--replay-metadata", str(cache), "--write-replayed-inventory"], env)
+        assert result.returncode == 1 and "no unique rauc 1.15.2-2 in authenticated Sources" in result.stderr, (
+            result.returncode, result.stdout, result.stderr)
+        assert requests == [] and not (work / "capsule.tar").exists()
+
+
+def reject_binary_index_in_place_of_rauc_sources(*, offline: bool) -> None:
+    """A signed binary index is not RAUC source evidence for re-pin or seal."""
+    case = "replay-stale" if offline else "valid"
+    with fixture(case, require_client=False, rauc_source_version="") as (
+            work, inventory, args, env, requests, remote):
+        identity = args.index("--client-identity-config")
+        del args[identity:identity + 2]
+        if offline:
+            apt, method = apt_tools()
+            cache = work / "public-index-cache"
+            cache.mkdir()
+            for row in inventory["objects"]:
+                for url in row["urls"]:
+                    if row["kind"] == "apt-metadata" and "/dists/trixie" in url:
+                        (cache / row["sha256"]).write_bytes(remote[url])
+            args += ["--apt-get", str(apt), "--apt-file-method", str(method),
+                     "--replay-metadata", str(cache), "--write-replayed-inventory"]
+        result = run(args, env)
+        assert (result.returncode, result.stdout, result.stderr) == (
+            1, "", "capsule preparation rejected: Debian Sources policy differs from the RAUC pin\n"
+        ), (result.returncode, result.stdout, result.stderr)
+        assert requests == [] and not (work / "capsule.tar").exists()
 
 
 def runtime_rauc_replays_target_dependencies_not_the_archive_rauc(
@@ -216,13 +265,13 @@ def runtime_rauc_replays_target_dependencies_not_the_archive_rauc(
             (tree / "DEBIAN").mkdir(parents=True)
             (tree / "DEBIAN").chmod(0o755)
             (tree / "DEBIAN/control").write_text(
-                f"Package: {name}\nVersion: 1.15.2-1+ceralive.1\nArchitecture: {arch}\n"
+                f"Package: {name}\nVersion: 1.15.2-2+ceralive.1\nArchitecture: {arch}\n"
                 f"Maintainer: Fixture <test@example.invalid>\nDescription: fixture\nDepends: {depends}\n")
             output = work / f"{name}.deb"
             subprocess.run(["dpkg-deb", "--root-owner-group", "--build", str(tree), str(output)], check=True)
             built.append(output)
         apt, method = apt_tools()
-        plan = replay_runtime_rauc(indices, work, apt, method, status, tuple(built), "1.15.2-1+ceralive.1")
+        plan = replay_runtime_rauc(indices, work, apt, method, status, tuple(built), "1.15.2-2+ceralive.1")
         expected = {"libfdisk1": replace(primary, aliases=(fdisk.url,))}
         if requires_upgrade:
             expected[installed.name] = installed
@@ -230,7 +279,7 @@ def runtime_rauc_replays_target_dependencies_not_the_archive_rauc(
         if shared_pool_url:
             updates.write_text(stanza(replace(primary, sha256="f" * 64), f"Depends: libblkid1 (= {version})\n"))
             try:
-                replay_runtime_rauc(indices, work, apt, method, status, tuple(built), "1.15.2-1+ceralive.1")
+                replay_runtime_rauc(indices, work, apt, method, status, tuple(built), "1.15.2-2+ceralive.1")
             except StreamError as exc:
                 assert str(exc) == "ambiguous or invalid signed Debian package row"
             else:
@@ -256,7 +305,7 @@ def runtime_rauc_replays_target_dependencies_not_the_archive_rauc(
             replay_runtime_rauc(
                 [ReplayIndex("debian-trixie", main, "trixie", packages),
                  ReplayIndex("debian-security", secure, "trixie-security", security)],
-                work, apt, method, status, (built[0], built[1]), "1.15.2-1+ceralive.1")
+                work, apt, method, status, (built[0], built[1]), "1.15.2-2+ceralive.1")
         except StreamError as exc:
             assert "signed runtime archives disagree on package bytes: libfdisk1" in str(exc)
         else:
@@ -270,6 +319,9 @@ if __name__ == "__main__":
     reject_incomplete_trixie_binary_set_before_any_fetch()
     reject_reviewed_package_missing_from_plan()
     regenerate_then_verify_in_another_directory()
+    reject_stale_rauc_source_during_offline_repin()
+    reject_binary_index_in_place_of_rauc_sources(offline=True)
+    reject_binary_index_in_place_of_rauc_sources(offline=False)
     runtime_rauc_replays_target_dependencies_not_the_archive_rauc()
     runtime_rauc_replays_target_dependencies_not_the_archive_rauc(requires_upgrade=True)
     runtime_rauc_replays_target_dependencies_not_the_archive_rauc(shared_pool_url=True)

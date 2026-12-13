@@ -106,6 +106,39 @@ assert sorted(locked) == ["packaging", "setuptools", "setuptools-scm", "vcs-vers
 )
 PY
 
+python3 - "${PIPELINE_DIR}/.github/workflows/upstream-watch.yml" <<'PY'
+import sys
+from pathlib import Path
+import yaml
+
+watch = yaml.load(Path(sys.argv[1]).read_text(), Loader=yaml.BaseLoader)
+assert watch["permissions"] == {"contents": "read"}
+assert set(watch["on"]) == {"schedule", "workflow_dispatch"}
+assert watch["on"]["schedule"][0]["cron"].split()[2:] == ["*", "*", "*"], "watch must run daily"
+jobs = watch["jobs"]
+for scope in ("armbian", "other"):
+    observe = jobs[f"observe-{scope}"]
+    apply = jobs[f"reconcile-{scope}"]
+    assert "needs" not in observe and "if" not in observe
+    assert observe.get("permissions", watch["permissions"]) == {"contents": "read"}
+    assert apply["permissions"] == {"contents": "read", "issues": "write"}
+    assert apply["needs"] == f"observe-{scope}" and "if" not in apply
+    for job in (observe, apply):
+        get = [step for step in job["steps"] if step.get("uses", "").startswith("actions/checkout@")]
+        assert len(get) == 1 and get[0]["with"]["persist-credentials"] == "false"
+    steps = [step for step in apply["steps"] if "run" in step]
+    assert len(steps) == 1 and f"reconcile {scope}" in steps[0]["run"]
+    assert set(steps[0]["env"]) == {"GH_TOKEN", "GH_REPO", "OBSERVATION"}
+    assert f"needs.observe-{scope}.outputs" in steps[0]["env"]["OBSERVATION"]
+    script = "\n".join(step.get("run", "") for step in observe["steps"])
+    assert f"observe {scope}" in script
+    assert ("ci/kernel-runner/keyring.sh" in script) == (scope == "armbian")
+    assert ("APT_CLIENT_CRT_B64" in script) == (scope == "other")
+    assert ("APT_GPG_PUBLIC_B64" in script) == (scope == "other")
+    if scope == "armbian":
+        assert all(not step.get("env") for step in observe["steps"]), "Armbian observation needs no secrets"
+PY
+
 # Given the CI cache-miss RAUC source GET, when its curl command is inspected,
 # then SSL-read retry coverage must match the shipped build fetchers.
 awk '

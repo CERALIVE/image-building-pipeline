@@ -45,7 +45,8 @@ unusable built-in metadata keeps every candidate, and an orphan empty metadata
 file is not an inventory.
 Nested prefixes are independent candidates; preserved roots are rejected before
 any deletion, and Bluetooth closure checks remain mandatory. Missing `modinfo`
-declines the sweep; an empty family prefix list removes nothing.
+declines the sweep. A file-only policy uses the same proof and retention
+checks; only a policy with neither prefixes nor files skips the sweep.
 
 The RK3588 `7.2.0-ceralive9` source revision disables every excluded Kconfig
 symbol in the kernel fragment and adds each to the forbidden-symbol gate.

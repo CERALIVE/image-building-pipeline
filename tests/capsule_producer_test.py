@@ -33,7 +33,7 @@ from sealed_inputs_test import deb
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "ci/kernel-runner"))
-from image_capsule import unpack
+from image_capsule import Capsule, unpack
 from image_stream import Identity
 from image_stream import StreamError
 from image_transport import copy_local, identity_config
@@ -51,6 +51,18 @@ INVALID_ARTIFACT_STATUS = (
     ("kernel_floor", ("none", 0, "skipped-loca")),
     ("github_release_history", ("checked-remote", ["skipped-local"], "checked-local-snapsho")),
 )
+RAUC_SOURCES = "main/source/Sources.xz"
+RAUC_VERSION = "1.15.2-2"
+
+
+def rauc_source_fixture(version: str) -> tuple[str, bytes, bytes]:
+    filename = f"rauc_{version}.debian.tar.xz"
+    body = b"fixture Debian packaging"
+    url = "https://deb.debian.org/debian/pool/main/r/rauc/" + filename
+    stanza = (f"Package: rauc\nVersion: {version}\nDirectory: pool/main/r/rauc\n"
+              f"Files:\n {hashlib.md5(body).hexdigest()} {len(body)} {filename}\n"
+              f"Checksums-Sha256:\n {hashlib.sha256(body).hexdigest()} {len(body)} {filename}\n")
+    return url, body, stanza.encode()
 
 
 def test_candidate_sealing_binds_the_exact_private_producer_bundle() -> None:
@@ -123,15 +135,27 @@ def test_candidate_sealing_binds_the_exact_private_producer_bundle() -> None:
         keyring = object_row(b"keyring", "apt-metadata")
         builder = object_row(b"builder", "builder-image")
         archives, repositories = {}, {}
+        rauc_url, rauc_body, rauc_stanza = rauc_source_fixture(RAUC_VERSION)
+        rauc_digest = object_row(rauc_body, "pinned-source")
+        next(row for row in rows if row["sha256"] == rauc_digest)["urls"] = [rauc_url]
+        debian = "https://deb.debian.org/debian"
         for name, origin in (("firstparty", "https://apt.ceralive.tv"), ("bsp", "https://repo.example"),
-                             ("debian-source", "https://deb.debian.org/debian")):
-            base = origin + "/dists/stable" + ("/binary-arm64" if name == "firstparty" else "")
-            repo = {"origin": origin, "keyring": keyring, "fingerprints": ["A" * 40], "suite": "stable",
-                    "component": "main", "arch": "arm64", "index_path": "Packages.gz"}
+                             ("debian-source", debian), ("debian-trixie", debian),
+                             ("debian-updates", debian),
+                             ("debian-security", "https://deb.debian.org/debian-security")):
+            suites = {"debian-source": "unstable", "debian-trixie": "trixie",
+                      "debian-updates": "trixie-updates", "debian-security": "trixie-security"}
+            suite = suites.get(name, "stable")
+            index = (RAUC_SOURCES if name == "debian-source" else
+                     "main/binary-arm64/Packages.gz" if name in suites else "Packages.gz")
+            base = origin + "/dists/" + suite + ("/binary-arm64" if name == "firstparty" else "")
+            repo = {"origin": origin, "keyring": keyring, "fingerprints": ["A" * 40], "suite": suite,
+                    "component": "main", "arch": "arm64", "index_path": index}
             archives[name] = repo | {"max_age_seconds": 86400}
             repositories[name] = repo | {
                 "inrelease": object_row(name.encode() + b" release", "apt-metadata", base + "/InRelease"),
-                "index": object_row(name.encode() + b" index", "apt-metadata", base + "/Packages.gz"),
+                "index": object_row(lzma.compress(rauc_stanza) if name == "debian-source"
+                                    else name.encode() + b" index", "apt-metadata", base + "/" + index),
             }
         filename = "ceralive-device_1_arm64.deb"
         userspace = b"already authenticated userspace fixture"
@@ -146,7 +170,9 @@ def test_candidate_sealing_binds_the_exact_private_producer_bundle() -> None:
                                   "arch": "arm64", "sha256": package_digest}], field: {"bundle": bundle.name}}
         inventory, trust, output = (work / name for name in ("reviewed.json", "policy.json", "capsule.tar"))
         cli = ROOT / "ci/prepare-image-capsule.py"
-        argv = [str(cli), "--inventory", str(inventory), "--trust-policy", str(trust), "--output", str(output)]
+        argv = [str(cli), "--inventory", str(inventory), "--trust-policy", str(trust), "--output", str(output),
+                "--post-platform-status", str(work / "post-platform.status"),
+                "--runtime-rauc-debs", str(work / "rauc.deb"), str(work / "rauc-service.deb")]
         requests = []
 
         def fetch_bytes(url: str, target: Path, *_args: object) -> None:
@@ -156,10 +182,12 @@ def test_candidate_sealing_binds_the_exact_private_producer_bundle() -> None:
         def offline_shell(script: str, *_args: object) -> str:
             if "auth_lookup_package" in script:
                 return f"{filename}\t{package_digest}\t1\tarm64\t{len(userspace)}"
+            if "rauc_debian_source_lookup" in script:
+                return f"rauc_{RAUC_VERSION}.debian.tar.xz\t{rauc_digest}\t{len(rauc_body)}\tpool/main/r/rauc\n"
             assert "rauc_public_root_resolve" in script or "assert_deb_identity" in script
             return ""
 
-        def validity(directory: Path) -> tuple:
+        def validity(directory: Path, *, purpose: str | None = None) -> tuple:
             (directory / "metadata-validity.json").write_text("{}")
             return ()
 
@@ -171,6 +199,10 @@ def test_candidate_sealing_binds_the_exact_private_producer_bundle() -> None:
             stderr = io.StringIO()
             with patch.object(sys, "argv", argv), patch("image_transport.fetch", side_effect=fetch_bytes), \
                     patch("image_transport.shell", side_effect=offline_shell), \
+                    patch("image_sources.shell", side_effect=offline_shell), \
+                    patch("image_apt_replay.selected_pins", return_value={}), \
+                    patch("image_apt_replay.replay_selection", return_value={}), \
+                    patch("image_apt_replay.replay_runtime_rauc", return_value={}), \
                     patch.dict("image_transport.SEALED", {"mirror_validities": validity,
                                                          "decompress_index": lambda *_args: None}), \
                     redirect_stderr(stderr), redirect_stdout(io.StringIO()):
@@ -650,9 +682,9 @@ def assert_prefetch_mismatch(repository: str | None, role: str, label: str, *, s
                              ("bsp", "https://repo.example"),
                              ("debian-source", "https://deb.debian.org/debian"),
                              ("debian-security", "https://deb.debian.org/debian-security")):
-            suite = "stable-security" if name == "debian-security" else "stable"
+            suite = {"debian-security": "stable-security", "debian-source": "unstable"}.get(name, "stable")
             base = f"{origin}/dists/{suite}" + ("/binary-arm64" if name == "firstparty" else "")
-            index_path = "token-canary/Packages.gz"
+            index_path = RAUC_SOURCES if name == "debian-source" else "token-canary/Packages.gz"
             repo = {"origin": origin, "keyring": keyring, "fingerprints": ["A" * 40],
                     "suite": suite, "component": "main", "arch": "arm64", "index_path": index_path}
             policies[name] = repo | {"max_age_seconds": 86400}
@@ -751,7 +783,7 @@ def command(args: list[str], work: Path) -> bytes:
 
 @contextmanager
 def fixture(case: str = "valid", *, redirects: dict[str, tuple[int, str]] | None = None,
-            require_client: bool = True) -> Iterator[tuple]:
+            require_client: bool = True, rauc_source_version: str = RAUC_VERSION) -> Iterator[tuple]:
     with tempfile.TemporaryDirectory(prefix="capsule-producer-test-") as temporary:
         work = Path(temporary)
         work.chmod(0o700)
@@ -833,12 +865,19 @@ def fixture(case: str = "valid", *, redirects: dict[str, tuple[int, str]] | None
                             "debian-security": "trixie-security"}.get(name)
             if replay_suite:
                 suite = replay_suite
+            if name == "debian-source" and rauc_source_version:
+                suite = "unstable"
             base = origin + "/dists/" + suite
             if name == "firstparty":
                 base += "/binary-arm64"
             index_path = "Packages.gz" if name == "firstparty" else "main/binary-arm64/Packages.gz"
             index_bytes = b"Package: source-fixture\n"
-            if replay_suite:
+            if name == "debian-source" and rauc_source_version:
+                index_path = RAUC_SOURCES
+                url, body, index_bytes = rauc_source_fixture(rauc_source_version)
+                digest = store(body, "pinned-source")
+                next(row for row in objects if row["sha256"] == digest)["urls"] = [url]
+            elif replay_suite:
                 index_bytes = b""
                 debs = {
                     "debian-trixie": (("base-files", "1", "Essential: yes\nDepends: libssl3t64\n", True),
@@ -1298,9 +1337,7 @@ def test_bsp_redirect_chain_preserves_authenticated_bytes_and_logical_origin() -
         capsule, receipt = capsule_receipt(work, result.stdout.strip())
         assert receipt["transfers"] == expected
         assert json.loads((capsule.directory / "inventory.json").read_text())["repositories"] == reviewed["repositories"]
-        for row in capsule.objects:
-            for url in row.urls:
-                assert (capsule.directory / row.sha256).read_bytes() == remote[url]
+        assert_capsule_url_payloads(capsule, reviewed, remote)
         assert all(not authenticated for url, authenticated in requests
                    if not url.startswith("https://apt.ceralive.tv/"))
         assert not any("mirror-" in url for row in capsule.objects for url in row.urls)
@@ -1576,8 +1613,16 @@ def test_codename_path_accepts_original_signed_suite() -> None:
         assert {url for url, _authenticated in requests} == set(remote)
 
 
+def assert_capsule_url_payloads(capsule: Capsule, reviewed: dict, remote: dict[str, bytes]) -> None:
+    local = {obj["sha256"]: Path(obj["path"]) for obj in reviewed["objects"] if "path" in obj}
+    for row in capsule.objects:
+        for url in row.urls:
+            payload = local[row.sha256].read_bytes() if row.sha256 in local else remote[url]
+            assert (capsule.directory / row.sha256).read_bytes() == payload
+
+
 def test_xz_only_binary_indexes_seal_and_import_original_bytes() -> None:
-    with fixture("packages-xz") as (work, _reviewed, args, env, requests, remote):
+    with fixture("packages-xz") as (work, reviewed, args, env, requests, remote):
         result = run(args, env)
         assert result.returncode == 0, result.stderr
         capsule = unpack(work / "capsule.tar", work / "imported",
@@ -1594,9 +1639,7 @@ def test_xz_only_binary_indexes_seal_and_import_original_bytes() -> None:
         assert imported.returncode == 0, imported.stderr
         assert (work / "debs/ceralive-device_1.1_arm64.deb").read_bytes() == remote[
             "https://repo.example/ceralive-device_1.1_arm64.deb"]
-        for row in capsule.objects:
-            for url in row.urls:
-                assert (capsule.directory / row.sha256).read_bytes() == remote[url]
+        assert_capsule_url_payloads(capsule, reviewed, remote)
         assert {url for url, _authenticated in requests} == set(remote)
         assert ("https://deb.debian.org/debian/dists/stable-updates/main/binary-arm64/Packages.xz",
                 False) in requests
@@ -1668,9 +1711,7 @@ def test_cli_seals_original_bytes_and_importer_accepts_authenticated_closure() -
         assert {url for url, _authenticated in requests} == set(remote)
         assert all(authenticated == url.startswith("https://apt.ceralive.tv/")
                    for url, authenticated in requests)
-        for row in capsule.objects:
-            for url in row.urls:
-                assert (capsule.directory / row.sha256).read_bytes() == remote[url]
+        assert_capsule_url_payloads(capsule, reviewed, remote)
         shutil.copyfile(work / "policy.json", capsule.directory / "trust.json")
         importer_env = env | {"CERALIVE_SEALED_INPUTS": str(capsule.directory),
                               "CERALIVE_DEBCACHE": "0", "ARCH": "arm64",

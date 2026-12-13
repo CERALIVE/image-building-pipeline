@@ -541,9 +541,9 @@ setup_rtmp_gateway() {
 
   # Fetch the pinned tarball (or use a local one for offline verification).
   local local_tarball="${MEDIAMTX_LOCAL_TARBALL:-}"
-  if [[ -n "${CERALIVE_SEALED_MEDIAMTX_SHA256:-}" ]]; then
-    [[ "${CERALIVE_SEALED_MEDIAMTX_SHA256}" == "${expected}" ]] \
-      || { rm -rf "${tmpdir}"; die "sealed MediaMTX object differs from the public recipe pin"; }
+  if [[ "${CERALIVE_SEALED_APT:-0}" == 1 || -n "${CERALIVE_SEALED_MEDIAMTX_SHA256:-}" ]]; then
+    [[ "${CERALIVE_SEALED_MEDIAMTX_SHA256:-}" == "${expected}" ]] \
+      || { rm -rf "${tmpdir}"; die "sealed MediaMTX object is missing or differs from the public recipe pin"; }
     local_tarball="${CERALIVE_RUNTIME_SRC}/../.image-inputs/${CERALIVE_SEALED_MEDIAMTX_SHA256}"
   fi
   if [[ -n "${local_tarball}" ]]; then

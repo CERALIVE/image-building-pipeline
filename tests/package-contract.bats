@@ -859,8 +859,8 @@ PY
   [ "$output" = "$REPO_ROOT/versions.yaml" ]
 }
 
-@test "fetch-debs cerastream registry and both architectures select the preview-cleanup release" {
-  local expected_engine_version="2026.11.1"
+@test "fetch-debs cerastream registry and both architectures select the exact runtime release" {
+  local expected_engine_version="2026.11.2"
   local arch engine_version
 
   [ "$(get_pin cerastream)" = "v${expected_engine_version}" ]

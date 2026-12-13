@@ -223,8 +223,8 @@ def main(cancellation: Cancellation) -> int:
                 files.append({"path": destination, "permissions": "0755", "encoding": "b64",
                               "content": base64.b64encode((HERE / source).read_bytes()).decode()})
             if args.profile == "image":
-                # The installed mirror sources these helpers relative to itself.
-                for source in ("sealed-inputs.py", "fetch-debs-auth.sh", "fetch/index.sh"):
+                # The installed mirror and verifier use these repository helpers.
+                for source in ("sealed-inputs.py", "fetch-debs-auth.sh", "fetch/index.sh", "firmware_closure_paths.py"):
                     files.append({"path": "/usr/local/lib/ceralive-kernel-runner/" + source,
                                   "permissions": "0755", "encoding": "b64",
                                   "content": base64.b64encode((HERE.parents[1] / "lib" / source).read_bytes()).decode()})

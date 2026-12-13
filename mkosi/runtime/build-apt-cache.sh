@@ -113,6 +113,8 @@ runtime_build_apt_scope() {
     sealed_apt_sources "${proxy}/HTTPS///deb.debian.org" \
       >"${CERALIVE_BUILD_APT_DIR}/sources/ceralive-sealed.list" || return 1
     sealed_apt_config >>"${CERALIVE_BUILD_APT_DIR}/apt.conf" || return 1
+    # mkosi exports http_proxy to hooks; these remapped URLs already address the mirror.
+    printf 'Acquire::http::Proxy::127.0.0.1 "DIRECT";\n' >>"${CERALIVE_BUILD_APT_DIR}/apt.conf" || return 1
   else
     sed "s|https://deb.debian.org/|${proxy}/HTTPS///deb.debian.org/|g" \
       "${shipped}" >"${CERALIVE_BUILD_APT_DIR}/sources/debian.sources" || return 1

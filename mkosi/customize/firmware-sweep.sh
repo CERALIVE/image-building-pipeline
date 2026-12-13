@@ -137,11 +137,11 @@ firmware_sweep() {
   local fw="${root}/usr/lib/firmware"
   local -a candidates=() candidate_files=() preserved_roots=()
   read -r -a candidates <<<"${FIRMWARE_SWEEP_PREFIXES:-}"
-  if (( ${#candidates[@]} == 0 )); then
+  read -r -a candidate_files <<<"${FIRMWARE_SWEEP_FILES:-}"
+  if (( ${#candidates[@]} + ${#candidate_files[@]} == 0 )); then
     log "no sweep candidates for this family"
     return 0
   fi
-  read -r -a candidate_files <<<"${FIRMWARE_SWEEP_FILES:-}"
   read -r -a preserved_roots <<<"${FIRMWARE_PRESERVED_ROOTS:?firmware preserved roots are required}"
 
   local name preserved

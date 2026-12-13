@@ -28,7 +28,7 @@ just building the real upstream release.
   cross-verified against Debian's own `rauc_1.15.2.orig.tar.xz` pool copy —
   byte-identical.
 - **Debian packaging**: Debian **unstable**'s (`sid`) `debian/` directory for
-  source version `1.15.2-1`, fetched and gpgv-verified against the signed
+  source version `1.15.2-2`, fetched and gpgv-verified against the signed
   unstable `InRelease` -> `Sources` index chain (same discipline
   `lib/fetch/index.sh`/`lib/fetch-debs-auth.sh` already use elsewhere in this
   pipeline — `index_release_digest`, `auth_verify_release_to_file`). **Not**
@@ -38,19 +38,21 @@ just building the real upstream release.
   (`Reversed (or previously applied) patch detected` / hunk `FAILED` for each),
   exactly matching what trixie's own `series` file labels them ("fixes from
   upstream", "CVE backports"). Debian's own unstable maintainer independently
-  reached the same conclusion — unstable's series keeps only the two genuinely
-  Debian-specific patches (`disable-network-tests.patch`,
-  `install-wrapper-to-pkgdatadir.patch`), both of which apply CLEAN (zero fuzz)
-  against 1.15.2. Reusing unstable's real, unmodified packaging directory is
-  therefore MORE faithful to "reuse Debian's own recipe verbatim" than
+  reached the same conclusion in revision `-1`, retaining
+  `disable-network-tests.patch` and `install-wrapper-to-pkgdatadir.patch`.
+  Revision `-2` also carries an upstream OpenSSL 4.0 compatibility patch
+  and a SoftHSM test patch. It adds `Suggests: desync`, not a required runtime
+  dependency. Its new test-only build dependencies are excluded by the
+  `nocheck` build profile, which is set alongside `DEB_BUILD_OPTIONS=nocheck`.
+  Reusing unstable's unmodified packaging directory is more faithful than
   hand-patching trixie's onto the newer source would have been.
 - **Zero CeraLive patches** to either source. The only edit
   `lib/rauc-build/source.sh::rauc_assemble_source_tree` makes to the fetched
   `debian/` tree is a single `debian/changelog` entry recording the CeraLive
-  local-version build (`1.15.2-1+ceralive.1`) — the ordinary, unavoidable
+  local-version build (`1.15.2-2+ceralive.1`) — the ordinary, unavoidable
   mechanism any downstream rebuild of a Debian source package needs.
-- **Output**: `rauc_1.15.2-1+ceralive.1_<arch>.deb` (per-arch: `arm64` for
-  rk3588, `amd64` for x86_64) + `rauc-service_1.15.2-1+ceralive.1_all.deb`
+- **Output**: `rauc_1.15.2-2+ceralive.1_<arch>.deb` (per-arch: `arm64` for
+  rk3588, `amd64` for x86_64) + `rauc-service_1.15.2-2+ceralive.1_all.deb`
   (Architecture: all — confirmed against the real trixie/unstable source
   package: `Binary: rauc, rauc-service`, `Architecture: linux-any all`).
 

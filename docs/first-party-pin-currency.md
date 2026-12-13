@@ -346,7 +346,8 @@ not image qualification, kernel publication or a channel-pointer change.
 
 ## srtla and CeraUI pin receipt — 2026-11-12
 
-The image selects `srtla=4.2.0` with registry provenance `srtla.pin: v4.2.0`.
+At the time, the pipeline selected `srtla=4.2.0` with provenance `srtla.pin: v4.2.0`.
+See the [December 5 receipt](#cerastream-and-srtla-pin-receipt-2026-12-05) for the newer sender pin.
 The owner also selected stable CeraUI `v2026.11.2`, which changes the UI version
 baked into future images. Its tag points to
 `31b06d54ff2e338805d84602a292e9dc95d8de2e`; the release was published
@@ -374,7 +375,8 @@ installation and hardware were not checked for this combined pin change.
 ## CeraUI pin receipt (2026-11-22)
 
 **Superseded.** See the [November 28 receipt](#ceraui-and-cerastream-pin-receipt-2026-11-28)
-for the current `ceralive-device` and `cerastream` pins.
+for the CeraUI pin and the [December 5 receipt](#cerastream-and-srtla-pin-receipt-2026-12-05)
+for the newer engine pin.
 
 On November 22, the image selected stable [CeraUI v2026.11.4](https://github.com/CERALIVE/CeraUI/releases/tag/v2026.11.4),
 published 2026-11-22T21:12:28Z at tag commit
@@ -404,6 +406,9 @@ already on the base branch and unchanged by that pin.
 
 ## CeraUI and cerastream pin receipt (2026-11-28)
 
+The CeraUI pin is unchanged. The engine rows below are historical; see the
+[December 5 receipt](#cerastream-and-srtla-pin-receipt-2026-12-05) for the newer pin.
+
 The retained signed stable ARM64 index dated 2026-11-27 lists the new
 `ceralive-device` build but no longer lists
 `2026.11.4-20261122T210830.500ab9e`, blocking ROCK 5B+ Capsule 4.
@@ -432,6 +437,30 @@ uses `@ceralive/cerastream` 2026.11.4 (schema 0.26.0) and calls out
 for preview cleanup and journal severity. The engine retains IPC major 1
 and the existing native package dependencies. No kernel or platform pin
 changed. This verifies package selection, not a build, boot, or media test.
+
+## cerastream and srtla pin receipt (2026-12-05)
+
+The pipeline selects `cerastream=2026.11.2` and Rust sender `srtla=4.3.0`
+on amd64 and arm64, with provenance tags `v2026.11.2` and `v4.3.0`.
+The catalog is the byte-for-byte authenticated snapshot checked at
+`2026-12-05T16:56:42.427930+00:00`. Before the bump, it reported those two
+packages stale on both architectures and in the provenance registry. Other
+package and provenance pins, including CeraUI `v2026.11.7`, did not change.
+
+The successful stable APT Reindex runs for [cerastream (November 29)](https://github.com/CERALIVE/apt-worker/actions/runs/46300256438)
+and [srtla (November 30)](https://github.com/CERALIVE/apt-worker/actions/runs/46459301985)
+verified the served archives and stable index signatures for both architectures.
+
+| Package | Architecture | Exact Debian version | Publisher-verified served SHA-256 |
+|---|---|---|---|
+| `cerastream` | arm64 | `2026.11.2` | `560afee545a3803703235eb8e692a13a4d8b885a99d1174bb94aa7e2b54fd712` |
+| `cerastream` | amd64 | `2026.11.2` | `e22d636e0a2ae56f7093c81f838c45b48a369fe49b89292464b2f4c7c067f546` |
+| `srtla` | arm64 | `4.3.0` | `2abf3b078212b4c0e03231d51eac38bc835768c00de218d4870c061a3e1917fe` |
+| `srtla` | amd64 | `4.3.0` | `8dd6480f574c6fe5befa49badd4b39b6472c3396d382b76db9de2888469778e8` |
+
+These dated publisher receipts are not an independent read of the live APT
+index. No package was installed, no image was built or published, and the
+combined runtime was not tested on hardware.
 
 ## Intentional rollback
 

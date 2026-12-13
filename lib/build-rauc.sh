@@ -12,8 +12,8 @@
 # WHAT THIS BUILDS: upstream RAUC v1.15.2 (GitHub release source tarball,
 # static SHA-256 pin) packaged with Debian unstable's OWN, byte-unmodified
 # `debian/` directory (gpgv-verified against the signed InRelease/Sources
-# chain), producing `rauc_1.15.2-1+ceralive.1_<arch>.deb` +
-# `rauc-service_1.15.2-1+ceralive.1_all.deb`. See
+# chain), producing `rauc_1.15.2-2+ceralive.1_<arch>.deb` +
+# `rauc-service_1.15.2-2+ceralive.1_all.deb`. See
 # manifests/rauc-deb-versions.txt for the full pin rationale, including WHY
 # Debian unstable's packaging is used rather than trixie's own (empirically
 # verified: four of trixie's six patches are already incorporated upstream in
@@ -181,15 +181,9 @@ main() {
     "${tag}" \
     bash -euo pipefail -c '
       export DEBIAN_FRONTEND=noninteractive
-      # nocheck: several of RAUC upstream own test-suite cases need a
-      # privileged loop/dm-verity device (test/dm.c, test/bundle.c) this
-      # ordinary (non --privileged) builder container does not grant, matching
-      # exactly the <!nocheck> annotation already on dbus/e2fsprogs/fakeroot/
-      # faketime/opensc*/softhsm2/squashfs-tools in the source packages own
-      # debian/control Build-Depends -- this is the documented, standard
-      # dpkg-buildpackage mechanism those annotations exist for, not a
-      # CeraLive-specific build-recipe edit.
-      DEB_BUILD_OPTIONS=nocheck dpkg-buildpackage -us -uc -b
+      # The builder lacks privileged loop/dm-verity devices. Skip test
+      # execution and activate the matching <!nocheck> dependency profile.
+      DEB_BUILD_OPTIONS=nocheck DEB_BUILD_PROFILES=nocheck dpkg-buildpackage -us -uc -b
       cp ../rauc_*.deb ../rauc-service_*.deb /out/
       chown -R "${HOST_UID}:${HOST_GID}" /build/rauc /out
     ' \

@@ -27,7 +27,7 @@
 #      hand-vendored SHA. See lib/rauc-build/source.sh for the verification chain.
 #
 # DEBIAN SUITE CHOICE: `unstable`, not `trixie`. Both trixie (1.13-3+deb13u1) and
-# unstable (1.15.2-1) carry a real, signed, gpgv-verifiable `debian/` packaging
+# unstable (1.15.2-2) carry a real, signed, gpgv-verifiable `debian/` packaging
 # directory for a `rauc` source package — but only unstable's is ALREADY packaged
 # for the exact upstream 1.15.2 the ruling selected. Bumping trixie's own
 # debian/patches/series onto 1.15.2 source was tried and rejected with EVIDENCE,
@@ -42,7 +42,8 @@
 # independently reached the identical conclusion and already dropped exactly
 # those four patches, keeping only the two genuinely Debian-specific ones
 # (disable-network-tests.patch, install-wrapper-to-pkgdatadir.patch — both apply
-# CLEAN, zero fuzz, against 1.15.2). Reusing unstable's real, unmodified `debian/`
+# CLEAN, zero fuzz, against 1.15.2). Revision -2 adds OpenSSL 4.0 compatibility
+# and a SoftHSM test patch. Reusing unstable's real, unmodified `debian/`
 # directory verbatim is therefore MORE faithful to "reuse Debian's own packaging
 # recipe verbatim... do not hand-write" than hand-editing trixie's series myself
 # would have been — it is Debian's own packaging for EXACTLY this version, not a
@@ -74,9 +75,9 @@ UPSTREAM_SHA256=127a24cde208c65b837ae978c695a00730f1094ee8b6c7d48cf58ef846eae340
 # provenance than either alone.
 
 DEBIAN_SUITE=unstable
-DEBIAN_SOURCE_VERSION=1.15.2-1
+DEBIAN_SOURCE_VERSION=1.15.2-2
 DEBIAN_COMPONENT=main
-DEBIAN_DEBIAN_TAR_FILENAME=rauc_1.15.2-1.debian.tar.xz
+DEBIAN_DEBIAN_TAR_FILENAME=rauc_1.15.2-2.debian.tar.xz
 
 # The Debian archive automatic signing keys that ACTUALLY (jointly) sign the
 # unstable InRelease today — verified empirically with gpgv, not assumed: Debian

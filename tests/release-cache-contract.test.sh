@@ -75,39 +75,57 @@ assert steps.index(version_step) < next(
     i for i, s in enumerate(steps) if s.get("name") == "Materialize release trust inputs"
 )
 repo = workflow_path.resolve().parents[2]
-equality = next(s for s in steps if s.get("name") == "Require build steps identical to master")
 checkout = next(s for s in steps if s.get("uses") == "actions/checkout@v7")
 assert checkout["with"]["fetch-depth"] == "0"
-assert steps.index(equality) == steps.index(checkout) + 1
+equality = steps[steps.index(checkout) + 1]
 with tempfile.TemporaryDirectory() as scratch:
     source = Path(scratch) / ".github/workflows/release-candidate-build.yml"
     source.parent.mkdir(parents=True)
     source.write_text(workflow_path.read_text())
     git_env = {**os.environ, "GIT_MASTER": "1"}
-    for args in (["init", "-q"], ["add", "."],
-                 ["-c", "user.name=Contract", "-c", "user.email=contract@example.invalid",
-                  "commit", "-qm", "candidate"]):
-        subprocess.run(["git", *args], cwd=scratch, env=git_env, check=True, timeout=10)
-    sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=scratch,
-                                  env=git_env, text=True).strip()
-    subprocess.run(["git", "update-ref", "refs/remotes/origin/master", sha],
-                   cwd=scratch, env=git_env, check=True, timeout=10)
-    for changed, expected in ((False, 0), (True, 1)):
-        if changed:
-            source.write_text(source.read_text() + "\n# later master build change\n")
-            subprocess.run(["git", "add", "."], cwd=scratch, env=git_env, check=True, timeout=10)
-            subprocess.run(["git", "-c", "user.name=Contract",
-                            "-c", "user.email=contract@example.invalid", "commit", "-qm", "changed"],
-                           cwd=scratch, env=git_env, check=True, timeout=10)
-            subprocess.run(["git", "update-ref", "refs/remotes/origin/master", "HEAD"],
-                           cwd=scratch, env=git_env, check=True, timeout=10)
+
+    def git(*args: str) -> str:
+        return subprocess.run(
+            ["git", *args], cwd=scratch, env=git_env, check=True, capture_output=True,
+            text=True, timeout=10,
+        ).stdout.strip()
+
+    def commit(message: str) -> str:
+        git("add", "--", str(source))
+        git("-c", "user.name=Contract", "-c", "user.email=contract@example.invalid",
+            "commit", "-qm", message)
+        return git("rev-parse", "HEAD")
+
+    git("init", "-q")
+    original = commit("workflow selected by Actions")
+    git("update-ref", "refs/remotes/origin/master", original)
+    source.write_text(source.read_text() + "\n# later master build change\n")
+    advanced = commit("master after runner queueing")
+    source.unlink()
+    no_workflow = commit("no reusable workflow")
+
+    for label, caller_sha, job_sha, master, expected in (
+        ("unchanged", original, original, original, 0),
+        ("master advanced; matching proof", original, original, advanced, 0),
+        ("master advanced; mismatched proof", advanced, original, advanced, 1),
+        ("tag chose a new recipe", original, advanced, advanced, 1),
+        ("no selected revision", original, "", original, 1),
+        ("selected revision not a SHA", original, "origin/master", original, 1),
+        ("unavailable revision", original, "1" * 40, original, 1),
+        ("absent workflow at both revisions", no_workflow, no_workflow, no_workflow, 1),
+    ):
+        git("update-ref", "refs/remotes/origin/master", master)
+        step_env = {
+            name: job_sha if expr == "${{ job.workflow_sha }}" else expr
+            for name, expr in equality.get("env", {}).items()
+        }
         result = subprocess.run(["bash", "-c", equality["run"]], cwd=scratch,
-                                env={**git_env, "GITHUB_SHA": sha},
+                                env={**git_env, **step_env, "GITHUB_SHA": caller_sha},
                                 capture_output=True, text=True, timeout=10)
-        assert result.returncode == expected, result
-        if changed:
+        assert result.returncode == expected, (label, result)
+        if label in ("master advanced; mismatched proof", "tag chose a new recipe"):
             assert "re-prove on a new release/** branch" in result.stdout, result
-        print(f"master equality: changed={changed} exit={result.returncode}")
+        print(f"workflow equality: {label}: exit={result.returncode}")
 with tempfile.TemporaryDirectory() as tmp:
     output = Path(tmp) / "env"
     for ref, supplied, expected in (

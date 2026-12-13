@@ -156,10 +156,13 @@ for path in files:
                 fail(location, 2, "pull_request cannot call a reusable workflow")
             if any(SECRET.search(value) for value in strings([shared, job])):
                 fail(location, 2, "pull_request cannot reference secrets")
-            for scope in (workflow, job):
-                if not permissions_readonly(scope.get("permissions", {})):
-                    fail(location, 2, "pull_request permissions allow only contents: read "
-                         "and pull-requests: read; id-token is forbidden")
+            permissions = [scope["permissions"] for scope in (workflow, job)
+                           if "permissions" in scope]
+            if not permissions:
+                fail(location, 2, "pull_request permissions must be explicit at workflow or job level")
+            elif not all(permissions_readonly(value) for value in permissions):
+                fail(location, 2, "pull_request permissions allow only contents: read "
+                     "and pull-requests: read; id-token is forbidden")
         if "runs-on" in job:
             if path.name == "release.yml":
                 fail(location, 6, "release.yml must call the master reusable build without runs-on")
@@ -233,6 +236,35 @@ if not errors and not os.environ.get("WORKFLOWS_DIR"):
                      f"expected job shellcheck rejection with exit 1; got {check.returncode}")
             else:
                 print(f"secrets regression {name}: rule 2, job shellcheck, exit 1")
+
+        Path(scratch, "secrets.yml").unlink()
+        for label, workflow_permissions, job_permissions, expected in (
+            ("omitted", "", "", 1),
+            ("workflow empty", "permissions: {}\n", "", 0),
+            ("workflow read", "permissions: {contents: read}\n", "", 0),
+            ("job empty", "", "    permissions: {}\n", 0),
+            ("job read", "", "    permissions: {pull-requests: read}\n", 0),
+            ("job write", "permissions: {contents: read}\n", "    permissions: {contents: write}\n", 1),
+            ("job null", "permissions: {contents: read}\n", "    permissions: null\n", 1),
+            ("workflow write", "permissions: {contents: write}\n", "    permissions: {}\n", 1),
+        ):
+            Path(scratch, "permissions.yml").write_text(
+                f"on: pull_request\n{workflow_permissions}jobs:\n"
+                f"  checks:\n    runs-on: ubuntu-latest\n{job_permissions}"
+                "    steps:\n      - run: echo checked\n"
+            )
+            check = subprocess.run(
+                ["bash", script], env={**os.environ, "WORKFLOWS_DIR": scratch},
+                capture_output=True, text=True, timeout=10, check=False,
+            )
+            diagnostic = "permissions.yml job checks: rule 2: pull_request permissions"
+            if (check.returncode != expected or
+                    (expected and diagnostic not in check.stderr) or
+                    (not expected and "contract: PASS" not in check.stdout)):
+                fail(f"permissions regression {label}", 2,
+                     f"expected exit {expected}, got {check.returncode}: {check.stderr.strip()}")
+            else:
+                print(f"permissions regression {label}: exit {expected}")
 
 for error in errors:
     print(error, file=sys.stderr)

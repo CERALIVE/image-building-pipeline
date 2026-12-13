@@ -1,6 +1,8 @@
 [Unit]
 Description=CeraLive first-boot captive-portal listener (192.168.42.1:80)
 Documentation=file:///usr/local/sbin/ceralive-portal
+# When the manual provision stop queues both jobs, close port 80 before CeraUI starts.
+Before=ceralive.service
 # Lifecycle is driven IMPERATIVELY by ceralive-provision (start on AP bring-up, stop on
 # teardown) — there is deliberately NO [Install] section, so the socket is never enabled
 # and never binds port 80 outside provisioning mode (where CeraUI owns 80).

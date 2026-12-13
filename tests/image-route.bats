@@ -44,6 +44,12 @@
   [ "$status" -eq 0 ]
 }
 
+@test "stock firmware sweep output preserves pinned master receipt verdicts" {
+  run python3 "${BATS_TEST_DIRNAME}/firmware_receipt_parity_test.py"
+  printf '%s\n' "$output"
+  [ "$status" -eq 0 ]
+}
+
 @test "image profile lifecycle uses Python stand-ins, never QEMU" {
   run python3 "${BATS_TEST_DIRNAME}/image_profile_test.py" --lifecycle
   printf '%s\n' "$output"

@@ -241,12 +241,25 @@ uses the `release` environment. Nested `release/a/b` names match the trigger;
 there is no build environment branch policy restricting them.
 
 Immediately after the full-history checkout, the build compares
-`.github/workflows/release-candidate-build.yml` at `GITHUB_SHA` with
-`origin/master`. Different bytes fail before the build. Any later change to
-that file on master invalidates an untagged release branch's proof: create a
-new release branch at the updated commit, build and hand-test again, then tag
-that proven commit. This keeps tag execution on the same build steps proven
-on the release branch even though the reusable workflow is read from master.
+`.github/workflows/release-candidate-build.yml` at `GITHUB_SHA` with the
+immutable `job.workflow_sha` that GitHub selected for the running job. A
+missing revision or file, or different bytes, fails before the build. The
+step logs the checked workflow SHA. Both the release-branch and tag builds
+must match the workflow recorded in the same source commit; a newer master
+commit is harmless if those workflow bytes are unchanged. If they differ, or
+the prior untagged proof used the old checkout-time master comparison, create
+a new release branch at the updated commit, build and hand-test again, then
+tag that proven commit.
+
+PR CI does not run the protected candidate job and cannot prove that GitHub
+populates `job.workflow_sha` there. On the first owner-authorized `release/**`
+push after the fix lands on master, check attempt 1 of `Release candidate
+build` at the intended source SHA. For both board jobs, record the run ID,
+source SHA and the same nonempty 40-hex SHA from `Verified reusable build
+workflow at …` in the successful proof step. This is evidence from the
+actual candidate jobs, not from a separate probe. If either proof step is
+absent or fails, stop before tagging or publishing. Resolve the identity
+failure and prove a new release branch; do not substitute `origin/master`.
 
 There is no version-bump automation in this repo. Section 1 defines the OS CalVer
 input and tag rule; the resulting rootfs stamp is distinct from the bundle's
@@ -279,10 +292,12 @@ versions are published and served on stable. That image pin selected
 repo-local registry. Both release downloads matched their SHA-256 sidecars;
 both bench boards installed the arm64 release through the product.
 
-The current image pins select stable CeraUI **v2026.11.7** and its companion
-cerastream **v2026.11.1**. Their exact Debian versions and signed stable APT
-evidence are in the
-[pin receipt](first-party-pin-currency.md#ceraui-and-cerastream-pin-receipt-2026-11-28).
+The stable CeraUI pin remains **v2026.11.7**. Its exact Debian versions and
+signed stable APT evidence are in the
+[November 28 pin receipt](first-party-pin-currency.md#ceraui-and-cerastream-pin-receipt-2026-11-28).
+The runtime pins are now cerastream **v2026.11.2** and Rust sender srtla
+**v4.3.0**. Their exact Debian versions and dated publisher evidence are in the
+[December 5 pin receipt](first-party-pin-currency.md#cerastream-and-srtla-pin-receipt-2026-12-05).
 Pinning is not image qualification or OS stable/beta authorization; OS
 2026.10.97 remains private-drill only and channel pointers are unchanged.
 
@@ -624,8 +639,8 @@ be valid before package download begins.
 
 ### Armbian BSP package pin promotion
 
-Family manifests choose the required BSP package names. Production resolves those
-names only through the exact Debian versions in
+For image builds, family manifests choose the required BSP package names. The
+image lane resolves those names only through the exact Debian versions in
 `manifests/armbian-bsp-deb-versions.txt`; it never asks apt for an unqualified
 latest package. Both fetch paths verify the dual-signed `InRelease` and require
 the configured suite, `main` component, and architecture. The curl path also
@@ -633,20 +648,95 @@ verifies the signed `Packages.gz` digest and preflights the complete exact set
 before downloading. Each downloaded package is then checked against its
 signed-index SHA-256 and its Debian control package/version/architecture.
 
-To promote a BSP version:
+Native APT, curl and sealed image BSP builds cross-check the firmware version
+in the pin list against `manifests/armbian-firmware-content.json` before
+downloading or staging the archive. The kernel-only lane takes the
+version from that JSON without consulting the BSP pin list. It still validates
+the JSON and checks authenticated metadata and staged archive identity, hash,
+and sizes. `lib/kernel/only.sh` is a released-kernel fingerprint input; adding
+the pin-list cross-check there requires the next owner-approved kernel release.
 
-1. Fetch the live official `InRelease` and `Packages.gz` from
-   `https://apt.armbian.com` using the exact two-key procedure above.
-2. Verify suite/component/architecture identity and confirm one compatible
-   (`arm64` or `all`) record, including SHA-256, for every required exact package.
-   Do not promote a partial set or use an unsigned mirror or HTTP status alone.
-3. Review the package contents and hardware implications. Update
-   `armbian-bsp-deb-versions.txt`; when the kernel changes, update
-   `manifests/bsp-baseline.json` to the reviewed version and content hash in the
-   same change.
-4. Run `tests/bsp-package-resolution.test.sh`, `run-tests`, an authenticated
-   live BSP fetch, and a hand-test of the candidate on real hardware before shipping
-   a new immutable tag.
+For an owner-approved review, retain the original official `InRelease` and
+`Packages.gz`, the old `.deb` files for replacements without a waiver, and the new `.deb`
+files for the entire proposed set, including unchanged tracks. Store each archive
+as `<signed-sha256>.deb` in its lane's input directory. Supply
+the independently approved SHA-256 of the binary public keyring; the command
+checks the exact build signers, Release identity and date, and signed index size
+and digest. A retained baseline past its freshness window requires the recorded
+`--old-observed-at` timestamp at which it was authenticated, with an explicit
+UTC offset. This does not extend freshness or authorize replay for builds.
+
+```bash
+inputs=(
+  --base "$reviewed_base_sha"
+  --keyring "$public_keyring" --keyring-sha256 "$approved_keyring_sha256"
+  --snapshot "$new_snapshot_dir" --old-snapshot "$old_snapshot_dir"
+  --old-debs "$verified_old_deb_dir" --new-debs "$verified_new_deb_dir"
+  --replace "armbian-firmware-full=$reviewed_firmware_version"
+)
+# Add one --replace 'package=version' for each other reviewed change.
+python3 ci/armbian-bsp-pin-diff.py propose "${inputs[@]}" --output "$scratch/proposal"
+# After a human copies the reviewed outputs to a separate candidate checkout:
+python3 ci/armbian-bsp-pin-diff.py check "${inputs[@]}" --output "$scratch/proposal" \
+  --manifests "$candidate_checkout/manifests"
+```
+
+The tool has no network, apply, build or publish mode. Use a new output directory
+outside Git checkouts, or omit `--output` in `propose` for JSON on stdout and
+use a scratch location outside any checkout. Pass only a trusted reviewed
+commit: the resolver and its board and family inputs come from `--base`. The
+tool proposes the three manifests and `review.json` only after verifying every
+archive in the proposed set, including untouched `edge-test` pins. An unchanged
+firmware archive or bootloader blob must still match its committed pin.
+`check` requires both the saved proposal directory and the actual candidate
+Git worktree's tracked `manifests/` directory. Copy only the three pin files
+into the candidate; keep `review.json` in the separate proposal bundle.
+A missing or stale file, a proposal directory passed as the candidate, or a
+linked candidate manifest fails.
+
+On 2026-12-02 the owner approved a baseline waiver for the test-only ROCK 5B+
+`edge-test` vendor U-Boot, which never ships. The signed `26.8.3` archive body
+was unavailable, so no old/new content diff was possible. For this refresh,
+pass `--waive-baseline linux-u-boot-rock-5b-plus-vendor=df85b2ee7d5359adf6fbfae39aa25b0dad266829f4a0c997939e00fa56abbde4`
+to both `propose` and `check`.
+
+On 2026-12-08, after Armbian removed more archives, the owner approved the same
+waiver for two test-only vendor U-Boot baselines: ROCK 5B+ `26.11.4` and Orange
+Pi 5 Plus `26.8.3`. Pass one `--waive-baseline` per replaced package.
+
+Keep each `WAIVED` record in `review.json` and disclose it in the PR. The exact
+old signed row and the new signed archive, bootloader layout and member identity
+are still required. Both commands require the exact
+[committed approval records](../manifests/armbian-baseline-waivers.json), a list
+with one record per waived baseline; `check` also requires the same list in the
+candidate commit. A `default` or
+`edge` consumer rules out a waiver, as does finding the old signed size and
+digest under any filename in either supplied archive directory.
+Use dedicated archive directories with no symlinks in their paths or contents.
+The scan rejects inputs exceeding 4096 entries or 64 MiB hashed across both
+directories.
+Because the approval record lives in the same repository as the change it
+authorizes, the tool can check that the record is consistent, not that the
+owner approved it. Changes to `manifests/armbian-baseline-waivers.json` require
+the owner's explicit review, and every PR that touches the file must quote
+its diff in the PR body. Shipping tracks (`default` and `edge`) can never be
+waived, regardless of what the record says; the real gate for record changes
+is the owner's merge approval because the repository has no CODEOWNERS and
+`master` requires no approving reviews.
+
+Review bootloader layout, FIT contents and provenance, and firmware retention and
+compatibility before adopting the proposed files. The tool does not update the
+kernel-only `manifests/bsp-baseline.json`. Run `run-tests`, separately verify the
+live authenticated fetch, measure both production images and populated slots,
+and verify the candidate boot and affected radios on real hardware before
+shipping. Retain the authenticated inputs for the next review.
+
+The daily and manually runnable upstream watch only reconciles issues. Armbian
+has a separate observation and `armbian-*` reconciliation scope. It uses the
+existing digest-pinned public key material from `ci/kernel-runner/keyring.sh`
+without secrets. Failed transport, authentication or parsing leaves existing issues open. Firmware archive
+re-spins can be detected from the content pin; the index alone cannot confirm
+U-Boot member identity or `.deb` availability.
 
 If a tagged candidate fails, merge the fix and follow the §2 repair procedure:
 prove the exact merge SHA with an untagged `release/**` production candidate and

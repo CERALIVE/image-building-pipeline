@@ -86,7 +86,7 @@ tests/kernel-artifact-reuse.test.sh	shell	integration	default-shell	authenticate
 tests/lib/kernel-release-fixtures.sh	helper	support	invoked-by-suite	offline kernel release metadata, package, git history and compiler-boundary fixtures
 tests/lib/clear-workflow-env.sh	helper	support	invoked-by-suite	clear ambient GitHub Actions and runner context before defining offline scenarios
 tests/lib/pipewire-clock-contract.py	tool	support	invoked-by-suite	PipeWire clock contract checker invoked by runtime-services.bats
-tests/fixtures/kernel-firmware-v7.2.json	fixture	support	not-executed	real pinned v7.2 module metadata and full-firmware 26.8.3 file inventory, no blobs
+tests/fixtures/kernel-firmware-v7.2.json	fixture	support	not-executed	real pinned v7.2 module metadata and authenticated full-firmware namespace, no blobs
 tests/lib/kernel-boot-fixtures.bash	helper	support	invoked-by-suite	offline dpkg-deb and tree-manifest fixtures for kernel-boot-staging.bats
 tests/kernel-config-fragment.bats	bats	unit	default-bats	Kconfig fragment survival gate and required/forbidden symbol manifests
 tests/kernel-build-resilience.bats	bats	unit	default-bats	pinned-fetch retry, pin-mismatch never retried, memory-derived make -j
@@ -106,9 +106,11 @@ tests/fetch-retry-flags.test.sh	shell	unit	default-shell	all build curl retry fl
 tests/fetch-debs-apt-sandbox.test.sh	shell	integration	default-shell	real apt-get against a signed fixture repo, privileged and unprivileged
 tests/debcache.test.sh	shell	integration	default-shell	verified .deb cache: hit/miss/corrupt/eviction plus live concurrency legs
 tests/packages-lock.test.sh	shell	integration	default-shell	verified apt/fetch/generated receipts, source-built kernel and unaccounted-package refusal
+tests/packages-lock-capture.test.sh	shell	integration	default-shell	mkosi Debian receipt parity, fail-closed lookup and bounded index scans
 tests/bsp-auth-contract.test.sh	shell	integration	default-shell	Armbian archive-key set, InRelease identity, per-package SHA-256
-tests/firmware-content.test.sh	shell	unit	default-shell	strict full-firmware archive pin and authenticated-index lockstep
+tests/firmware-content.test.sh	shell	unit	default-shell	strict firmware pin, authenticated-index lockstep and kernel-only no-spec calls
 tests/bsp-package-resolution.test.sh	shell	unit	default-shell	exact BSP package/version resolution and fail-closed misses
+tests/armbian-bsp-pin-diff.test.sh	shell	unit	default-shell	offline signed Armbian pin proposal and byte-exact review check
 tests/rauc-pki-contract.test.sh	shell	unit	default-shell	signer root/chain/leaf and baked keyring must agree
 tests/rauc-source-fetch.test.sh	shell	unit	default-shell	offline exit-56 retries for all RAUC source fetches, bounded exhaustion and digest refusal
 tests/rauc-transition-contract.test.sh	shell	unit	default-shell	verity migration retains compatible, signing chain, and six RAUC writer invariants

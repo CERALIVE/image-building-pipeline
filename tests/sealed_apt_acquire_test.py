@@ -45,10 +45,11 @@ def mirror(objects: dict[str, bytes]) -> Iterator[tuple[int, list[str], list[str
             if path.startswith("/HTTPS///deb.debian.org/"):
                 path = path.removeprefix("/HTTPS///deb.debian.org")
             requested.append(path)
-            if path not in objects or uri.query or uri.netloc not in ("", "deb.debian.org"):
-                misses.append(path)
+            invalid = uri.query or uri.netloc not in ("", "deb.debian.org")
+            if invalid or path not in objects:
+                misses.append(self.path)
             if misses:
-                self.send_error(404)
+                self.send_error(400 if invalid else 404)
                 return
             body = objects[path]
             self.send_response(200)
@@ -221,6 +222,12 @@ def run_case(work: Path, mode: str, case: str, keyring: Path,
     if mode == "sandbox":
         sources += f"deb [trusted=yes] file://{local} ./\n"
     with mirror(available) as (port, requested, misses):
+        proxy = f"http://127.0.0.1:{port}"
+        # mkosi configures its package-manager sandbox and also exports proxy
+        # variables to chrooted hooks. Do not supply a loopback bypass here:
+        # runtime must set it in the production APT_CONFIG.
+        if mode == "sandbox":
+            config += f'Acquire::http::Proxy "{proxy}";\nAcquire::https::Proxy "{proxy}";\n'
         src_path.write_text(sources.replace(":3142/", f":{port}/").replace(
             "/usr/share/keyrings/debian-archive-keyring.gpg", str(keyring)
         ))
@@ -237,13 +244,12 @@ Dir::Cache::srcpkgcache "";
 Dir::Bin::Methods "{os.environ.get('SEALED_APT_METHODS', '/usr/lib/apt/methods')}";
 APT::Architecture "arm64";
 APT::Sandbox::User "{pwd.getpwuid(os.getuid()).pw_name}";
-Acquire::http::Proxy "http://127.0.0.1:{port}";
-Acquire::http::Proxy::127.0.0.1 "DIRECT";
-Acquire::https::Proxy "http://127.0.0.1:{port}";
 Acquire::Retries "0";
 """)
         env = {key: value for key, value in os.environ.items() if not key.lower().endswith("_proxy")}
         env["APT_CONFIG"] = str(config_path)
+        if mode == "runtime":
+            env.update(http_proxy=proxy, https_proxy=proxy, HTTP_PROXY=proxy, HTTPS_PROXY=proxy)
         apt = os.environ.get("SEALED_APT_GET", "apt-get")
         if case == "valid":
             dumped = subprocess.run(
@@ -261,7 +267,7 @@ Acquire::Retries "0";
                 assert 'Acquire::GzipIndexes "true";' in dumped, dumped
         completed = subprocess.run([apt, "update"], env=env, capture_output=True, text=True, timeout=20)
         if case in ("warm", "pdiffs"):
-            assert completed.returncode == 0, completed.stderr
+            assert completed.returncode == 0, (misses, completed.stderr)
             if case == "pdiffs":
                 src_path.write_text(src_path.read_text().replace("pdiffs=no", "pdiffs=yes"))
             available.update(changed)
@@ -272,7 +278,7 @@ Acquire::Retries "0";
             assert (completed.returncode == 0) == (case == "warm"), completed.stderr
             return
         if case in ("valid", "missing-payload"):
-            assert completed.returncode == 0, completed.stderr
+            assert completed.returncode == 0, (misses, completed.stderr)
             assert set(requested) == objects.keys() and not misses, requested
             if mode == "runtime":
                 assert len(list((work / "lists").glob("*_Packages.lz4"))) == len(SUITES)

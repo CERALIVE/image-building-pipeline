@@ -671,8 +671,12 @@ determine current runlevel`, `dir not exist`).
 
 ## Image Size Gate
 
-**Current RK3588 policy:** exact-version and archive-content-pinned
-`armbian-firmware-full=26.8.3` replaces the trimmed package. Both RK3588 content
+**Current RK3588 policy:** `armbian-firmware-full` replaces the trimmed package.
+For image builds, the [BSP pin list](manifests/armbian-bsp-deb-versions.txt)
+selects its exact version and the [content pin](manifests/armbian-firmware-content.json)
+binds the archive bytes. Kernel-only builds take the version from the content
+pin instead. Use [`ci/armbian-bsp-pin-diff.py`](docs/RELEASE-PROCESS.md#armbian-bsp-package-pin-promotion)
+to review proposed replacements. Both RK3588 content
 ceilings are **3.5 GB**; x86 remains **1.5 GB**. Each populated 4096 MiB RK3588 slot
 must also retain **512 MiB available (`bavail`) bytes** and
 `max(ceil(total_inodes/10),20000)` free inodes. Assembly and preflash enforce the
@@ -683,14 +687,11 @@ for the check commands, exceptions and validation boundary. The 2026-09-15 Rock
 RGA candidate completed a full image build and boot with this firmware closure;
 new-adapter validation is separate and is not implied by that result.
 
-The current baseline is measured from the override-free `edge`/mainline,
-full-firmware rootfs tars (2026-10-20): Rock 5B+ OS 2026.10.96
-**2,815,037,440 B**, Orange Pi 5+ OS 2026.10.95 **2,813,675,520 B**.
-Both passed the unchanged 3.5 GB absolute gate. These are non-debug candidates
-with production PARTLABELs and a non-production RAUC signer, not fleet or full
-hardware qualification. The measured growth over the 2026-09-26 local-override
-baselines is **not attributed**; artifact SHA-256, manifest changes and the
-justification for refreshing the reference are in
+The current baselines come from independently verified production rootfs
+measurements on 2026-12-11 with kernel `7.2.0-ceralive9`: ROCK 5B+
+**2,173,245,440 B**, Orange Pi 5+ **2,171,883,520 B**. Both passed the unchanged
+3.5 GB absolute gate. Neither is a signed candidate or hardware qualification.
+See the artifacts, hashes and populated-slot results in
 [`docs/size-notes.md` §4](docs/size-notes.md#4-relative-size-regression-tracking-task-6).
 
 Every real build runs `lib/measure-size.sh` as the orchestrator's `[6c/9]` stage,
@@ -806,8 +807,10 @@ fails before apt runs. The SHA-pinned official key sources, identities, live
 `InRelease` check, and stdin-only GitHub secret update are documented in
 [`docs/RELEASE-PROCESS.md`](docs/RELEASE-PROCESS.md) §4.
 
-Family manifests select BSP package names; the reviewed exact Debian versions
-live in `manifests/armbian-bsp-deb-versions.txt`. Before downloading anything,
+For image builds, family manifests select BSP package names and
+`manifests/armbian-bsp-deb-versions.txt` supplies the exact versions. Kernel-only
+firmware takes its version from the JSON content attestation instead. Before
+downloading package archives,
 both native apt and curl paths extract `gpgv`'s verified Release plaintext,
 require both pinned Armbian signatures, and verify that plaintext identifies the
 configured suite, `main` component, and architecture. The curl path then requires
@@ -873,9 +876,11 @@ architecture, `package[amd64]=version` and `package[arm64]=version` override tha
 generic entry. Resolution remains exact: the selected version is matched against
 the GPG-verified architecture index before its `.deb` is downloaded.
 
-The engine pin is `cerastream=2026.11.1`. It supplies CeraUI v2026.11.7's
-companion preview cleanup and journal severity fixes. The engine still
-provides `cerastream-ipc-1` and depends on `gstreamer1.0-libuvcsrc`.
+The engine pin is `cerastream=2026.11.2`. It carries forward the preview cleanup
+and journal severity fixes for CeraUI v2026.11.7. The engine still provides
+`cerastream-ipc-1` and depends on `gstreamer1.0-libuvcsrc`. The Rust sender is
+pinned to `srtla=4.3.0`; see the
+[December 5 pin receipt](docs/first-party-pin-currency.md#cerastream-and-srtla-pin-receipt-2026-12-05).
 The RK3588 plugin pin is `1.14.4+ceralive.7`, retaining its platform-layer
 URL+SHA route; both the superseded `.6` fork row and the original Radxa row are
 kept commented above it as rollback levers. On top of `.6`'s compositor

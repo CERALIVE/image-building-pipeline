@@ -2,10 +2,20 @@
   "today": "2026-09-23T00:00:00+00:00",
   "debian": {"pinned_date": "2026-06-23", "current": "Version: 13.0\nDate: Tue, 23 Jun 2026 00:00:00 UTC\n", "newer": "Version: 13.1\nDate: Wed, 23 Sep 2026 00:00:00 UTC\n"},
   "packages": {
-    "pinned": "armbian-firmware-full=26.8.3",
-    "current": "Package: armbian-firmware-full\nVersion: 26.8.3\n\n",
-    "newer": "Package: armbian-firmware-full\nVersion: 26.8.3\n\nPackage: armbian-firmware-full\nVersion: 26.9.0\n\n",
-    "vanished": "Package: armbian-firmware-full\nVersion: 26.9.0\n\n"
+    "pinned": "armbian-firmware-full=101.1.0",
+    "current": "Package: armbian-firmware-full\nVersion: 101.1.0\n\n",
+    "newer": "Package: armbian-firmware-full\nVersion: 101.1.0\n\nPackage: armbian-firmware-full\nVersion: 101.2.0\n\n",
+    "vanished": "Package: armbian-firmware-full\nVersion: 101.2.0\n\n"
+  },
+  "armbian_cases": {
+    "current": [["101.1.0", "all", "a", 10, 11]],
+    "newer while pin is present": [["101.1.0", "all", "a", 10, 11], ["101.2.0", "all", "b", 10, 11]],
+    "missing exact pin": [["101.2.0", "all", "b", 10, 11]],
+    "wrong architecture": [["101.1.0", "arm64", "a", 10, 11]],
+    "ambiguous exact pin": [["101.1.0", "all", "a", 10, 11], ["101.1.0", "all", "a", 10, 11]],
+    "same-version digest/size changed": [["101.1.0", "all", "b", 10, 11]],
+    "same-version digest/size changed (size only)": [["101.1.0", "all", "a", 12, 11]],
+    "same-version digest/size changed (installed size only)": [["101.1.0", "all", "a", 10, 12]]
   },
   "manifest": {
     "board": "rock-5b-plus", "channel": "stable",

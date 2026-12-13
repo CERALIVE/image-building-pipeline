@@ -1,6 +1,8 @@
 [Unit]
 Description=CeraLive captive-portal connection handler (%i)
 Documentation=file:///usr/local/sbin/ceralive-portal
+# Drain accepted connections before a queued CeraUI start.
+Before=ceralive.service
 # Per-connection instance spawned by ceralive-portal.socket (Accept=yes). It is never
 # enabled or started directly — systemd instantiates it once per accepted TCP connection.
 

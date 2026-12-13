@@ -242,6 +242,7 @@ ok "proxy: runtime remap spans the layer via APT_CONFIG, keeps shipped sources, 
 sealed_suites=(RELEASE=trixie APT_SUITE=trixie APT_SUITE_UPDATES=trixie-updates APT_SUITE_SECURITY=trixie-security)
 assert_sealed_policy() {
   local origin="$1" sources_path="$2" config="$3"
+  local runtime_direct="${4:-}"
   local source_opts='arch=arm64 arch-=all by-hash=no pdiffs=no target=Packages inrelease-path=InRelease signed-by=/usr/share/keyrings/debian-archive-keyring.gpg'
   diff -u - "${sources_path}" <<EOF || fail "unexpected sealed Debian sources"
 deb [${source_opts}] ${origin}/debian trixie main
@@ -249,12 +250,17 @@ deb [${source_opts}] ${origin}/debian trixie-updates main
 deb [${source_opts}] ${origin}/debian-security trixie-security main
 EOF
   # Ignore comments, not unknown directives or later overrides.
-  diff -u - <(awk '!/^[[:space:]]*(\/\/|$)/' "${config}") <<'EOF' || fail "unexpected sealed APT settings"
+  {
+    cat <<'EOF'
 Acquire::Languages "none";
 Acquire::http::AllowRedirect "false";
 Acquire::IndexTargets::deb::Packages::CompressionTypes "gz xz lz4";
 APT::Update::Error-Mode "any";
 EOF
+    if [[ "${runtime_direct}" == direct ]]; then
+      printf 'Acquire::http::Proxy::127.0.0.1 "DIRECT";\n'
+    fi
+  } | diff -u - <(awk '!/^[[:space:]]*(\/\/|$)/' "${config}") || fail "unexpected sealed APT settings"
 }
 
 env "${sealed_suites[@]}" CERALIVE_SEALED_APT=1 CERALIVE_BUILD_APT_PROXY=http://127.0.0.1:3142 \
@@ -267,7 +273,7 @@ env "${sealed_suites[@]}" CERALIVE_SEALED_APT=1 CERALIVE_BUILD_APT_PROXY=http://
       "${CERALIVE_BUILD_APT_DIR}/sources" | cmp - <(head -n 2 "${APT_CONFIG}")
     tail -n +3 "${APT_CONFIG}" >"$2/runtime.conf"
   ' _ "${runtime_helper}" "${WORK}" || fail "sealed runtime could not isolate APT from device sources"
-assert_sealed_policy http://127.0.0.1:3142/HTTPS///deb.debian.org "${WORK}/runtime.list" "${WORK}/runtime.conf"
+assert_sealed_policy http://127.0.0.1:3142/HTTPS///deb.debian.org "${WORK}/runtime.list" "${WORK}/runtime.conf" direct
 ok "sealed runtime renders exactly the approved Debian sources and APT settings"
 
 (

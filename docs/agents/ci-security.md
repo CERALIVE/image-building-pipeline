@@ -3,7 +3,9 @@
 ## Fork boundary
 
 Pull request checks use GitHub-hosted `ubuntu-latest`, `ubuntu-24.04` or
-`ubuntu-22.04` runners, a read-only token, no secrets and no environments.
+`ubuntu-22.04` runners, a token explicitly restricted by workflow- or
+job-level permissions, no secrets and no environments. An empty mapping
+grants no scopes; omission at both levels is rejected.
 They cannot call reusable workflows. No workflow uses `pull_request_target`,
 `workflow_run` or `issue_comment`. Checkouts never persist credentials;
 third-party actions outside `actions` and `CERALIVE` use full commit SHAs.
@@ -49,10 +51,10 @@ a pull request calling either at master is skipped, without checking out fork
 code on the workstation.
 
 Immediately after its full-history checkout, the candidate compares the build
-workflow at `GITHUB_SHA` with `origin/master` using `git diff --quiet`. A
-difference fails before the build. Any later change to
-`release-candidate-build.yml` on master requires a proven but untagged release
-branch to be proven again on a new `release/**` branch before tagging.
+workflow at `GITHUB_SHA` with the job's selected `job.workflow_sha`, not with
+the checkout's view of master. A mismatch or unavailable proof fails before
+the build. If a tag would select different workflow bytes on master, prove
+a new `release/**` branch before tagging.
 
 ## Owner-only jobs and sole-admin rule
 

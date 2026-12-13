@@ -148,10 +148,14 @@ portal. At stop it runs `ExecStop=/usr/local/sbin/ceralive-provision service-sto
 Both paths attempt to remove the portal DNS snippet and deactivate
 `ceralive-ap` without deleting the AP profile or clearing provisioning flags.
 
-* **Manual cleanup:** waits for the synchronous listener and handler stop
-  commands to return, then attempts DNS and AP cleanup and requests CeraUI
-  start. A failed stop does not suppress the start request, and neither portal
-  drain nor restoration on port 80 is verified.
+* **Manual unit stop:** queues the listener and handler stops, attempts DNS
+  and AP cleanup, then queues CeraUI startup without waiting. The portal
+  stops replace any reversible pending portal starts. Systemd runs the
+  accepted stop jobs before CeraUI starts, even after `ExecStop` returns.
+  If the manager rejects a job, `ExecStop` reports the failure and still
+  attempts the remaining jobs unless shutdown intervenes. A stop command
+  returning does not mean CeraUI is ready yet. The explicit
+  `ceralive-provision stop` still waits for portal stops before requesting CeraUI.
 * **Shutdown cleanup:** only the manager output `stopping` selects this path.
   It requests both portal stops without waiting for the jobs to complete and
   never requests a CeraUI start. Failure to queue a stop does not prevent the
@@ -210,7 +214,10 @@ of the markers. In every stop scenario, the complete stub ledger permits only
 one bounded AP deactivation request and no other NetworkManager calls. After
 rejection, it forbids any start and any blocking stop.
 In the manual case it observes DNS removal and the AP request before the
-CeraUI start request. It is gated in `tests/postinst-wiring.bats`
+CeraUI start request. A fake manager holds a handler past the effective
+unit deadline and checks that CeraUI becomes active after the drain; native
+unit verification checks the ordering edges separately.
+It is gated in `tests/postinst-wiring.bats`
 (*"provision portal: offline harness proves the 4-condition teardown + handoff"*).
 Its GET scenarios also compare the embedded mark's SHA-256 to the vendored file,
 reject the retired page colors, and prove the form still serves without artwork.
@@ -251,8 +258,10 @@ nonzero exit. Any other output, including empty output from a failed query,
 selects manual cleanup. The explicit `stop` and `teardown` commands also request
 CeraUI startup; neither checks the manager state.
 
-Both unit paths attempt AP deactivation with `timeout 5` and `nmcli --wait 3`.
-The shutdown portal requests still require manager communication: `--no-block`
+Both unit paths attempt AP deactivation with `timeout --kill-after=1 5` and
+`nmcli --wait 3`. The manual unit path rechecks the manager after cleanup and
+won't replace a conflicting shutdown job when queuing restoration.
+The portal requests still require manager communication: `--no-block`
 does not wait for job completion but does not remove all waits.
 `TimeoutStopSec=10` sets the deadline for entering timeout handling. It is not
 evidence of successful cleanup, a clean board shutdown, or a bound on reboot time.

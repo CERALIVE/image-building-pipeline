@@ -60,7 +60,11 @@ fi
 [[ -f "${TMP}/rename-failure/source.deb" ]]
 [[ ! -e "${TMP}/rename-failure/dest/package.deb" ]]
 
-cat >"${TMP}/Packages.current-like" <<'EOF'
+rock_version="$(awk -F= '$1=="linux-u-boot-rock-5b-plus-edge" {print $2}' "${PINS}")"
+orange_version="$(awk -F= '$1=="linux-u-boot-orangepi5-plus-edge" {print $2}' "${PINS}")"
+orange_vendor_version="$(awk -F= '$1=="linux-u-boot-orangepi5-plus-vendor" {print $2}' "${PINS}")"
+firmware_version="$(awk -F= '$1=="armbian-firmware-full" {print $2}' "${PINS}")"
+cat >"${TMP}/Packages.current-like" <<EOF
 Package: linux-u-boot-rock-5b-plus-edge
 Version: 26.2.1
 Architecture: arm64
@@ -68,21 +72,21 @@ Filename: pool/linux-u-boot-rock-5b-plus-edge_26.2.1_arm64.deb
 SHA256: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 
 Package: linux-u-boot-rock-5b-plus-edge
-Version: 26.8.3
+Version: ${rock_version}
 Architecture: arm64
-Filename: pool/linux-u-boot-rock-5b-plus-edge_26.8.3_arm64.deb
+Filename: pool/linux-u-boot-rock-5b-plus-edge_${rock_version}_arm64.deb
 SHA256: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
 
 Package: linux-u-boot-orangepi5-plus-edge
-Version: 26.8.3
+Version: ${orange_version}
 Architecture: arm64
-Filename: pool/linux-u-boot-orangepi5-plus-edge_26.8.3_arm64.deb
+Filename: pool/linux-u-boot-orangepi5-plus-edge_${orange_version}_arm64.deb
 SHA256: dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd
 
 Package: armbian-firmware-full
-Version: 26.8.3
+Version: ${firmware_version}
 Architecture: all
-Filename: pool/armbian-firmware-full_26.8.3_all.deb
+Filename: pool/armbian-firmware-full_${firmware_version}_all.deb
 SHA256: eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee
 EOF
 
@@ -143,19 +147,16 @@ fi
 
 specs_text="$(bsp_download_specs "${rock_packages[@]}")"
 mapfile -t rock_specs <<<"${specs_text}"
-# Hardcoded on purpose: a pin promotion cannot land without editing this, which
-# forces the signed-index review. Every name resolves through its OWN entry in
-# manifests/armbian-bsp-deb-versions.txt — proven by the per-board U-Boot legs
-# below, which bind two different names from the same file — and a name with no
-# entry there dies rather than defaulting.
+# Read expected values independently of the production resolver: each name
+# must resolve through its own exact row, without requiring a fixture pin edit.
 expected_specs=(
-  linux-u-boot-rock-5b-plus-edge=26.8.3
-  linux-u-boot-orangepi5-plus-edge=26.8.3
-  armbian-firmware-full=26.8.3
+  "linux-u-boot-rock-5b-plus-edge=${rock_version}"
+  "linux-u-boot-orangepi5-plus-edge=${orange_version}"
+  "armbian-firmware-full=${firmware_version}"
 )
 [[ "${rock_specs[*]}" == "${expected_specs[*]}" ]]
 [[ "$(bsp_download_specs linux-u-boot-orangepi5-plus-vendor)" == \
-  'linux-u-boot-orangepi5-plus-vendor=26.8.3' ]]
+  "linux-u-boot-orangepi5-plus-vendor=${orange_vendor_version}" ]]
 grep -q '^  - linux-u-boot-orangepi5-plus-vendor$' \
   "${PIPELINE_DIR}/manifests/boards/orange-pi-5-plus.yaml"
 # A name the pins file does not carry must FAIL CLOSED, never resolve to a
@@ -168,6 +169,22 @@ if ( bsp_download_specs linux-image-not-pinned-rk35xx ) >/dev/null 2>&1; then
   printf 'an unpinned BSP package name resolved instead of failing closed\n' >&2
   exit 1
 fi
+
+# A version registry override can select U-Boot independently but cannot move
+# the canonical full-firmware selection. Reject the entire set before auth.
+awk -F= '$1=="armbian-firmware-full" {$0=$1"=1:999~fixture"} {print}' "${PINS}" >"${TMP}/override"
+printf 'fixture\n' >"${TMP}/not-a-real-keyring"
+if (
+  BSP_DEB_VERSIONS_FILE="${TMP}/override" ARMBIAN_APT_KEYRING="${TMP}/not-a-real-keyring"
+  DRY_RUN=""
+  collect_declared_bsp_pkgs() { printf '%s\n' "${rock_packages[@]}"; }
+  auth_keyring_has_exact_fingerprints() { touch "${TMP}/auth-started"; return 1; }
+  fetch_bsp "${PIPELINE_DIR}/manifests/families/rk3588.yaml" "${TMP}"
+) >"${TMP}/override.log" 2>&1 || [[ -e "${TMP}/auth-started" ]]; then
+  printf 'FAIL: conflicting firmware registry passed BSP network preflight\n' >&2
+  exit 1
+fi
+grep -q 'firmware.*spec' "${TMP}/override.log"
 
 # Given a non-Armbian family, DRY_RUN omits an inapplicable Armbian fetch and a
 # real fetch fails closed until an authenticated Debian BSP source is implemented.
@@ -362,7 +379,7 @@ Architecture: arm64
 Filename: pool/linux-u-boot-rock-5b-plus-edge_26.2.1_arm64.deb
 SHA256: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 EOF
-if bsp_assert_index_specs "${TMP}/Packages.stale" arm64 linux-u-boot-rock-5b-plus-edge=26.8.3; then
+if bsp_assert_index_specs "${TMP}/Packages.stale" arm64 "${expected_specs[0]}"; then
   printf 'stale metadata silently changed the BSP pin\n' >&2
   exit 1
 fi
@@ -378,18 +395,18 @@ fi
 
 # Given an amd64-only record, when arm64 is requested, then it is rejected while
 # Debian's architecture-independent `all` record remains compatible.
-cat >"${TMP}/Packages.wrong-arch" <<'EOF'
+cat >"${TMP}/Packages.wrong-arch" <<EOF
 Package: linux-u-boot-rock-5b-plus-edge
-Version: 26.8.3
+Version: ${rock_version}
 Architecture: amd64
-Filename: pool/linux-u-boot-rock-5b-plus-edge_26.8.3_amd64.deb
+Filename: pool/linux-u-boot-rock-5b-plus-edge_${rock_version}_amd64.deb
 SHA256: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 EOF
-if auth_lookup_package "${TMP}/Packages.wrong-arch" linux-u-boot-rock-5b-plus-edge 26.8.3 arm64; then
+if auth_lookup_package "${TMP}/Packages.wrong-arch" linux-u-boot-rock-5b-plus-edge "${rock_version}" arm64; then
   printf 'wrong package architecture was accepted\n' >&2
   exit 1
 fi
-auth_lookup_package "${TMP}/Packages.current-like" armbian-firmware-full 26.8.3 arm64 >/dev/null
+auth_lookup_package "${TMP}/Packages.current-like" armbian-firmware-full "${firmware_version}" arm64 >/dev/null
 
 # Given authenticated Release metadata, when suite/architecture/component are
 # checked, then only the configured bookworm/main/arm64 identity is accepted.

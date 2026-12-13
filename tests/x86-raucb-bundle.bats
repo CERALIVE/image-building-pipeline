@@ -167,8 +167,15 @@ build_x86_bundle() {
   [[ "$output" == *'Bundle Format:  verity'* ]]
 
   local tampered="$BATS_TEST_TMPDIR/tampered.raucb"
+  local offset byte
   cp "$bundle" "$tampered"
-  printf '\xff' | dd of="$tampered" bs=1 seek="$(($(stat -c %s "$tampered") - 16))" count=1 conv=notrunc 2>/dev/null
+  offset="$(($(stat -c %s "$tampered") - 16))"
+  byte="$(od -An -tu1 -j"$offset" -N1 "$tampered")"
+  # Flip a bit: any constant byte is a no-op when the signature already holds it.
+  printf '%b' "\\$(printf '%03o' "$((byte ^ 1))")" |
+    dd of="$tampered" bs=1 seek="$offset" count=1 conv=notrunc 2>/dev/null
+  run cmp -s "$bundle" "$tampered"
+  [ "$status" -eq 1 ]
 
   run rauc info --keyring="$DEV_KEYS/root-ca.pem" "$tampered"
   [ "$status" -ne 0 ]
