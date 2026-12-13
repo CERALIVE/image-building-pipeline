@@ -200,8 +200,8 @@ revoked_mode() {
   printf '%s\n' "${mode:-recover}"
 }
 
-# Run under with_intent: starts an endpoint unless a shutdown is recorded.
-unless_shutdown() { [[ "$(revoked_mode)" != shutdown ]] && "$@"; }
+# Run under with_intent: runs the command unless the recorded intent matches $1.
+unless_intent() { [[ "$(revoked_mode)" != @($1) ]] && "${@:2}"; }
 
 # Stops and hooks try briefly; the settle service retries them. A start or a
 # submitted join has nobody to retry it and waits: lock_session <seconds>.
@@ -483,11 +483,11 @@ restore_ceraui() {
     2) log "WARN: manager state unknown; CeraUI restoration is still owed"; return 1 ;;
   esac
   if [[ "$1" == unit-stop ]]; then
-    with_intent unless_shutdown "${SYSTEMCTL}" --no-block --job-mode=fail start "${CERAUI_SERVICE}" >/dev/null ||
+    with_intent unless_intent shutdown "${SYSTEMCTL}" --no-block --job-mode=fail start "${CERAUI_SERVICE}" >/dev/null ||
       { log "ERROR: could not queue ${CERAUI_SERVICE} restoration"; return 1; }
     return
   fi
-  with_intent unless_shutdown recovery_call 5 "${SYSTEMCTL}" --job-mode=fail start "${CERAUI_SERVICE}" >/dev/null 2>&1 &&
+  with_intent unless_intent shutdown recovery_call 5 "${SYSTEMCTL}" --job-mode=fail start "${CERAUI_SERVICE}" >/dev/null 2>&1 &&
     recovery_call 2 "${SYSTEMCTL}" is-active --quiet "${CERAUI_SERVICE}" ||
     { log "WARN: ${CERAUI_SERVICE} is not active yet; restoration is still owed"; return 1; }
 }
@@ -646,7 +646,8 @@ ap_down() {
   ap_inactive "$1"
 }
 
-# NM deactivates a deleted profile if it is still up.
+# NM deactivates a deleted profile if it is still up. A stop or shutdown
+# recorded before the delete keeps the profile, as the stop modes do.
 delete_ap() {
   local inventory mode
   inventory="$(recovery_call 2 "${NMCLI}" -t -f UUID connection show 2>/dev/null)" &&
@@ -654,7 +655,7 @@ delete_ap() {
   uuid_absent "$1" "${inventory}" && return 0
   mode="$(ap_mode "$1")" || return 1
   [[ "${mode}" == ap ]] || return 0
-  recovery_call 4 "${NMCLI}" connection delete uuid "$1" >/dev/null 2>&1 &&
+  with_intent unless_intent 'stop|unit-stop|shutdown' recovery_call 4 "${NMCLI}" connection delete uuid "$1" >/dev/null 2>&1 &&
     inventory="$(recovery_call 1 "${NMCLI}" -t -f UUID connection show 2>/dev/null)" &&
     uuid_absent "$1" "${inventory}"
 }
@@ -674,7 +675,7 @@ close_setup() {
       # While the AP may be up its page must be too: reopen one a handoff
       # drained, unless shutting down.
       if [[ -e "${SOCKET_DROPIN}" ]] && ! recovery_call 2 "${SYSTEMCTL}" is-active --quiet "${PORTAL_SOCKET}" &&
-        ! with_intent unless_shutdown recovery_call 4 "${SYSTEMCTL}" --job-mode=fail start "${PORTAL_SOCKET}" >/dev/null 2>&1; then
+        ! with_intent unless_intent shutdown recovery_call 4 "${SYSTEMCTL}" --job-mode=fail start "${PORTAL_SOCKET}" >/dev/null 2>&1; then
         log "WARN: could not reopen the setup page"
       fi
       return 1
@@ -915,6 +916,7 @@ discard_submission() {
   return 1
 }
 
+# A reply without the radio's own row proves nothing about it.
 joined_on_radio() {
   local devices
   devices="$(recovery_call 2 env LC_ALL=C.UTF-8 "${NMCLI}" --mode multiline --terse --escape no \
@@ -929,11 +931,11 @@ joined_on_radio() {
     /^GENERAL.CON-UUID:/ && pending {
       value=substr($0,18)
       if (value!="" && value !~ uuid_re) invalid=1
-      if (dev==ENVIRON["JOIN_DEVICE"] && value==uuid) found=1
+      if (dev==ENVIRON["JOIN_DEVICE"]) { listed=1; found=(value==uuid) }
       pending=0; next
     }
     { invalid=1 }
-    END { if (invalid || pending || dev == "") exit 2; exit !found }
+    END { if (invalid || pending || !listed) exit 2; exit !found }
     ' <<<"${devices}"
 }
 
@@ -1061,7 +1063,18 @@ main() {
       discard_submission "${2:-}" || true
       lock_session && settle_session && exit 0
       queue_settle; exit "$?" ;;
-    settle) lock_session && settle_session; exit "$?" ;;
+    settle)
+      local owed=''
+      lock_session || exit 1
+      if [[ -e "${TEARDOWN_FLAG}" ]]; then owed=yes; fi
+      settle_session || exit 1
+      # A start that failed while teardown was owed (its post-stop hook records
+      # "recover") gets its turn once that teardown is paid.
+      if [[ -n "${owed}" && ! -e "${TEARDOWN_FLAG}" && -e "${REVOKED}" && "$(revoked_mode)" == recover ]] &&
+        ! "${SYSTEMCTL}" --no-block --job-mode=fail start ceralive-provision.service >/dev/null; then
+        log "WARN: could not queue ceralive-provision.service"
+      fi
+      exit 0 ;;
     connect)  connect_target "${2:-}" "${3:-}"; exit "$?" ;;
     start)    ;;
     *)        die "unknown command: ${cmd} (use: start | stop | teardown | settle | connect <submission-uuid> <ap-uuid>)" ;;

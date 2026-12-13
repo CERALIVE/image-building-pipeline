@@ -218,22 +218,29 @@ running.
   AP profile and force flag stay) and leaves the teardown for the next start.
   A start finishes owed teardown first, even one left from before a reboot,
   then decides on setup as any start does, so an offline device still gets
-  its hotspot.
+  its hotspot. If that teardown cannot finish, the start fails; once the
+  post-stop hook and the settle service finish it, the settle service queues
+  the start again, once.
 - A start or a submitted join that finds the session busy waits for it. A
   start's connectivity grace counts from when it began, so the wait comes out
-  of the grace and the unit's 180-second start deadline still holds. Stops
-  and hooks only try briefly, because the settle service retries them.
+  of the grace. The unit's 225-second start limit covers the longest wait
+  (120 seconds, which includes the grace) plus the 105 seconds of bring-up
+  the released portal allowed. Stops and hooks only try briefly, because the
+  settle service retries them.
 - One closing routine (`close_setup`) takes the AP down by its recorded UUID
   first. The UUID only counts as our hotspot while its profile is still in AP
-  mode; that is checked right before each deactivation or deletion. A profile
+  mode; that is checked right before each deactivation or deletion, and a
+  stop or shutdown recorded before the deletion keeps the profile. A profile
   now in another known mode, such as `infrastructure`, is repurposed: it is
   left alone and not retried. An empty or unrecognised reply proves nothing,
-  so the cleanup stays owed. While the AP cannot be confirmed down, the setup
+  so the cleanup stays owed, as does a device list without the radio's own
+  row. While the AP cannot be confirmed down, the setup
   page stays or is reopened unless a shutdown is recorded. Then it stops the
   listener, removes the binding and DNS capture, and restarts CeraUI unless a
-  shutdown is recorded or under way. Both starts check for a recorded shutdown
-  and submit their job under the lock that records one, so a shutdown recorded
-  before the job keeps it from starting; CeraUI then stays owed. That start uses
+  shutdown is recorded or under way. The page reopen and the CeraUI start check
+  for a recorded shutdown and submit their job under the lock that records one,
+  so a shutdown recorded before the job keeps it from starting; CeraUI then
+  stays owed. The first bind during bring-up is not covered. That start uses
   job mode `fail`, so it never replaces a stop queued after those checks, and
   CeraUI stays owed until the manager reports it active. The AP UUID receipt, marker and pending
   record are dropped last, so whatever is still owed stays recorded. Failed
