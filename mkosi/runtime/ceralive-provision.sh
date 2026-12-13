@@ -432,8 +432,10 @@ should_start_portal() {
     waited=$(( waited + POLL_INTERVAL ))
   done
 
-  # Recheck at the deadline, including when a profile was saved during grace.
-  offline && profiles_allow_setup
+  # Recheck at the deadline, including when a profile was saved during grace. An
+  # unreadable recheck keeps an earlier successful answer, as the released single
+  # read would; unreadable evidence on both reads never admits setup.
+  offline && { profiles_allow_setup || (( $? == 2 && admission == 0 )); }
 }
 
 # --- captive-portal support ----------------------------------------------------
@@ -1080,10 +1082,12 @@ main() {
   if [[ -e "${REVOKED}" || -e "${PENDING}" ]]; then settle_session || exit 1; fi
   # A stop that arrived after this start began wins.
   with_intent swap_revocation '' "${seen}" || exit 0
-  # Teardown still owed, even from before a reboot, ends the last session. As in
-  # the released portal its flags go even if its cleanup fails; the receipt keeps
-  # that cleanup owed, and it must succeed below before setup is decided.
-  if [[ -e "${TEARDOWN_FLAG}" ]]; then settle_session || rm -f -- "${FORCE_FLAG}" "${TEARDOWN_FLAG}" "${ERROR_MARKER}"; fi
+  # Teardown still owed, even from before a reboot, ends the last session. If it
+  # fails, the owned session is closed once more, serving or not, as the released
+  # portal would; its flags go only then. A second failure is left to recovery.
+  if [[ -e "${TEARDOWN_FLAG}" ]] && ! settle_session; then
+    close_setup recover && rm -f -- "${FORCE_FLAG}" "${TEARDOWN_FLAG}" "${ERROR_MARKER}" || exit 1
+  fi
 
   local iface rc=0 uplink=0
   iface="$(setup_serving)" || rc=$?
