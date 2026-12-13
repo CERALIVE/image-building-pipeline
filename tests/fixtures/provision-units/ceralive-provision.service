@@ -11,7 +11,7 @@ RemainAfterExit=yes
 ExecStart=/usr/local/sbin/ceralive-provision start
 ExecStop=/usr/local/sbin/ceralive-provision service-stop
 ExecStopPost=/usr/local/sbin/ceralive-provision recover-start
-TimeoutStartSec=180
+TimeoutStartSec=225
 TimeoutStopSec=10
 
 [Install]

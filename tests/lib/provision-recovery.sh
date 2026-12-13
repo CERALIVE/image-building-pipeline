@@ -15,7 +15,7 @@ SAME_NAME_STATION=912675fe-ec74-4c83-bf5b-b25b3f29d444
 # provisioning command from inside the call, or ("stopjob", "jobfail") have the
 # fake manager see a CeraUI stop queued meanwhile or a CeraUI job that is
 # accepted and then fails; those three let the call proceed. "empty" answers
-# successfully with no output.
+# successfully with no output, "partial" with only the loopback device.
 stub_fault() {
   local action pattern first last count=0 file="${FIXTURE_JOBS}/fault-count"
   [[ -n "${STUB_FAULT:-}" ]] || return 0
@@ -31,6 +31,7 @@ stub_fault() {
     run-*) bash "${CERALIVE_PROVISION_BIN}" "${action#run-}" >/dev/null 2>&1; return 0 ;;
     stopjob|jobfail) : >"${FIXTURE_JOBS}/ceraui-${action}"; return 0 ;;
     empty) exit 0 ;;
+    partial) printf 'GENERAL.DEVICE:lo\nGENERAL.CON-UUID:\n\n'; exit 0 ;;
   esac
   return 1
 }
@@ -140,6 +141,10 @@ recovery_nm() {
         printf '181.00 181.00\n' >"${CERALIVE_UPTIME_FILE}"
       fi
       if [[ "${STUB_AP_UP_FAIL_ON:-}" == "${iface}" ]]; then exit 4; fi
+      if [[ -n "${STUB_AP_UP_COST:-}" ]]; then
+        read -r field _ <"${CERALIVE_UPTIME_FILE}"
+        printf '%s.00 0.00\n' "$(( ${field%%.*} + STUB_AP_UP_COST ))" >"${CERALIVE_UPTIME_FILE}"
+      fi
       cp "${FIXTURE_NM}/ap-profile" "${FIXTURE_NM}/ap-active"
       cp "${CERALIVE_UPTIME_FILE}" "${FIXTURE_NM}/up-at"
       if [[ "${STUB_KILL_ON_AP:-}" == "${iface}" ]]; then kill -KILL "${FIXTURE_PROCESS}"; fi
@@ -184,14 +189,22 @@ recovery_nm() {
       printf 'ap\n%s\n' "$(<"${FIXTURE_NM}/ap-profile")"; exit ;;
     '--mode multiline --terse --escape no --fields GENERAL.DEVICE,GENERAL.CON-UUID device show')
       [[ "${STUB_ACTIVE_UUID_ERROR:-}" != 1 ]] || exit 1
-      # NetworkManager always lists loopback, connected or not.
+      # NetworkManager always lists loopback and every radio, connected or not.
       printf 'GENERAL.DEVICE:lo\nGENERAL.CON-UUID:\n\n'
+      local -A listed=()
       if [[ -f "${FIXTURE_NM}/ap-active" ]]; then
+        listed["$(<"${FIXTURE_NM}/ap-active")"]=1
         printf 'GENERAL.DEVICE:%s\nGENERAL.CON-UUID:%s\n\n' "$(<"${FIXTURE_NM}/ap-active")" "${ap_uuid}"
       fi
       for file in "${FIXTURE_NM}"/station-*; do
         if [[ -f "${file}" ]]; then
+          listed["${file##*station-}"]=1
           printf 'GENERAL.DEVICE:%s\nGENERAL.CON-UUID:%s\n\n' "${file##*station-}" "$(<"${file}")"
+        fi
+      done
+      for file in "${SYSFS_NET}"/*; do
+        if [[ -e "${file}" && -z "${listed[${file##*/}]+x}" ]]; then
+          printf 'GENERAL.DEVICE:%s\nGENERAL.CON-UUID:\n\n' "${file##*/}"
         fi
       done
       exit 0 ;;
@@ -851,6 +864,87 @@ check_session_intent() {
     portal_on wlP2p33s0 &&
     pass "request: a teardown owed from before a reboot is finished and the offline boot still gets setup" ||
     fail "request: a teardown owed from before a reboot is finished and the offline boot still gets setup"
+
+  check_session_resume
+}
+
+# Startup still ends with a listening page, and newer intent still rules, when
+# the lock wait, a cleanup refusal, a partial reply or a stop gets in the way.
+check_session_resume() {
+  local revoked="${STATE}/portal-active.revoked" signal="${SANDBOX}/flock-signal" sig lock pid status
+  local limit ready ap_uuid
+  echo "== Startup and stop intent under contention and partial replies =="
+  # A start that waited 110 s for the session, then met a 64 s AP and an 8 s
+  # listener, has its page listening before the unit's start limit.
+  reset_state
+  rm -f "${signal}"
+  mkfifo "${signal}"
+  exec {sig}<>"${signal}"
+  exec {lock}>"$(state_file portal-active).lock"
+  flock "${lock}"
+  STUB_FLOCK_SIGNAL="${signal}" STUB_SLEEP_CLOCK=1 STUB_AP_UP_COST=64 STUB_SOCKET_COST=8 STUB_CONNECTIVITY=none \
+    bash "${PROVISION}" start {lock}>&- >/dev/null 2>&1 &
+  pid=$!
+  if read -r -t 10 -u "${sig}" _; then printf '210.00 210.00\n' >"${CERALIVE_UPTIME_FILE}"; fi
+  exec {lock}>&-
+  wait "${pid}"
+  status=$?
+  exec {sig}>&-
+  limit="$(unit_setting ceralive-provision.service TimeoutStartSec)"
+  ready=999
+  if [[ -f "${FIXTURE_JOBS}/ready-at" ]]; then read -r ready _ <"${FIXTURE_JOBS}/ready-at"; fi
+  [[ "${status}" == 0 && "${limit}" =~ ^[0-9]+$ ]] && portal_on wlP2p33s0 && (( ${ready%%.*} <= 100 + limit )) &&
+    pass "resume: after a long wait for the session the page listens before the unit's start limit" ||
+    fail "resume: after a long wait for the session the page listens before the unit's start limit (ready at ${ready}, limit ${limit}s)"
+
+  # A teardown owed from before a reboot whose first delete is refused: the
+  # recovery route finishes it and queues the start that the refusal ended.
+  reset_state
+  setup_recovery_ap
+  ap_uuid="$(<"${FIXTURE_NM}/ap-uuid")"
+  rm "$(state_file force-portal)"
+  : >"$(state_file teardown-requested)"
+  rm -f "$(state_file portal-active)" "${revoked}" "$(state_file portal-active.pending)" \
+    "${FIXTURE_NM}/ap-active" "${FIXTURE_JOBS}/ceralive-portal.socket" "${DROPIN}"
+  : >"${FIXTURE_JOBS}/ceralive.service"
+  : >"${CALL_LOG}"
+  status=0
+  STUB_FAULT='fail|nmcli connection delete uuid *|1|1' STUB_CONNECTIVITY=none CERALIVE_PROVISION_GRACE=0 \
+    bash "${PROVISION}" start >/dev/null 2>&1 || status=$?
+  systemd_stop_hooks "${status}"
+  # The manager runs a start that was queued for the provisioning unit.
+  if grep -qxF 'job async start ceralive-provision.service' "${CALL_LOG}"; then
+    STUB_CONNECTIVITY=none CERALIVE_PROVISION_GRACE=0 bash "${PROVISION}" start >/dev/null 2>&1
+  fi
+  [[ "${status}" != 0 && ! -e "$(state_file teardown-requested)" && "$(<"${FIXTURE_NM}/ap-uuid")" != "${ap_uuid}" ]] &&
+    portal_on wlP2p33s0 &&
+    pass "resume: a refused delete of owed teardown still ends with setup on an offline boot" ||
+    fail "resume: a refused delete of owed teardown still ends with setup on an offline boot"
+
+  # A device list that answers but omits the serving radio proves nothing.
+  reset_state
+  setup_recovery_ap
+  rm "$(state_file force-portal)"
+  ap_uuid="$(<"${FIXTURE_NM}/ap-uuid")"
+  : >"${CALL_LOG}"
+  STUB_FAULT='partial|nmcli --mode multiline --terse --escape no --fields GENERAL.DEVICE,GENERAL.CON-UUID device show|1|1' \
+    CERALIVE_PROVISION_GRACE=0 bash "${PROVISION}" start >/dev/null 2>&1
+  [[ "$(<"${FIXTURE_NM}/ap-uuid")" == "${ap_uuid}" ]] && portal_on wlP2p33s0 &&
+    ! called "connection delete uuid ${ap_uuid}" &&
+    pass "resume: a repeat start keeps a working portal when the device list omits its radio" ||
+    fail "resume: a repeat start keeps a working portal when the device list omits its radio"
+
+  # A stop recorded after settlement chose teardown, before the delete.
+  reset_state
+  setup_recovery_ap
+  recovery_post >/dev/null
+  run_queued_worker STUB_FAULT='run-service-stop|nmcli -t -f UUID connection show|1|1' >/dev/null 2>&1
+  run_worker_hooks
+  [[ "$(head -n1 "${revoked}")" == unit-stop && -e "${FIXTURE_NM}/ap-profile" && -e "$(state_file force-portal)" &&
+     -e "$(state_file teardown-requested)" && "$(<"${FIXTURE_NM}/${SUBMISSION}")" == $'HomeNet\n*\nyes\nyes' ]] &&
+    setup_closed &&
+    pass "resume: a stop before the teardown's delete keeps the setup profile and force-portal" ||
+    fail "resume: a stop before the teardown's delete keeps the setup profile and force-portal"
 }
 
 # One failed or killed call at each cleanup step must still end settled, with

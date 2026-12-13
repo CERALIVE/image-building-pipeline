@@ -55,6 +55,11 @@ stub_provision_jobs() {
     '        : >"$FIXTURE_NM/busy-wlP2p33s0"' \
     '        : >"$FIXTURE_NM/uplink"' \
     '      fi' \
+    '      if [[ "$verb:$target" == start:ceralive-portal.socket && -n "${STUB_SOCKET_COST:-}" ]]; then' \
+    '        read -r now _ <"$CERALIVE_UPTIME_FILE"' \
+    '        printf "%s.00 0.00\n" "$(( ${now%%.*} + STUB_SOCKET_COST ))" >"$CERALIVE_UPTIME_FILE"' \
+    '        cp "$CERALIVE_UPTIME_FILE" "$FIXTURE_JOBS/ready-at"' \
+    '      fi' \
     '      if [[ "$verb:$target" == start:ceralive-portal.socket && -n "${STUB_BIND_FAIL_ON:-}" ]] &&' \
     '         [[ "$(cat "$FIXTURE_NM/ap-active" 2>/dev/null)" == "$STUB_BIND_FAIL_ON" ]]; then' \
     '        : >"$FIXTURE_JOBS/bind-failed"; exit 1' \
