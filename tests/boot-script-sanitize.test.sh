@@ -30,6 +30,8 @@ decide() {
     printf 'FAIL %s: got %s, expected %s\n%s\n' "${name}" "${got}" "${expected}" "$(cat "${dir}.result.log")" >&2
     return 1
   }
+  [[ ! -s "${dir}.result.unchecked" ]] ||
+    { printf 'FAIL %s: unchecked record operation: %s\n' "${name}" "$(<"${dir}.result.unchecked")" >&2; return 1; }
   case "${expected}" in
     A\|*) part=2 ;;
     B\|*) part=3 ;;

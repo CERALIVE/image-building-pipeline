@@ -32,7 +32,11 @@ capture_bundle() (
   # shellcheck source=../lib/build-bundle.sh
   source "${repo}/lib/build-bundle.sh"
   # Geometry is not under test here, but the signer must inspect real slot bytes.
-  make_slot_image() { truncate -s 16M "$2" && mkfs.ext4 -q -d "$1" "$2"; }
+  local inode_edit="${4:-}"
+  make_slot_image() {
+    truncate -s 16M "$2" && mkfs.ext4 -q -d "$1" "$2" || return 1
+    if [[ -n "${inode_edit}" ]]; then debugfs -w -R "${inode_edit}" "$2"; fi
+  }
   bundle_with_rauc() { cp -a -- "$1" "${work}/${BUNDLE_TS}.content" && : >"$2"; }
   export BUNDLE_TS="$1" BUNDLE_OUT_DIR="${work}/out"
   build-bundle "$2" "$3" >"${work}/$1.build.log" 2>&1
@@ -118,6 +122,85 @@ cp "${work}/ab/fat/boot.scr" "${payload}/"
 capture_bundle rk-with-selector "${BOARD_ID}" "${work}/ab/root" \
   && ok 'v2 rootfs with a verified selector reaches signing' \
   || bad "valid selector bundle rejected: $(<"${work}/rk-with-selector.build.log")"
+
+refuse_bundle() {
+  local name="$1" tree="$2" reason="$3"
+  if capture_bundle "${name}" "${5:-${BOARD_ID}}" "${tree}" "${4:-}"; then
+    bad "${name}: reached signing"
+  elif [[ -e "${work}/${name}.content" ]] || ! grep -Fq "${reason}" "${work}/${name}.build.log"; then
+    bad "${name}: refused for the wrong reason: $(<"${work}/${name}.build.log")"
+  else
+    ok "${name}: refused before signing"
+  fi
+}
+{
+  printf 'setenv cera_state_version 2\n'
+  if [[ -n "${TEST_LEGACY_SELECTOR_SOURCE:-}" ]]; then
+    cat -- "${TEST_LEGACY_SELECTOR_SOURCE}"
+  else
+    # A valid v2 declaration and fresh checksums do not approve the selector.
+    printf 'setenv BOOT_ORDER "A B"\n'
+  fi
+} >"${work}/wrong-body.cmd"
+mkimage -A arm64 -O linux -T script -C none -n 'Wrong selector body' \
+  -d "${work}/wrong-body.cmd" "${payload}/boot.scr" >/dev/null || exit 1
+bash "${repo}/mkosi/platform/boot/boot-script-abi.sh" "${payload}/boot.scr" || exit 1
+(cd "${payload}" && sha256sum boot.scr >boot.scr.sha256)
+refuse_bundle rk-wrong-body "${work}/ab/root" 'boot.scr body does not match the approved selector'
+refuse_bundle rk-wrong-board-argument "${work}/ab/root" \
+  'boot.scr body does not match the approved selector' '' x86-minipc
+
+cp "${work}/ab/fat/boot.scr" "${payload}/"
+(cd "${payload}" && sha256sum boot.scr >boot.scr.sha256)
+for entry in usr/bin/ceralive-boot-state usr/lib/rauc/ceralive-{pre-install,rauc-boot-adapter,post-install}; do
+  chmod 0644 "${work}/ab/root/${entry}" || exit 1
+  refuse_bundle "rk-mode-${entry##*/}" "${work}/ab/root" "not executable: /${entry}"
+  chmod 0755 "${work}/ab/root/${entry}" || exit 1
+done
+for entry in usr/lib/ceralive/{boot-state-core,boot-script-abi}.sh; do
+  refuse_bundle "rk-unreadable-${entry##*/}" "${work}/ab/root" "not readable: /${entry}" \
+    "sif /${entry} mode 0100000"
+done
+
+helper="${work}/ab/root/usr/bin/ceralive-boot-state"
+mv "${helper}" "${helper}.saved" || exit 1
+ln -s ceralive-boot-state.saved "${helper}" || exit 1
+refuse_bundle rk-symlink-helper "${work}/ab/root" 'not a regular file: /usr/bin/ceralive-boot-state'
+rm "${helper}"; cp -p "${helper}.saved" "${helper}" || exit 1
+printf '\n# not the approved entry point\n' >>"${helper}"
+refuse_bundle rk-stale-helper "${work}/ab/root" 'lacks the current v2 /usr/bin/ceralive-boot-state'
+mv -f "${helper}.saved" "${helper}" || exit 1
+
+conf="${work}/ab/root/etc/rauc/system.conf"
+cp "${conf}" "${work}/system.conf" || exit 1
+printf '\n[handlers]\nbootloader-custom-backend=/bin/true\n' >>"${conf}"
+refuse_bundle rk-shadowed-handler "${work}/ab/root" 'lacks the v2 RAUC handler bindings'
+cp "${work}/system.conf" "${conf}" || exit 1
+
+mv "${payload}/boot.scr.sha256" "${work}/selector.sha256" || exit 1
+refuse_bundle rk-missing-checksum "${work}/ab/root" 'not a regular file: /usr/lib/ceralive/boot/boot.scr.sha256'
+printf '%064d  boot.scr\n' 0 >"${payload}/boot.scr.sha256"
+refuse_bundle rk-wrong-checksum "${work}/ab/root" 'with a matching checksum'
+cp "${work}/selector.sha256" "${payload}/boot.scr.sha256" || exit 1
+mv "${payload}/boot.scr" "${payload}/original.scr" || exit 1
+ln -s original.scr "${payload}/boot.scr" || exit 1
+refuse_bundle rk-symlink-selector "${work}/ab/root" 'not a regular file: /usr/lib/ceralive/boot/boot.scr'
+mv -f "${payload}/original.scr" "${payload}/boot.scr" || exit 1
+
+bench_tree="${work}/bench/root"
+bench_payload="${bench_tree}/usr/lib/ceralive/boot"
+CERALIVE_BENCH_LABELS=1 ROOT="${bench_tree}" bash "${install_boot}" rootfs >"${work}/bench.log" 2>&1 &&
+  CERALIVE_BENCH_LABELS=1 bash "${install_boot}" boot-payload "${bench_payload}" >>"${work}/bench.log" 2>&1 ||
+  { cat "${work}/bench.log"; exit 1; }
+CERALIVE_BENCH_LABELS=1 capture_bundle rk-bench "${BOARD_ID}" "${bench_tree}" \
+  && ok 'the installer-rendered bench selector reaches signing for bench labels' \
+  || bad "bench selector bundle rejected: $(<"${work}/rk-bench.build.log")"
+cp "${bench_payload}/boot.scr" "${bench_payload}/boot.scr.sha256" "${payload}/" || exit 1
+refuse_bundle rk-bench-in-production "${work}/ab/root" 'boot.scr body does not match the approved selector'
+cp "${work}/ab/fat/boot.scr" "${bench_payload}/" || exit 1
+(cd "${bench_payload}" && sha256sum boot.scr >boot.scr.sha256)
+CERALIVE_BENCH_LABELS=1 refuse_bundle rk-production-on-bench "${bench_tree}" 'boot.scr body does not match the approved selector'
+
 cp "${work}/legacy.scr" "${payload}/boot.scr"
 (cd "${payload}" && sha256sum boot.scr >boot.scr.sha256)
 if ! capture_bundle rk-legacy-selector "${BOARD_ID}" "${work}/ab/root" &&
@@ -128,6 +211,14 @@ else
   bad 'legacy selector payload was not refused before signing'
 fi
 rm -rf -- "${payload}"
+mkdir -p "${payload}" || exit 1
+capture_bundle rk-empty-selector-dir "${BOARD_ID}" "${work}/ab/root" \
+  && ok 'an empty selector directory still permits an update that leaves the live selector in place' \
+  || bad "empty selector directory rejected: $(<"${work}/rk-empty-selector-dir.build.log")"
+rmdir "${payload}" || exit 1
+ln -s /boot "${payload}" || exit 1
+refuse_bundle rk-symlink-selector-dir "${work}/ab/root" 'selector lookup failed or is not a directory'
+rm "${payload}" || exit 1
 if ! capture_bundle rk-legacy-root "${BOARD_ID}" "${work}/old" &&
    [[ ! -e "${work}/rk-legacy-root.content" ]] &&
    grep -q 'rootfs lacks the current v2' "${work}/rk-legacy-root.build.log"; then
