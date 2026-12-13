@@ -87,15 +87,24 @@ expect 'a vanished name is stale, not a tool failure' 3 '' 'gone: no eligible ra
 
 new_case
 expect 'readable empty profile roster succeeds' 0 '' '' profile-radios
+expect 'a verified empty roster confirms the legacy interface is absent' 0 '' '' wlan0-absent
+netdev wlan0 9 1 -
+expect 'even an unmanaged legacy name blocks the exception' 3 '' '' wlan0-absent
+rm -r "${SYSFS_NET}/wlan0"
+ln -s /nonexistent "${SYSFS_NET}/wlan0"
+expect 'a dangling legacy interface is not confirmed absent' 3 '' '' wlan0-absent
+rm "${SYSFS_NET}/wlan0"
 expect 'no viable AP candidate has the distinct empty status' 3 '' 'no AP-capable Wi-Fi radio' ap-radios
 netdev slot 10 2 shared
 prop slot GENERAL.CON-UUID "${other}"
 expect 'with only a busy radio there is no candidate' 3 '' 'slot: busy on slot' ap-radios
 : >"${FIXTURE}/devices.fail"
 expect 'partial failed NM inventory is not an empty roster' 1 '' 'cannot read NetworkManager device inventory' profile-radios
+expect 'partial failed NM inventory cannot permit the legacy exception' 1 '' 'cannot read NetworkManager device inventory' wlan0-absent
 netdev a-usb 11 2 usb
 rm "${FIXTURE}/devices.fail" "${FIXTURE}/mac.10"
 expect 'failed permanent-address query does not emit a partial roster' 1 '' 'slot: cannot read permanent MAC' profile-radios
+expect 'an incomplete physical identity cannot permit the legacy exception' 1 '' 'slot: cannot read permanent MAC' wlan0-absent
 printf 's "02:AB:00:00:00:0A"\n' >"${FIXTURE}/mac.10"
 rm -r "${SYSFS_NET}/a-usb"
 rm "${FIXTURE}/slot/GENERAL.CON-UUID"

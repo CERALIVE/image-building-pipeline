@@ -129,6 +129,12 @@ WiFi profile (e.g. after an OTA update), the portal does not start — skip to
 
 ### 3.1 Connect to the setup hotspot
 
+At cold start, setup tries to activate the first eligible Wi-Fi radio. If
+activation or the portal listener fails, it does not try a second radio on that
+boot. Try booting with just the intended Wi-Fi adapter, or connect Ethernet
+and configure Wi-Fi in CeraUI. This is separate from recovery after submitting
+credentials, which can retry on another eligible radio.
+
 The device broadcasts a WPA2 hotspot:
 
 | Parameter | Value |

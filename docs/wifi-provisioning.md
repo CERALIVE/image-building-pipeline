@@ -76,7 +76,9 @@ interface pin is cleared. Nothing else is modified. A network whose SSID is lite
 
 ## Bring-up (`bring_up_ap`)
 
-**Radio:** cold setup prefers the first row from `ceralive-wifi-select ap-radios`.
+**Radio:** cold setup makes one activation attempt on the first radio that
+passes its checks. A failed activation or socket bind does not try a second
+radio on that boot.
 After a failed join it takes a fresh list and prefers an eligible radio on a
 different PHY. It falls back to the previous radio only when its identity still
 matches and no alternate passed the checks. The script checks occupancy before a
@@ -112,9 +114,12 @@ If creating or activating the AP fails, or the socket is not active afterwards, 
 removes the AP, marker, drop-in and DNS capture and asks CeraUI to start; if that start
 fails, the journal carries a warning.
 
-The DNS capture file is slot-local; the saved NetworkManager AP profile lives in the
-`/data`-backed system-connections store. On `start`, if the capture file exists without a
-marker, the script removes the capture and best-effort requests deletion of the AP profile.
+The DNS capture file is slot-local. The saved AP and its UUID receipt live on
+`/data`. Startup can remove an inactive AP identified by that receipt after a
+crash. A display name alone never authorizes a change to a saved profile. The
+boot-local marker is published by rename; it describes one radio and AP UUID,
+but is not proof that the AP is still active. Repeating `start` keeps a verified
+serving AP open unless another uplink is detected (or teardown was requested).
 
 Radio checks are observations, not reservations. They do not make NetworkManager's
 later activation atomic with inventory or occupancy. Recovery from concurrent
@@ -166,7 +171,7 @@ request:
    quoted argv to NetworkManager, never to the worker or to a file.
 2. It answers the browser, then fires a detached worker in its own transient unit:
    `systemd-run --no-block --collect --unit=ceralive-provision-connect
-   --property=RuntimeMaxSec=120 ceralive-provision connect <uuid>`. The transient
+   --property=RuntimeMaxSec=120 ceralive-provision connect <submission-uuid> <ap-uuid>`. The transient
    unit outlives the per-connection portal service (which dies when the AP is torn down).
    An overlapping submission may get a progress page even if the fixed worker
    unit rejects it. When a failed submission is identifiable, cleanup removes

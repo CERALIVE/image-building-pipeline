@@ -132,7 +132,8 @@ current_ap_pair() {
     [[ -f "$ACTIVE_FLAG" ]] || return 1
     IFS= read -r boot_id 2>/dev/null <"$BOOT_ID_FILE" || return 1
     [[ -n "$boot_id" ]] || return 1
-    # The marker is atomically replaced. Read one snapshot and never execute its values.
+    # The writer publishes a complete marker by rename. A matching boot lets
+    # us exclude its setup address, not infer which NM connection is live.
     while IFS= read -r line || [[ -n "$line" ]]; do
         case "$line" in
             boot_id=*) [[ ! -v marker_boot ]] || return 1; marker_boot="${line#*=}" ;;

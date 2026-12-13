@@ -45,6 +45,12 @@ stub_provision_jobs() {
     '         -f "$FIXTURE_JOBS/bind-failed" ]]; then' \
     '        : >"$FIXTURE_JOBS/stop-unconfirmed"; exit 1' \
     '      fi' \
+    '      if [[ "$verb:$target" == stop:ceralive-portal@\*.service && -n "${STUB_STATION_DURING_DRAIN:-}" ]]; then' \
+    '        rm -f "$FIXTURE_NM/ap-active"' \
+    '        printf "%s\n" "$STUB_STATION_DURING_DRAIN" >"$FIXTURE_NM/station-wlP2p33s0"' \
+    '        : >"$FIXTURE_NM/busy-wlP2p33s0"' \
+    '        : >"$FIXTURE_NM/uplink"' \
+    '      fi' \
     '      if [[ "$verb:$target" == start:ceralive-portal.socket && -n "${STUB_BIND_FAIL_ON:-}" ]] &&' \
     '         [[ "$(cat "$FIXTURE_NM/ap-active" 2>/dev/null)" == "$STUB_BIND_FAIL_ON" ]]; then' \
     '        : >"$FIXTURE_JOBS/bind-failed"; exit 1' \
@@ -90,25 +96,28 @@ no_start_requested() {
 }
 
 seed_stop_cleanup() {
+  setup_recovery_ap || return 1
+  : >"${CALL_LOG}"
   mkdir -p "${DNSDIR}" "$(dirname "${DROPIN}")"
   touch "${DNSDIR}"/{ceralive-portal,unrelated}.conf
-  printf '[Socket]\nBindToDevice=wlp1s0\n' >"${DROPIN}"
-  printf 'portal-active\n' >"$(state_file portal-active)"
+  cp "$(state_file portal-active)" "${SANDBOX}/stop-marker.expected"
   printf 'force-portal\n' >"$(state_file force-portal)"
 }
 
 stop_markers_retained() {
   [[ -f "$(state_file portal-active)" && -f "$(state_file force-portal)" ]] &&
-    [[ "$(<"$(state_file portal-active)")" == portal-active &&
-       "$(<"$(state_file force-portal)")" == force-portal ]]
+    cmp -s "$(state_file portal-active)" "${SANDBOX}/stop-marker.expected" &&
+    [[ "$(<"$(state_file force-portal)")" == force-portal ]]
 }
 
 check_stop_nm_ledger() {
-  local scenario="$1" expected actual
-  expected="$(printf 'argv timeout --kill-after=1 5 %q --wait 3 connection down ceralive-ap' "${NMCLI}")"
-  # The timeout stub does not launch its child when simulating a timeout.
-  if [[ "${2:-}" != timed-out ]]; then expected+=$'\nargv nmcli --wait 3 connection down ceralive-ap'; fi
-  actual="$(awk '/^argv (nmcli|timeout) /' "${CALL_LOG}")"
+  local scenario="$1" expected='' actual uuid
+  if [[ "${2:-}" != unowned ]]; then
+    uuid="$(<"${FIXTURE_NM}/ap-uuid")"
+    expected="$(printf 'argv timeout --kill-after=1 5 %q --wait 3 connection down uuid %s' "${NMCLI}" "${uuid}")"
+    if [[ "${2:-}" != timed-out ]]; then expected+=$'\n'"argv nmcli --wait 3 connection down uuid ${uuid}"; fi
+  fi
+  actual="$(awk '/^argv (nmcli|timeout) / && / (down|delete|del|disconnect|modify|up|add) /' "${CALL_LOG}")"
   if [[ "${actual}" == "${expected}" ]]; then
     pass "${scenario} has only the bounded AP request"
   else
@@ -127,7 +136,7 @@ check_stop_dns() {
 manual_cleanup_precedes_start() {
   awk '
     /^job async stop / {last_stop = NR}
-    /^argv nmcli / {ap = NR}
+    /^argv nmcli .* connection down uuid / {ap = NR}
     /^portal DNS absent at CeraUI start$/ {dns = NR}
     /^job async start ceralive\.service$/ {start = NR}
     END {exit !(last_stop && last_stop < ap && ap < start && dns && dns < start)}
@@ -180,13 +189,14 @@ check_provision_stop() {
   local unit_dump exec_start exec_stop stop_verb system_state manual_jobs
   echo "== Scenario I: shutdown and manual stop =="
   reset_state
-  printf 'portal-active' >"$(state_file portal-active)"
-  : >"$(state_file force-portal)"
+  seed_stop_cleanup
   STUB_REJECT_BLOCKING=1 bash "${PROVISION}" shutdown >/dev/null 2>&1
   both_async_portal_stops_requested && pass "shutdown requests both portal stops" || fail "shutdown requests both portal stops"
   no_start_requested && pass "shutdown never requests a start" || fail "shutdown never requests a start"
   ! called 'job blocking stop ' && pass "shutdown has no blocking stop" || fail "shutdown has no blocking stop"
   check_stop_nm_ledger "shutdown"
+  [[ ! -e "${FIXTURE_NM}/ap-active" && -e "${FIXTURE_NM}/ap-profile" ]] &&
+    pass "shutdown deactivates only its retained AP" || fail "shutdown deactivates only its retained AP"
   [ -e "$(state_file portal-active)" ] && pass "shutdown retains portal marker" || fail "shutdown retains portal marker"
   [ -e "$(state_file force-portal)" ] && pass "shutdown retains force flag" || fail "shutdown retains force flag"
 
@@ -218,7 +228,7 @@ check_provision_stop() {
   no_start_requested && pass "service shutdown never requests a start" || fail "service shutdown never requests a start"
   both_async_portal_stops_requested && ! called 'job blocking stop ' &&
     pass "service shutdown requests both portal stops without waiting" || fail "service shutdown requests both portal stops without waiting"
-  check_stop_nm_ledger "service shutdown after skipping the portal"
+  check_stop_nm_ledger "service shutdown after skipping the portal" unowned
 
   reset_state
   seed_stop_cleanup
@@ -235,16 +245,19 @@ check_provision_stop() {
   stop_markers_retained && pass "manual unit stop retains provisioning flags" || fail "manual unit stop retains provisioning flags"
   for system_state in degraded starting initializing maintenance offline unknown ''; do
     reset_state
+    seed_stop_cleanup
     STUB_SYSTEM_STATE="${system_state}" bash "${PROVISION}" "${stop_verb}" >/dev/null 2>&1
     called 'job async start ceralive.service' && pass "unit stop requests CeraUI start (state=${system_state:-empty})" || fail "unit stop requests CeraUI start (state=${system_state:-empty})"
     check_stop_nm_ledger "unit stop (state=${system_state:-empty})"
   done
   reset_state
+  seed_stop_cleanup
   STUB_SYSTEM_STATE='' STUB_SYSTEM_RC=1 bash "${PROVISION}" "${stop_verb}" >/dev/null 2>&1
   called 'job async start ceralive.service' && pass "unit stop requests CeraUI start on empty failed query" || fail "unit stop requests CeraUI start on empty failed query"
   check_stop_nm_ledger "unit stop on empty failed query"
 
   reset_state
+  seed_stop_cleanup
   STUB_SHUTDOWN_DURING_STOP=1 bash "${PROVISION}" "${stop_verb}" >/dev/null 2>&1
   no_start_requested && pass "shutdown during manual stop does not queue CeraUI" || fail "shutdown during manual stop does not queue CeraUI"
 
@@ -380,6 +393,7 @@ check_provision_stop_mutations() {
          export CALL_LOG="${copy}/calls.log" INVALID_JOB_LOG="${copy}/invalid-jobs"
          STATE="${copy}/state"; DNSDIR="${copy}/dns"
          export CERALIVE_PROVISION_STATE_DIR="${STATE}" CERALIVE_DNSMASQ_SHARED_DIR="${DNSDIR}"
+         export CERALIVE_PROVISION_ACTIVE_FLAG="${STATE}/portal-active"
          if [[ -n "${native_field}" ]]; then
            check_provision_unit_contracts >/dev/null
          else
