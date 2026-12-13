@@ -254,6 +254,7 @@ cp "${PIPELINE_DIR}/mkosi/platform/boot/ceralive-boot-state.sh" "${WORK}/ceraliv
 # core must be staged with it and named via CERALIVE_BOOT_STATE_CORE at every call.
 cp "${PIPELINE_DIR}/mkosi/platform/boot-state-core.sh" "${WORK}/boot-state-core.sh"
 cp "${PIPELINE_DIR}/mkosi/platform/boot/ceralive-rauc-boot-adapter.sh" "${WORK}/ceralive-rauc-boot-adapter.sh"
+cp "${PIPELINE_DIR}/mkosi/platform/boot/boot-script-abi.sh" "${WORK}/boot-script-abi.sh"
 chmod +x "${WORK}"/ceralive-*.sh
 ln -s "${PIPELINE_DIR}/.dev-keys/dev-root-ca.pem" "${WORK}/pki/root-ca.pem"
 ln -s "${PIPELINE_DIR}/.dev-keys/dev-chain.pem" "${WORK}/pki/chain.pem"
@@ -267,6 +268,7 @@ work="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 printf '%s\n' "$*" >>"${work}/backend.calls"
 CERALIVE_BOOT_STATE_FILE="${work}/boot_state.txt" CERALIVE_BOOT_STATE_BIN="${work}/ceralive-boot-state.sh" \
   CERALIVE_BOOT_STATE_CORE="${work}/boot-state-core.sh" \
+  CERALIVE_BOOT_DIR="${work}/fat" CERALIVE_BOOT_SCRIPT_ABI="${work}/boot-script-abi.sh" \
   CERALIVE_KERNEL_CMDLINE_FILE="${work}/cmdline" CERALIVE_BOOT_ATTEMPTS=3 \
   bash "${work}/ceralive-rauc-boot-adapter.sh" "$@"
 if [[ -f "${work}/interrupt" && "$*" == "set-state B bad" ]]; then
@@ -284,6 +286,7 @@ ROOT="${generated_root}" SERIAL_CONSOLE="ttyS2:1500000" \
   DTB_NAME="rk3588-rock-5b-plus.dtb" BOARD_ID="rock-5b-plus" \
   COMPATIBLE_STRING="ceralive-rock-5b-plus" SINGLE_SLOT_FALLBACK="false" \
   bash "${PIPELINE_DIR}/mkosi/platform/boot/install-boot.sh" rootfs >/dev/null
+cp -a "${generated_root}/." "${WORK}/update-tree/"
 SERIAL_CONSOLE=ttyS2:1500000 DTB_NAME=rk3588-rock-5b-plus.dtb BOARD_ID=rock-5b-plus \
   bash "${PIPELINE_DIR}/mkosi/platform/boot/install-boot.sh" boot-partition "${WORK}/fat" >/dev/null
 # This service fixture runs from the CI host's root, not the synthetic GPT.

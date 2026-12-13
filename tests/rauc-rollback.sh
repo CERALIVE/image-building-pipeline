@@ -140,6 +140,7 @@ SIM=""
 
 mock_bs()      { CERALIVE_BOOT_STATE_FILE="${SIM}/boot_state.txt" CERALIVE_BOOT_ATTEMPTS="${BOOT_ATTEMPTS}" bash "${BOOT_STATE_SH}" "$@"; }
 mock_adapter() { CERALIVE_BOOT_STATE_FILE="${SIM}/boot_state.txt" CERALIVE_BOOT_ATTEMPTS="${BOOT_ATTEMPTS}" \
+                 CERALIVE_BOOT_DIR="${SIM}" CERALIVE_BOOT_SCRIPT_ABI="${BOOT_DIR}/boot-script-abi.sh" \
                  CERALIVE_BOOT_STATE_BIN="${BOOT_STATE_SH}" bash "${ADAPTER_SH}" "$@"; }
 
 mock_write_stubs() {
@@ -298,6 +299,8 @@ mock_check_prerequisites() {
 mock_init_board() {
   SIM="$(mktemp -d)"; CLEANUP_DIRS+=("${SIM}")
   mock_write_stubs
+  mkimage -A arm64 -O linux -T script -C none -n 'Rollback selector' \
+    -d "${BOOT_DIR}/boot.scr.cmd" "${SIM}/boot.scr" >/dev/null || exit 1
   mock_bs init >/dev/null                 # BOOT_ORDER="A B", both *_LEFT=BOOT_ATTEMPTS
   printf 'good\n' >"${SIM}/slot_A.bundle"
   printf 'good\n' >"${SIM}/slot_B.bundle"

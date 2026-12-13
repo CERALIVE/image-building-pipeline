@@ -14,8 +14,8 @@
 #   5. Single-slot: only A ever selected; B is "bad"; no phantom fallback.
 #   6. install-boot.sh boot-partition renders board specifics FROM THE MANIFEST
 #      ENV (console/fdtfile differ per board) — nothing hardcoded.
-#   7. boot.scr.cmd statically contains the decrement + manifest-sourced console/
-#      fdtfile + PARTLABEL slot selection (U-Boot path matches the tested twin).
+#   7. Run the selector's record-admission boundary; check the remaining
+#      U-Boot wiring for decrement, board config and PARTLABEL selection.
 #   8. Corruption resilience: the version-2 record (U-Boot `env export -c`) is the
 #      only authority. A truncated / empty / missing / bad-CRC / legacy-text /
 #      malformed record is refused loudly and never replaced by defaults, and a
@@ -48,6 +48,7 @@ source "${BOOT_DIR}/../../../tests/lib/boot-scr-sim.sh"
 # State helper / adapter bound to the throwaway state file + 3-attempt budget.
 bs()      { CERALIVE_BOOT_STATE_FILE="${STATE}" CERALIVE_BOOT_ATTEMPTS=3 bash "${STATE_HELPER}" "$@"; }
 adapter() { CERALIVE_BOOT_STATE_FILE="${STATE}" CERALIVE_BOOT_ATTEMPTS=3 \
+            CERALIVE_BOOT_DIR="${WORK}" CERALIVE_BOOT_SCRIPT_ABI="${BOOT_DIR}/boot-script-abi.sh" \
             CERALIVE_BOOT_STATE_BIN="${STATE_HELPER}" bash "${ADAPTER}" "$@"; }
 
 echo "=============================================================="
@@ -93,6 +94,7 @@ CERALIVE_BOOT_STATE_FILE="${STATE}" CERALIVE_BOOT_STATE_BIN="${STATE_HELPER}" \
   >/dev/null 2>&1 || current_rc=$?
 if [[ "${current_rc}" -ne 0 ]]; then ok "backend get-current fails closed without rauc.slot"; \
   else bad "backend get-current guessed a booted slot without rauc.slot"; fi
+boot_scr_compile "${BOOT_DIR}/boot.scr.cmd" "${WORK}/boot.scr" || exit 1
 assert_eq "backend get-primary = A" "A" "$(adapter get-primary)"
 adapter set-primary B
 assert_eq "after set-primary B"     "B" "$(adapter get-primary)"
@@ -103,6 +105,19 @@ assert_eq "A marked bad -> dropped" "bad" "$(adapter get-state A)"
 assert_eq "BOOT_ORDER drops A"      "B" "$(bs get-order)"
 adapter set-state A good
 assert_eq "A marked good -> back"   "good" "$(adapter get-state A)"
+cp "${STATE}" "${WORK}/state.before"
+printf 'echo legacy selector\n' >"${WORK}/legacy.cmd"
+boot_scr_compile "${WORK}/legacy.cmd" "${WORK}/boot.scr" || exit 1
+for op in 'set-primary A' 'set-state B bad'; do
+  read -r -a args <<<"${op}"
+  if ! adapter "${args[@]}" 2>"${WORK}/adapter.log" &&
+     grep -q 'boot.scr is not a verified v2 selector' "${WORK}/adapter.log" &&
+     cmp -s "${STATE}" "${WORK}/state.before"; then
+    ok "backend refuses ${op} beside a legacy selector without writing the v2 record"
+  else
+    bad "backend ${op} did not refuse the mixed pair"
+  fi
+done
 
 echo
 echo "### 4. mark-good resets the attempt counter (healthy slot stops counting)"
@@ -193,7 +208,7 @@ if [[ ! -f "${guardroot}/etc/rauc/system.conf" ]]; then ok "no system.conf writt
   else bad "system.conf was written despite empty COMPATIBLE_STRING"; fi
 
 echo
-echo "### 7. boot.scr.cmd (U-Boot path) matches the tested engine — static check"
+echo "### 7. boot.scr.cmd (U-Boot path) matches the tested engine"
 assert_contains "decrements A counter (bootcount)" "${BOOT_DIR}/boot.scr.cmd" "setenv BOOT_A_LEFT \"\${cera_next}\""
 assert_contains "decrements B counter (bootcount)" "${BOOT_DIR}/boot.scr.cmd" "setenv BOOT_B_LEFT \"\${cera_next}\""
 # The board's U-Boot has no CONFIG_CMD_SETEXPR, so an arithmetic decrement silently
@@ -205,13 +220,25 @@ else
 fi
 assert_contains "aborts rather than booti-ing an unloaded kernel" "${BOOT_DIR}/boot.scr.cmd" "FATAL /boot/Image missing"
 assert_contains "persists state via fatwrite"      "${BOOT_DIR}/boot.scr.cmd" "fatwrite \${devtype} \${devnum}:1 \${loadaddr} boot_state.txt"
-# shellcheck disable=SC2016
-assert_contains "imports only the checked record fields" "${BOOT_DIR}/boot.scr.cmd" \
-  'env import -c ${loadaddr} ${filesize} BOOT_STATE_VERSION BOOT_ORDER BOOT_A_LEFT BOOT_B_LEFT'
-if grep -vE '^[[:space:]]*#' "${BOOT_DIR}/boot.scr.cmd" | grep -qE 'env (import|export) -t [^ ]+ .*BOOT_'; then
-  bad "boot.scr.cmd still reads or writes the boot state as unchecked text"
+selector_fat="${WORK}/selector-fat"
+mkdir -p "${selector_fat}"
+printf 'console=ttyS2,1500000\nfdtfile=rk3588-rock-5b-plus.dtb\ncera_transient_bootargs=owner-setting\n' \
+  >"${selector_fat}/cera_board.env"
+boot_record "${selector_fat}/boot_state.txt" BOOT_STATE_VERSION=2 'BOOT_ORDER=A B' \
+  BOOT_A_LEFT=3 BOOT_B_LEFT=3 cera_transient_bootargs=foreign-setting
+boot_scr_run "${selector_fat}" "${WORK}/selector.result"
+assert_eq "checked record import does not alter a foreign environment variable" \
+  owner-setting "$(cat "${WORK}/selector.result.foreign")"
+
+printf 'BOOT_ORDER=A B\nBOOT_A_LEFT=3\nBOOT_B_LEFT=3\n' >"${WORK}/legacy-state"
+cp "${WORK}/legacy-state" "${selector_fat}/boot_state.txt"
+boot_scr_run "${selector_fat}" "${WORK}/selector.result"
+if [[ "$(<"${WORK}/selector.result")" == ABORTED &&
+      ! -s "${WORK}/selector.result.loads" && ! -s "${WORK}/selector.result.writes" ]] &&
+   cmp -s "${WORK}/legacy-state" "${selector_fat}/boot_state.txt"; then
+  ok "legacy text cannot admit a slot or cause a write"
 else
-  ok "boot.scr.cmd never reads or writes the boot state as unchecked text"
+  bad "selector accepted or rewrote a legacy record"
 fi
 assert_contains "console from manifest env"        "${BOOT_DIR}/boot.scr.cmd" "console=\${console}"
 assert_contains "fdtfile from manifest env (under rockchip/ vendor subdir)" "${BOOT_DIR}/boot.scr.cmd" "/boot/dtb/rockchip/\${fdtfile}"

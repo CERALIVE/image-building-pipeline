@@ -10,7 +10,7 @@
 #
 # WHY custom (decision D3): the staged RK3588 vendor U-Boot (ENV_IS_NOWHERE) has
 # no working `fw_setenv`, so RAUC's stock `bootloader=uboot` backend cannot persist
-# BOOT_ORDER / bootcount. We keep that exact A/B+bootcount model, but in a text file
+# BOOT_ORDER / bootcount. We keep that exact A/B+bootcount model in a checked record
 # on the FAT `boot` partition instead of U-Boot env — see ceralive-boot-state.sh.
 #
 # RAUC CUSTOM BACKEND INTERFACE (https://rauc.readthedocs.io/ integration.html):
@@ -48,6 +48,13 @@
 set -euo pipefail
 
 die() { printf 'ceralive-rauc-boot-adapter: %s\n' "$*" >&2; exit 1; }
+
+# Direct RAUC mark-active/mark-good calls do not run a bundle's install-check.
+require_v2_selector() {
+  bash "${CERALIVE_BOOT_SCRIPT_ABI:-/usr/lib/ceralive/boot-script-abi.sh}" \
+    "${CERALIVE_BOOT_DIR:-/boot}/boot.scr" ||
+    die 'boot.scr is not a verified v2 selector; refusing to change the boot record'
+}
 
 # Locate the state helper: the installed device path first, then a sibling copy so
 # the adapter is exercisable straight from the source tree by the offline test.
@@ -102,6 +109,7 @@ main() {
       ;;
     set-primary)
       local slot="${1:-}"; [[ -n "${slot}" ]] || die "set-primary needs a bootname"
+      require_v2_selector
       "${boot_state}" set-primary "${slot}"
       ;;
     get-state)
@@ -111,6 +119,7 @@ main() {
     set-state)
       local slot="${1:-}" state="${2:-}"
       [[ -n "${slot}" && -n "${state}" ]] || die "set-state needs: <bootname> <good|bad>"
+      require_v2_selector
       "${boot_state}" set-state "${slot}" "${state}"
       ;;
     -h|--help|"")

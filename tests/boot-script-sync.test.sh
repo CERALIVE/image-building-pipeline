@@ -19,6 +19,8 @@ source "${HERE}/lib/assertions.sh"
 SYNC="${ROOT}/mkosi/runtime/ceralive-boot-script-sync.sh"
 UNIT="${ROOT}/mkosi/runtime/ceralive-boot-script-sync.service"
 INSTALL_BOOT="${ROOT}/mkosi/platform/boot/install-boot.sh"
+BOOT_ABI="${ROOT}/mkosi/platform/boot/boot-script-abi.sh"
+STATE_HELPER="${ROOT}/mkosi/platform/boot/ceralive-boot-state.sh"
 
 for tool in mkimage mke2fs debugfs e2fsck; do
   command -v "${tool}" >/dev/null 2>&1 || { printf 'FAIL: %s is required\n' "${tool}" >&2; exit 1; }
@@ -29,13 +31,20 @@ trap 'rm -rf "${WORK}"' EXIT
 
 hdr() { head -c 64 /dev/zero | tr '\0' "$1"; }
 mkscr() { { hdr "$1"; printf '%s\n' "$2"; } >"$3"; }
+selector() { printf '# selector %s\nsetenv loadaddr 0x00c00000\n%s\n' "$1" "${2:+setenv cera_state_version $2}"; }
+record() { CERALIVE_BOOT_STATE_FILE="${D}/boot/boot_state.txt" bash "${STATE_HELPER}" "$@"; }
+compile_selector() {
+  printf '%s\n' "$1" >"${D}/selector.cmd"
+  mkimage -A arm64 -O linux -T script -C none -n "${3:-Sync fixture}" -d "${D}/selector.cmd" "$2" >/dev/null
+}
 
 fixture() {
   D="$(mktemp -d "${WORK}/case.XXXXXX")"
   mkdir -p "${D}/src" "${D}/boot"
-  mkscr N "new selector body" "${D}/src/boot.scr"
+  record init >/dev/null || exit 1
+  compile_selector "$(selector new 2)" "${D}/src/boot.scr" || exit 1
   (cd "${D}/src" && sha256sum boot.scr >boot.scr.sha256)
-  mkscr O "old selector body" "${D}/boot/boot.scr"
+  compile_selector "$(selector old 2)" "${D}/boot/boot.scr" || exit 1
   cp "${D}/boot/boot.scr" "${D}/old.scr"
   printf '#!/bin/sh\necho "vfat rw,relatime"\n' >"${D}/findmnt"
   chmod +x "${D}/findmnt"
@@ -45,6 +54,7 @@ run_sync() {
   env CERALIVE_BOOT_SCRIPT_SRC="${D}/src/boot.scr" CERALIVE_BOOT_DIR="${D}/boot" \
     CERALIVE_ACTIVATION_ARMED="${D}/armed" CERALIVE_FINDMNT_BIN="${D}/findmnt" \
     CERALIVE_ACTIVATION_LOCK="${D}/lock" \
+    CERALIVE_BOOT_STATE_BIN="${STATE_HELPER}" CERALIVE_BOOT_SCRIPT_ABI="${BOOT_ABI}" \
     "$@" bash "${SYNC}" >"${D}/out" 2>&1
 }
 
@@ -58,7 +68,8 @@ run_sync; rc=$?
   || bad "replace case (rc=${rc}): $(cat "${D}/out")"
 
 fixture
-mkscr X "new selector body" "${D}/boot/boot.scr"
+compile_selector "$(selector new 2)" "${D}/boot/boot.scr" 'Different image name'
+! cmp -s "${D}/src/boot.scr" "${D}/boot/boot.scr" || exit 1
 cp "${D}/boot/boot.scr" "${D}/before.scr"
 run_sync; rc=$?
 { [[ ${rc} -eq 0 ]] && cmp -s "${D}/before.scr" "${D}/boot/boot.scr" && [[ ! -e "${D}/boot/boot.scr.prev" ]]; } \
@@ -66,7 +77,7 @@ run_sync; rc=$?
   || bad "same-body case (rc=${rc}): $(cat "${D}/out")"
 
 fixture
-mkscr X "new selector body" "${D}/boot/boot.scr"
+compile_selector "$(selector new 2)" "${D}/boot/boot.scr" 'Different image name'
 printf 'junk' >"${D}/boot/boot.scr.new"
 run_sync; rc=$?
 { [[ ${rc} -eq 0 ]] && [[ ! -e "${D}/boot/boot.scr.new" ]]; } \
@@ -146,70 +157,67 @@ exec {lk}>&-
 
 echo "== record version guard"
 
-STATE_HELPER="${ROOT}/mkosi/platform/boot/ceralive-boot-state.sh"
-selector() { printf '# selector %s\nsetenv loadaddr 0x00c00000\n%s\n' "$1" "${2:+setenv cera_state_version $2}"; }
-ship() { mkscr N "$1" "${D}/src/boot.scr"; (cd "${D}/src" && sha256sum boot.scr >boot.scr.sha256); }
 live() { mkscr O "$1" "${D}/boot/boot.scr"; cp "${D}/boot/boot.scr" "${D}/old.scr"; }
-record() { CERALIVE_BOOT_STATE_FILE="${D}/boot/boot_state.txt" bash "${STATE_HELPER}" "$@"; }
-run_guarded() {
-  run_sync CERALIVE_BOOT_STATE_BIN="${STATE_HELPER}" CERALIVE_BOOT_STATE_FILE="${D}/boot/boot_state.txt" \
-    CERALIVE_BOOT_SCRIPT_ABI="${ROOT}/mkosi/platform/boot/boot-script-abi.sh"
-}
 unchanged() { cmp -s "${D}/old.scr" "${D}/boot/boot.scr" && [[ ! -e "${D}/boot/boot.scr.prev" && ! -e "${D}/boot/boot.scr.new" ]]; }
-compile_selector() {
-  printf '%s\n' "$1" >"${D}/selector.cmd"
-  mkimage -A arm64 -O linux -T script -C none -n 'Sync fixture' -d "${D}/selector.cmd" "$2" >/dev/null
-}
 
 # A rollback-era or stale payload must never take a checked-record selector back to
 # one that rebuilds defaults from a damaged record.
 for case in 2:legacy 3:2; do
-  fixture; record init >/dev/null
-  live "$(selector live "${case%%:*}")"
+  fixture
+  compile_selector "$(selector live "${case%%:*}")" "${D}/boot/boot.scr"
+  cp "${D}/boot/boot.scr" "${D}/old.scr"
   shipped="${case#*:}"; [[ "${shipped}" != legacy ]] || shipped=""
-  ship "$(selector shipped "${shipped}")"
-  run_guarded; rc=$?
-  { [[ ${rc} -eq 1 ]] && unchanged && grep -q 'refusing to downgrade the selector' "${D}/out"; } \
+  compile_selector "$(selector shipped "${shipped}")" "${D}/src/boot.scr"
+  (cd "${D}/src" && sha256sum boot.scr >boot.scr.sha256)
+  run_sync; rc=$?
+  { [[ ${rc} -eq 1 ]] && unchanged && grep -q 'cannot verify both v2 selector images' "${D}/out"; } \
     && ok "a version-${case%%:*} selector is never replaced by a ${case#*:} one" \
     || bad "downgrade ${case} (rc=${rc}): $(cat "${D}/out")"
 done
 
 # A v2 record alone is not a freshly flashed v2 selector/record pair.
-fixture; record init >/dev/null
-live "$(selector live)"
-ship "$(selector shipped 2)"
-run_guarded; rc=$?
+fixture
+compile_selector "$(selector live)" "${D}/boot/boot.scr"
+cp "${D}/boot/boot.scr" "${D}/old.scr"
+run_sync; rc=$?
 { [[ ${rc} -eq 1 ]] && unchanged; } \
   && ok "a legacy selector stays untouched even when the record reads as version 2" \
   || bad "legacy selector is replaced over a v2 record (rc=${rc}): $(cat "${D}/out")"
+compile_selector "$(selector shipped)" "${D}/src/boot.scr"
+(cd "${D}/src" && sha256sum boot.scr >boot.scr.sha256)
+cp "${D}/boot/boot_state.txt" "${D}/record.before"
+run_sync; rc=$?
+{ [[ ${rc} -eq 1 ]] && unchanged && cmp -s "${D}/record.before" "${D}/boot/boot_state.txt"; } \
+  && ok "two valid legacy selector images cannot bypass v2 record admission" \
+  || bad "two legacy selectors bypassed record admission (rc=${rc}): $(cat "${D}/out")"
 for state in legacy-text missing; do
   fixture
-  [[ "${state}" != legacy-text ]] || printf 'BOOT_ORDER=A B\nBOOT_A_LEFT=3\nBOOT_B_LEFT=3\n' >"${D}/boot/boot_state.txt"
-  live "$(selector live)"
-  ship "$(selector shipped 2)"
-  run_guarded; rc=$?
+  if [[ "${state}" == legacy-text ]]; then
+    printf 'BOOT_ORDER=A B\nBOOT_A_LEFT=3\nBOOT_B_LEFT=3\n' >"${D}/boot/boot_state.txt"
+  else
+    rm "${D}/boot/boot_state.txt"
+  fi
+  run_sync; rc=$?
   { [[ ${rc} -eq 1 ]] && unchanged && grep -q 'would stop automatic boot' "${D}/out"; } \
     && ok "no version-2 selector over a ${state} record" \
     || bad "upgrade over ${state} record (rc=${rc}): $(cat "${D}/out")"
 done
-fixture; record init >/dev/null
+fixture
 compile_selector "$(selector live 2)" "${D}/boot/boot.scr"
 compile_selector "$(selector shipped 2)" "${D}/src/boot.scr"
 (cd "${D}/src" && sha256sum boot.scr >boot.scr.sha256)
-run_guarded; rc=$?
+run_sync; rc=$?
 { [[ ${rc} -eq 0 ]] && cmp -s "${D}/src/boot.scr" "${D}/boot/boot.scr"; } \
   && ok "a changed selector of the same record version is still updated" \
   || bad "same-version update (rc=${rc}): $(cat "${D}/out")"
 
-fixture; record init >/dev/null
+fixture
 live "$(selector corrupt 2)"
-compile_selector "$(selector shipped 2)" "${D}/src/boot.scr"
-(cd "${D}/src" && sha256sum boot.scr >boot.scr.sha256)
-run_guarded; rc=$?
+run_sync; rc=$?
 { [[ ${rc} -eq 1 ]] && unchanged && grep -q 'cannot verify both v2 selector images' "${D}/out"; } \
   && ok "a marker alone is not a verified v2 selector" || bad "accepted invalid live selector (rc=${rc})"
 
-fixture; record init >/dev/null
+fixture
 compile_selector "$(selector live 2)" "${D}/boot/boot.scr"
 cp "${D}/boot/boot.scr" "${D}/valid-live.scr"
 compile_selector "$(selector shipped 2)" "${D}/src/boot.scr"
@@ -219,7 +227,7 @@ printf X | dd of="${D}/boot/boot.scr" bs=1 seek=40 conv=notrunc status=none
 cmp -s -i 64 "${D}/valid-live.scr" "${D}/boot/boot.scr" &&
   ! cmp -s "${D}/valid-live.scr" "${D}/boot/boot.scr" || exit 1
 cp "${D}/boot/boot.scr" "${D}/old.scr"
-run_guarded; rc=$?
+run_sync; rc=$?
 { [[ ${rc} -eq 1 ]] && unchanged && grep -q 'cannot verify both v2 selector images' "${D}/out"; } \
   && ok "bad uImage header CRC refuses despite intact selector payload" \
   || bad "accepted bad uImage header CRC (rc=${rc})"
@@ -240,9 +248,9 @@ env "${BOARD_ENV[@]}" bash "${INSTALL_BOOT}" boot-partition "${PARTITION}" >/dev
 cmp -s -i 64 "${PAYLOAD}/boot.scr" "${PARTITION}/boot.scr" \
   && ok "the shipped script has the same body as the one the boot partition gets" \
   || bad "payload body differs from the boot-partition boot.scr"
-[[ "$(grep -a -c -x 'setenv cera_state_version 2' "${PAYLOAD}/boot.scr")" == 1 ]] \
-  && ok "the compiled selector declares the version-2 record the guard reads" \
-  || bad "compiled boot.scr lacks its record version line"
+bash "${BOOT_ABI}" "${PAYLOAD}/boot.scr" \
+  && ok "the installed ABI verifier admits the compiled selector as v2" \
+  || bad "the compiled boot.scr is not admitted by the ABI verifier"
 
 env "${BOARD_ENV[@]}" bash "${INSTALL_BOOT}" boot-payload >/dev/null 2>&1 \
   && bad "boot-payload accepted a missing destination" \

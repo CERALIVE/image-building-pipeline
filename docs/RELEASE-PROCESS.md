@@ -473,13 +473,16 @@ tag.
 
 The raw disk's large logical size is flash geometry, not transport size. The
 assembler creates it sparse and every build-time parity check operates on those
-uncompressed bytes. After the build-log census, `release.yml` runs
-`preflash-verify.sh` against that uncompressed `.raw`. For a compact factory
+uncompressed bytes. After the build-log census, `release-candidate-build.yml`
+runs `preflash-verify.sh` against that uncompressed `.raw`. It checks the actual
+FAT selector's v2 ABI and matches its script body to the production source,
+separately from decoding the v2 record and checking the manual recovery script.
+For a compact factory
 profile the build verifies fit against the declared media floor, not a
 measurement. Physical preflash must still use the actual sector count.
 Complete the [storage qualification matrix](factory-storage.md) before release.
-Only after the artifact checks does candidate
-sealing call `ci/seal-raw-candidate.sh`. The sealer uses `xz -T0 -6`: level 6 is
+Only after preflash passes does candidate sealing call `ci/seal-raw-candidate.sh`.
+The sealer uses `xz -T0 -6`: level 6 is
 a deliberate middle ground between download size and the disproportionate CPU
 cost of `-9`, while `-T0` uses the production runner's available cores. It emits
 `<timestamp>.raw.xz`, `<timestamp>.raw.xz.sha256`, and `raw.sha256` (the digest of

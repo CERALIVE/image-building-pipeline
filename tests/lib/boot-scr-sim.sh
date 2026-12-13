@@ -28,7 +28,7 @@ boot_scr_run() (
   fat="$1" result="$2"
   mem="$(mktemp -d)"
   trap 'rm -rf -- "${mem}"' EXIT
-  rm -f -- "${result}" "${result}.writes" "${result}.loads" "${result}.imports"
+  rm -f -- "${result}" "${result}.writes" "${result}.loads" "${result}.imports" "${result}.foreign"
   devtype=mmc devnum=0 kernel_addr_r=0x2000 fdt_addr_r=0x3000 ramdisk_addr_r=0x4000 filesize=0
   # The board DEFAULT environment differs: the Orange Pi 5 Plus has no `loadaddr`.
   [[ -z "${CERA_DEFAULT_LOADADDR-0x1000}" ]] || loadaddr="${CERA_DEFAULT_LOADADDR-0x1000}"
@@ -59,7 +59,8 @@ boot_scr_run() (
         out="$(python3 -I "${BOOT_SCR_SIM_LIB}/uboot-env-c.py" import "${mem}/${addr}" "${size}" "$@")" || return 1
         while IFS= read -r line; do
           case "${line}" in "") ;; -*) unset "${line#-}" ;; *) printf -v "${line%%=*}" '%s' "${line#*=}" ;; esac
-        done <<<"${out}" ;;
+        done <<<"${out}"
+        printf '%s\n' "${cera_transient_bootargs:-}" >>"${result}.foreign" ;;
       export/-c)
         [[ "$3" == -s ]] || return 1
         require_addr "$5"

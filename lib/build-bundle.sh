@@ -57,6 +57,39 @@ adaptive=block-hash-index
 EOF
 }
 
+# Do not sign a v2 claim about a stale or mixed ext4 payload. Inspect the actual
+# slot (including any injected selector), not the input tree. Direct builds
+# such as the rollback probe may omit the selector and leave the live v2 one in place.
+verify_rk_boot_payload() (
+  local slot="$1" boot="$2" tmp path src entry payload=/usr/lib/ceralive/boot
+  require_cmd debugfs
+  tmp="$(mktemp -d)" || return 1
+  trap 'rm -rf -- "${tmp}"' EXIT
+  for entry in \
+    'usr/bin/ceralive-boot-state:ceralive-boot-state.sh' \
+    'usr/lib/ceralive/boot-state-core.sh:../boot-state-core.sh' \
+    'usr/lib/ceralive/boot-script-abi.sh:boot-script-abi.sh' \
+    'usr/lib/rauc/ceralive-pre-install:rauc-pre-install' \
+    'usr/lib/rauc/ceralive-rauc-boot-adapter:ceralive-rauc-boot-adapter.sh'; do
+    path="${entry%:*}" src="${entry#*:}"
+    debugfs -R "cat /${path}" "${slot}" 2>/dev/null | cmp -s - "${boot}/${src}" ||
+      { printf 'RK3588 bundle rootfs lacks the current v2 %s\n' "${path}" >&2; return 1; }
+  done
+  debugfs -R 'cat /etc/rauc/system.conf' "${slot}" 2>/dev/null >"${tmp}/system.conf" &&
+    grep -Fxq 'pre-install=/usr/lib/rauc/ceralive-pre-install' "${tmp}/system.conf" ||
+    { printf 'RK3588 bundle rootfs lacks the v2 RAUC pre-install binding\n' >&2; return 1; }
+  if ! debugfs -R "stat ${payload}/boot.scr" "${slot}" 2>/dev/null | grep -q '^Inode:' &&
+     ! debugfs -R "stat ${payload}/boot.scr.sha256" "${slot}" 2>/dev/null | grep -q '^Inode:'; then
+    return 0
+  fi
+  debugfs -R "cat ${payload}/boot.scr" "${slot}" 2>/dev/null >"${tmp}/boot.scr" &&
+    debugfs -R "cat ${payload}/boot.scr.sha256" "${slot}" 2>/dev/null >"${tmp}/boot.scr.sha256" &&
+    bash "${boot}/boot-script-abi.sh" "${tmp}/boot.scr" &&
+    [[ "$(awk 'NR == 1 { print $1 }' "${tmp}/boot.scr.sha256")" == \
+       "$(sha256sum "${tmp}/boot.scr" | awk '{ print $1 }')" ]] ||
+    { printf 'RK3588 bundle boot.scr payload is not a verified v2 selector with a matching checksum\n' >&2; return 1; }
+)
+
 # Stage both directions of the RK3588 boot-generation contract in the signed
 # payload. The board ID passed by the orchestrator differs from the Orange stem.
 stage_rk_boot_admission() {
@@ -65,6 +98,7 @@ stage_rk_boot_admission() {
     rock-5b-plus|orangepi5-plus|orange-pi-5-plus) ;;
     *) return 0 ;;
   esac
+  verify_rk_boot_payload "${content}/rootfs.ext4" "${boot}" || return 1
   install -m 0755 "${boot}/rauc-install-check" "${content}/install-check.sh" || return 1
   install -m 0644 "${boot}/boot-script-abi.sh" "${boot}/ceralive-boot-state.sh" \
     "${boot}/../boot-state-core.sh" "${content}/" || return 1

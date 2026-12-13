@@ -11,7 +11,7 @@
 #   2. Gap idblock    — Rockchip "RKNS" at sector 64.
 #   3. Gap FIT        — parseable U-Boot FIT at sector 16384 whose embedded or
 #                       external payload extents are bounded and SHA-256-valid.
-#   4. Boot partition — compiled boot.scr, Rock board metadata, boot_state.txt and
+#   4. Boot partition — source-matched v2 boot.scr, board metadata, boot_state.txt and
 #                       recovery.scr are all present on the FAT boot
 #                       partition (offset GAP_MB * 1 MiB).
 #   5. Boot state     — boot_state.txt decodes, with the shipped reader, as a
@@ -472,15 +472,25 @@ check_boot_partition() {
   require_tool mtype || { fail "Boot partition: staged selector and board metadata"; return; }
   require_tool mcopy || { fail "Boot partition: staged selector and board metadata"; return; }
   require_tool mkimage || { fail "Boot partition: staged selector and board metadata"; return; }
-  local f missing="" tmp script recovery board_env valid=1
+  local f missing="" tmp script recovery board_env selector_valid=1 valid=1
   for f in boot.scr cera_board.env boot_state.txt recovery.scr; do
     mdir -i "${img}@@${boot_off}" "::/${f}" >/dev/null 2>&1 || missing="${missing} ${f}"
   done
   tmp="$(mktemp -d)"
   script="${tmp}/boot.scr"
   recovery="${tmp}/recovery.scr"
-  mcopy -i "${img}@@${boot_off}" ::/boot.scr "${script}" >/dev/null 2>&1 || valid=0
+  mcopy -i "${img}@@${boot_off}" ::/boot.scr "${script}" >/dev/null 2>&1 || selector_valid=0
   mcopy -i "${img}@@${boot_off}" ::/recovery.scr "${recovery}" >/dev/null 2>&1 || valid=0
+  local boot_source="${PIPELINE_DIR}/mkosi/platform/boot"
+  if ! bash "${boot_source}/boot-script-abi.sh" "${script}"; then
+    selector_valid=0
+    info "boot.scr is not a verified v2 selector"
+  # Skip the 64-byte uImage header and 8-byte script length table. Production
+  # labels were checked by the GPT gate, so no bench relabeling is expected here.
+  elif ! cmp -s -i 72:0 "${script}" "${boot_source}/boot.scr.cmd"; then
+    selector_valid=0
+    info "boot.scr body does not match the source-approved production selector"
+  fi
   mkimage -l "${script}" 2>/dev/null | grep -c 'AArch64 Linux Script' >/dev/null || valid=0
   mkimage -l "${recovery}" 2>/dev/null | grep -c 'AArch64 Linux Script' >/dev/null || valid=0
   board_env="$(mtype -i "${img}@@${boot_off}" ::/cera_board.env 2>/dev/null || true)"
@@ -490,13 +500,12 @@ check_boot_partition() {
   grep -qx "board_id=${BOARD_IDENTITY_BOARD_ID}" <<<"${board_env}" || valid=0
   grep -qx "fdtfile=${BOARD_IDENTITY_DTB}" <<<"${board_env}" || valid=0
   rm -rf "${tmp}"
-  if [[ -z "${missing}" ]] && (( valid == 1 )); then
-    pass "Boot partition: compiled AArch64 selector + ${BOARD_IDENTITY_BOARD} board metadata + recovery files"
-    info "boot partition @ offset ${boot_off} — selector parses and board DTB metadata matches"
+  if [[ -z "${missing}" ]] && (( selector_valid == 1 && valid == 1 )); then
+    pass "Boot partition: source-approved v2 selector + ${BOARD_IDENTITY_BOARD} board metadata + recovery files"
   else
-    fail "Boot partition: compiled AArch64 selector + ${BOARD_IDENTITY_BOARD} board metadata + recovery files"
+    fail "Boot partition: source-approved v2 selector + ${BOARD_IDENTITY_BOARD} board metadata + recovery files"
     [[ -z "${missing}" ]] || info "missing from boot partition @ offset ${boot_off}:${missing}"
-    (( valid == 1 )) || info "boot.scr, recovery.scr, or ${BOARD_IDENTITY_BOARD} board metadata (board_id=${BOARD_IDENTITY_BOARD_ID} fdtfile=${BOARD_IDENTITY_DTB}) is malformed"
+    (( valid == 1 )) || info "recovery.scr or ${BOARD_IDENTITY_BOARD} board metadata (board_id=${BOARD_IDENTITY_BOARD_ID} fdtfile=${BOARD_IDENTITY_DTB}) is malformed"
   fi
 }
 

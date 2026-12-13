@@ -31,7 +31,8 @@ done
 capture_bundle() (
   # shellcheck source=../lib/build-bundle.sh
   source "${repo}/lib/build-bundle.sh"
-  make_slot_image() { printf 'unwritten ext4 fixture\n' >"$2"; }
+  # Geometry is not under test here, but the signer must inspect real slot bytes.
+  make_slot_image() { truncate -s 16M "$2" && mkfs.ext4 -q -d "$1" "$2"; }
   bundle_with_rauc() { cp -a -- "$1" "${work}/${BUNDLE_TS}.content" && : >"$2"; }
   export BUNDLE_TS="$1" BUNDLE_OUT_DIR="${work}/out"
   build-bundle "$2" "$3" >"${work}/$1.build.log" 2>&1
@@ -109,6 +110,31 @@ printf '[image.certs]\nfilename=certs.tar\n' >>"${work}/mixed.content/manifest.r
 printf 'echo legacy selector\n' >"${work}/legacy.cmd"
 mkimage -A arm64 -O linux -T script -C none -n 'Legacy fixture' \
   -d "${work}/legacy.cmd" "${work}/legacy.scr" >/dev/null || exit 1
+
+payload="${work}/ab/root/usr/lib/ceralive/boot"
+mkdir -p "${payload}"
+cp "${work}/ab/fat/boot.scr" "${payload}/"
+(cd "${payload}" && sha256sum boot.scr >boot.scr.sha256)
+capture_bundle rk-with-selector "${BOARD_ID}" "${work}/ab/root" \
+  && ok 'v2 rootfs with a verified selector reaches signing' \
+  || bad "valid selector bundle rejected: $(<"${work}/rk-with-selector.build.log")"
+cp "${work}/legacy.scr" "${payload}/boot.scr"
+(cd "${payload}" && sha256sum boot.scr >boot.scr.sha256)
+if ! capture_bundle rk-legacy-selector "${BOARD_ID}" "${work}/ab/root" &&
+   [[ ! -e "${work}/rk-legacy-selector.content" ]] &&
+   grep -q 'payload is not a verified v2 selector' "${work}/rk-legacy-selector.build.log"; then
+  ok 'legacy selector with a matching checksum is refused before signing'
+else
+  bad 'legacy selector payload was not refused before signing'
+fi
+rm -rf -- "${payload}"
+if ! capture_bundle rk-legacy-root "${BOARD_ID}" "${work}/old" &&
+   [[ ! -e "${work}/rk-legacy-root.content" ]] &&
+   grep -q 'rootfs lacks the current v2' "${work}/rk-legacy-root.build.log"; then
+  ok 'pre-v2 rootfs is refused before signing'
+else
+  bad 'pre-v2 rootfs was not refused before signing'
+fi
 
 run_case() {
   local name="$1" layout="$2" expected="$3" root="${work}/old" content="${work}/rk.content"

@@ -800,6 +800,8 @@ build_repro_bundle() {
     mkdir -p "$tree/etc" "$tree/usr/bin"
     printf 'ceralive\n' > "$tree/etc/hostname"
     printf 'bin\n'      > "$tree/usr/bin/app"
+    ROOT="$tree" COMPATIBLE_STRING=ceralive-rock-5b-plus \
+      bash "$PIPELINE_DIR/mkosi/platform/boot/install-boot.sh" rootfs
   fi
   rm -rf "$out"; mkdir -p "$out"
   env CERALIVE_RAUC_PKI_DIR="$PIPELINE_DIR/.dev-keys" \
