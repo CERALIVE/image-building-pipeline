@@ -140,6 +140,7 @@ build_preflash_fixture_variant() {
       DTB_NAME=rk3588-rock-5b-plus.dtb BOARD_ID=rock-5b-plus \
       COMPATIBLE_STRING=ceralive-rock-5b-plus SINGLE_SLOT_FALLBACK=false \
       bash "$BOOT_DIR/install-boot.sh" rootfs >/dev/null
+    printf 'PARTLABEL=data /data ext4 defaults,noatime,nofail,x-systemd.growfs 0 2\n' >>"$base/rootfs/etc/fstab"
     truncate -s 4096 "$base/fit-payload.bin"
     cat >"$base/fit.its" <<'EOF'
 /dts-v1/;

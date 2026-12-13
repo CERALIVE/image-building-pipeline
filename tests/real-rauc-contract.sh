@@ -276,6 +276,7 @@ ROOT="${generated_root}" SERIAL_CONSOLE="ttyS2:1500000" \
   COMPATIBLE_STRING="ceralive-rock-5b-plus" SINGLE_SLOT_FALLBACK="false" \
   bash "${PIPELINE_DIR}/mkosi/platform/boot/install-boot.sh" rootfs >/dev/null
 cp -a "${generated_root}/." "${WORK}/update-tree/"
+printf 'PARTLABEL=data /data ext4 defaults,noatime,nofail,x-systemd.growfs 0 2\n' >>"${WORK}/update-tree/etc/fstab"
 SERIAL_CONSOLE=ttyS2:1500000 DTB_NAME=rk3588-rock-5b-plus.dtb BOARD_ID=rock-5b-plus \
   bash "${PIPELINE_DIR}/mkosi/platform/boot/install-boot.sh" boot-partition "${WORK}/fat" >/dev/null
 # This service fixture runs from the CI host's root, not the synthetic GPT.

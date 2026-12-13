@@ -18,7 +18,8 @@ done
 
 install_boot="${repo}/mkosi/platform/boot/install-boot.sh"
 export BOARD_ID=rock-5b-plus COMPATIBLE_STRING=ceralive-rock-5b-plus \
-  DTB_NAME=rockchip/rk3588-rock-5b-plus.dtb SERIAL_CONSOLE=ttyS2:1500000
+  DTB_NAME=rockchip/rk3588-rock-5b-plus.dtb SERIAL_CONSOLE=ttyS2:1500000 \
+  CERALIVE_BENCH_LABELS=0 SINGLE_SLOT_FALLBACK=false
 for layout in ab single; do
   single=false
   [[ "${layout}" == ab ]] || single=true
@@ -26,6 +27,8 @@ for layout in ab single; do
     bash "${install_boot}" rootfs >"${work}/${layout}.log" 2>&1 &&
     SINGLE_SLOT_FALLBACK="${single}" bash "${install_boot}" boot-partition "${work}/${layout}/fat" \
       >>"${work}/${layout}.log" 2>&1 || { cat "${work}/${layout}.log"; exit 1; }
+  printf 'PARTLABEL=data /data ext4 defaults,noatime,nofail,x-systemd.growfs 0 2\n' \
+    >>"${work}/${layout}/root/etc/fstab"
 done
 
 capture_bundle() (
@@ -42,6 +45,9 @@ capture_bundle() (
   build-bundle "$2" "$3" >"${work}/$1.build.log" 2>&1
 )
 capture_bundle rk "${BOARD_ID}" "${work}/ab/root" || { cat "${work}/rk.build.log"; exit 1; }
+SINGLE_SLOT_FALLBACK=true capture_bundle rk-single "${BOARD_ID}" "${work}/single/root" \
+  && ok 'explicit single-slot bundle with only slot A reaches signing' \
+  || bad "single-slot bundle rejected: $(<"${work}/rk-single.build.log")"
 COMPATIBLE_STRING=ceralive-x86-minipc capture_bundle x86 x86-minipc "${work}/x86" \
   || { cat "${work}/x86.build.log"; exit 1; }
 
@@ -192,9 +198,72 @@ bench_payload="${bench_tree}/usr/lib/ceralive/boot"
 CERALIVE_BENCH_LABELS=1 ROOT="${bench_tree}" bash "${install_boot}" rootfs >"${work}/bench.log" 2>&1 &&
   CERALIVE_BENCH_LABELS=1 bash "${install_boot}" boot-payload "${bench_payload}" >>"${work}/bench.log" 2>&1 ||
   { cat "${work}/bench.log"; exit 1; }
+printf 'PARTLABEL=xdata /data ext4 defaults,noatime,nofail,x-systemd.growfs 0 2\n' >>"${bench_tree}/etc/fstab"
 CERALIVE_BENCH_LABELS=1 capture_bundle rk-bench "${BOARD_ID}" "${bench_tree}" \
   && ok 'the installer-rendered bench selector reaches signing for bench labels' \
   || bad "bench selector bundle rejected: $(<"${work}/rk-bench.build.log")"
+mv "${bench_payload}" "${work}/bench-selector" || exit 1
+CERALIVE_BENCH_LABELS=1 capture_bundle rk-bench-no-selector "${BOARD_ID}" "${bench_tree}" \
+  && ok 'a bench rootfs without a selector reaches signing for bench labels' \
+  || bad "bench bundle without selector rejected: $(<"${work}/rk-bench-no-selector.build.log")"
+mv "${work}/bench-selector" "${bench_payload}" || exit 1
+
+# Keep the selector, if present, correct for the signing policy. Only the
+# rootfs configuration comes from the opposite layout.
+for direction in prod-selector-bench-root bench-selector-prod-root; do
+  policy=0 root="${bench_tree}" selector="${work}/ab/fat/boot.scr"
+  if [[ "${direction}" == bench-selector-prod-root ]]; then
+    policy=1 root="${work}/ab/root" selector="${bench_payload}/boot.scr"
+  fi
+  mixed="${work}/${direction}/root"
+  mkdir -p "${mixed}"
+  cp -a "${root}/." "${mixed}/" || exit 1
+  mixed_payload="${mixed}/usr/lib/ceralive/boot"
+  mkdir -p "${mixed_payload}"
+  cp "${selector}" "${mixed_payload}/boot.scr" || exit 1
+  (cd "${mixed_payload}" && sha256sum boot.scr >boot.scr.sha256) || exit 1
+  CERALIVE_BENCH_LABELS="${policy}" refuse_bundle "${direction}" "${mixed}" \
+    'partition-label policy mismatch in /etc/rauc/system.conf'
+  rm "${mixed_payload}/boot.scr" "${mixed_payload}/boot.scr.sha256" || exit 1
+  CERALIVE_BENCH_LABELS="${policy}" refuse_bundle "${direction}-no-selector" "${mixed}" \
+    'partition-label policy mismatch in /etc/rauc/system.conf'
+done
+
+# Exercise each reference on its own so rejection of one bad file cannot hide
+# acceptance of another. These fixtures deliberately omit the selector.
+for fault in slot-a slot-b slot-device-duplicate slot-device-format slot-bootname slot-third \
+  cert-device data-directory boot data boot-duplicate boot-ro boot-wrong-target data-missing; do
+  root="${work}/label-${fault}/root"
+  mkdir -p "${root}"
+  cp -a "${work}/ab/root/." "${root}/" || exit 1
+  rm -rf -- "${root}/usr/lib/ceralive/boot"
+  conf="${root}/etc/rauc/system.conf"
+  fstab="${root}/etc/fstab"
+  expected=/etc/rauc/system.conf
+  case "${fault}" in
+    slot-a) sed -i 's|by-partlabel/rootfs_a$|by-partlabel/xrootfs_a|' "${conf}" ;;
+    slot-b) sed -i 's|by-partlabel/rootfs_b$|by-partlabel/rootfs_a|' "${conf}" ;;
+    slot-device-duplicate) sed -i '/^device=.*\/rootfs_b$/a device=/dev/disk/by-partlabel/xrootfs_b' "${conf}" ;;
+    slot-device-format) sed -i 's|^device=/dev/disk/by-partlabel/rootfs_a$|device = /dev/disk/by-partlabel/rootfs_a|' "${conf}" ;;
+    slot-bootname) sed -i 's/^bootname=B$/bootname=A/' "${conf}" ;;
+    slot-third) printf '\n[slot.rootfs.2]\ndevice=/dev/disk/by-partlabel/xrootfs_b\ntype=ext4\nbootname=C\n' >>"${conf}" ;;
+    cert-device) sed -i 's|^device=/data/ceralive/certs/\.rauc-certs-slot$|device=/dev/disk/by-partlabel/rootfs_a|' "${conf}" ;;
+    data-directory) sed -i 's|^data-directory=/data/ceralive/rauc$|data-directory=/boot/rauc|' "${conf}" ;;
+    *) expected=/etc/fstab
+       case "${fault}" in
+         boot) sed -i 's/^PARTLABEL=boot /PARTLABEL=xboot /' "${fstab}" ;;
+         data) sed -i 's/^PARTLABEL=data /PARTLABEL=xdata /' "${fstab}" ;;
+         boot-duplicate) printf 'UUID=wrong /boot/ vfat rw 0 2\n' >>"${fstab}" ;;
+         boot-ro) sed -i 's/ vfat rw,/ vfat ro,/' "${fstab}" ;;
+         boot-wrong-target) printf 'PARTLABEL=xboot /mnt/boot vfat rw 0 2\n' >>"${fstab}" ;;
+         data-missing) sed -i '/^PARTLABEL=data /d' "${fstab}" ;;
+       esac ;;
+  esac
+  refuse_bundle "rk-label-${fault}" "${root}" "partition-label policy mismatch in ${expected}"
+done
+refuse_bundle rk-missing-slot-b "${work}/single/root" 'partition-label policy mismatch in /etc/rauc/system.conf'
+SINGLE_SLOT_FALLBACK=true refuse_bundle rk-unexpected-slot-b "${work}/ab/root" \
+  'partition-label policy mismatch in /etc/rauc/system.conf'
 cp "${bench_payload}/boot.scr" "${bench_payload}/boot.scr.sha256" "${payload}/" || exit 1
 refuse_bundle rk-bench-in-production "${work}/ab/root" 'boot.scr body does not match the approved selector'
 cp "${work}/ab/fat/boot.scr" "${bench_payload}/" || exit 1
