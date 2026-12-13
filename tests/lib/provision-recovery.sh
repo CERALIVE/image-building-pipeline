@@ -14,7 +14,8 @@ SAME_NAME_STATION=912675fe-ec74-4c83-bf5b-b25b3f29d444
 # (FIXTURE_PROCESS) before the call takes effect, or ("run-<verb>") run that
 # provisioning command from inside the call, or ("stopjob", "jobfail") have the
 # fake manager see a CeraUI stop queued meanwhile or a CeraUI job that is
-# accepted and then fails; those three let the call proceed.
+# accepted and then fails; those three let the call proceed. "empty" answers
+# successfully with no output.
 stub_fault() {
   local action pattern first last count=0 file="${FIXTURE_JOBS}/fault-count"
   [[ -n "${STUB_FAULT:-}" ]] || return 0
@@ -29,6 +30,7 @@ stub_fault() {
     kill) kill -KILL "${FIXTURE_PROCESS}" ;;
     run-*) bash "${CERALIVE_PROVISION_BIN}" "${action#run-}" >/dev/null 2>&1; return 0 ;;
     stopjob|jobfail) : >"${FIXTURE_JOBS}/ceraui-${action}"; return 0 ;;
+    empty) exit 0 ;;
   esac
   return 1
 }
@@ -139,6 +141,7 @@ recovery_nm() {
       fi
       if [[ "${STUB_AP_UP_FAIL_ON:-}" == "${iface}" ]]; then exit 4; fi
       cp "${FIXTURE_NM}/ap-profile" "${FIXTURE_NM}/ap-active"
+      cp "${CERALIVE_UPTIME_FILE}" "${FIXTURE_NM}/up-at"
       if [[ "${STUB_KILL_ON_AP:-}" == "${iface}" ]]; then kill -KILL "${FIXTURE_PROCESS}"; fi
       if [[ "${STUB_AP_UP_UPLINK:-}" == "${iface}" ]]; then : >"${FIXTURE_NM}/uplink"; fi
       exit ;;
@@ -181,6 +184,8 @@ recovery_nm() {
       printf 'ap\n%s\n' "$(<"${FIXTURE_NM}/ap-profile")"; exit ;;
     '--mode multiline --terse --escape no --fields GENERAL.DEVICE,GENERAL.CON-UUID device show')
       [[ "${STUB_ACTIVE_UUID_ERROR:-}" != 1 ]] || exit 1
+      # NetworkManager always lists loopback, connected or not.
+      printf 'GENERAL.DEVICE:lo\nGENERAL.CON-UUID:\n\n'
       if [[ -f "${FIXTURE_NM}/ap-active" ]]; then
         printf 'GENERAL.DEVICE:%s\nGENERAL.CON-UUID:%s\n\n' "$(<"${FIXTURE_NM}/ap-active")" "${ap_uuid}"
       fi
@@ -739,6 +744,113 @@ check_session_requests() {
     fail "verify: an AP that will not go down keeps its page after a drained handoff"
   run_worker_hooks && control_plane_on &&
     pass "verify: that session settles once the AP goes down" || fail "verify: that session settles once the AP goes down"
+
+  check_session_intent
+}
+
+# A recorded shutdown and a newer stop keep their behavior, not just their
+# token, and an empty or unrecognised reply proves nothing.
+check_session_intent() {
+  local read revoked="${STATE}/portal-active.revoked" signal="${SANDBOX}/flock-signal" sig lock pid status up ap_uuid
+  echo "== Settlement: recorded intent keeps its behavior; empty replies prove nothing =="
+  reset_state
+  setup_recovery_ap
+  recovery_post >/dev/null
+  : >"${CALL_LOG}"
+  run_queued_worker STUB_AP_DOWN_RC=3 STUB_AP_DELETE_FAIL_ON=wlP2p33s0 \
+    STUB_FAULT='run-shutdown|nmcli --wait 3 connection down uuid *|1|1' >/dev/null 2>&1
+  STUB_AP_DOWN_RC=3 STUB_AP_DELETE_FAIL_ON=wlP2p33s0 run_worker_hooks
+  [[ "$(head -n1 "${revoked}")" == shutdown && -e "${FIXTURE_NM}/ap-active" &&
+     ! -e "${FIXTURE_JOBS}/ceralive-portal.socket" ]] &&
+    ! called 'start ceralive-portal.socket' && ! called 'start ceralive.service' &&
+    pass "intent: a shutdown recorded during the handoff never reopens the page or starts CeraUI" ||
+    fail "intent: a shutdown recorded during the handoff never reopens the page or starts CeraUI"
+
+  reset_state
+  setup_recovery_ap
+  STUB_FAULT='fail|systemctl is-system-running|1|1' bash "${PROVISION}" teardown >/dev/null 2>&1
+  rm -f "${FIXTURE_JOBS}/fault-count"
+  : >"${CALL_LOG}"
+  STUB_FAULT='run-shutdown|systemctl is-system-running|1|1' bash "${PROVISION}" settle >/dev/null 2>&1
+  [[ "$(head -n1 "${revoked}")" == shutdown && -e "$(state_file teardown-requested)" &&
+     -e "$(state_file force-portal)" ]] && ! called 'start ceralive.service' &&
+    pass "intent: a shutdown recorded during the manager read keeps CeraUI stopped and the teardown owed" ||
+    fail "intent: a shutdown recorded during the manager read keeps CeraUI stopped and the teardown owed"
+
+  reset_state
+  setup_recovery_ap
+  recovery_post >/dev/null
+  run_queued_worker STUB_FAULT='run-service-stop|nmcli connection modify uuid * connection.autoconnect yes|1|1' >/dev/null 2>&1
+  [[ "$(head -n1 "${revoked}")" == unit-stop && -e "${FIXTURE_NM}/ap-profile" && -e "$(state_file force-portal)" &&
+     -e "$(state_file teardown-requested)" && "$(<"${FIXTURE_NM}/${SUBMISSION}")" == $'HomeNet\n*\nyes\nyes' ]] &&
+    setup_closed &&
+    pass "intent: a stop during the final save keeps the setup profile and force-portal, teardown owed" ||
+    fail "intent: a stop during the final save keeps the setup profile and force-portal, teardown owed"
+
+  reset_state
+  setup_recovery_ap
+  : >"${CALL_LOG}"
+  STUB_FAULT='empty|nmcli -g 802-11-wireless.mode connection show uuid *|1|99' bash "${PROVISION}" stop >/dev/null 2>&1
+  portal_on wlP2p33s0 && ! called 'start ceralive.service' &&
+    pass "empty: an empty AP-mode reply leaves the serving pair alone" ||
+    fail "empty: an empty AP-mode reply leaves the serving pair alone"
+  run_settle_service && setup_closed &&
+    pass "empty: the settle service closes it once the read answers" ||
+    fail "empty: the settle service closes it once the read answers"
+
+  reset_state
+  setup_recovery_ap
+  STUB_FAULT='empty|nmcli -g 802-11-wireless.mode connection show uuid *|1|1' bash "${PROVISION}" teardown >/dev/null 2>&1
+  [[ -e "$(state_file setup-ap-uuid)" ]] && run_settle_service && control_plane_on &&
+    pass "empty: an empty reply during teardown keeps the receipt until the profile is gone" ||
+    fail "empty: an empty reply during teardown keeps the receipt until the profile is gone"
+
+  for read in 'device list|nmcli --mode multiline --terse --escape no --fields GENERAL.DEVICE,GENERAL.CON-UUID device show' \
+      'profile mode|nmcli --escape no -g 802-11-wireless.mode,connection.interface-name connection show uuid *'; do
+    reset_state
+    setup_recovery_ap
+    rm "$(state_file force-portal)"
+    STUB_FAULT="empty|${read#*|}|1|99" CERALIVE_PROVISION_GRACE=0 bash "${PROVISION}" start >/dev/null 2>&1
+    portal_on wlP2p33s0 && pass "empty: a repeat start keeps a serving setup on an empty ${read%%|*} reply" ||
+      fail "empty: a repeat start keeps a serving setup on an empty ${read%%|*} reply"
+  done
+
+  # A start that waited 110 s for the session still has to be up before the
+  # unit's 180 s start deadline; the fake clock moves only when told to.
+  reset_state
+  rm -f "${signal}"
+  mkfifo "${signal}"
+  exec {sig}<>"${signal}"
+  exec {lock}>"$(state_file portal-active).lock"
+  flock "${lock}"
+  STUB_FLOCK_SIGNAL="${signal}" STUB_SLEEP_CLOCK=1 STUB_CONNECTIVITY=none \
+    bash "${PROVISION}" start {lock}>&- >/dev/null 2>&1 &
+  pid=$!
+  if read -r -t 10 -u "${sig}" _; then printf '210.00 210.00\n' >"${CERALIVE_UPTIME_FILE}"; fi
+  exec {lock}>&-
+  wait "${pid}"
+  status=$?
+  exec {sig}>&-
+  up=999
+  if [[ -f "${FIXTURE_NM}/up-at" ]]; then read -r up _ <"${FIXTURE_NM}/up-at"; fi
+  [[ "${status}" == 0 ]] && portal_on wlP2p33s0 && (( ${up%%.*} <= 280 )) &&
+    pass "request: a start that waited for the session still brings setup up before its deadline" ||
+    fail "request: a start that waited for the session still brings setup up before its deadline (AP up at ${up})"
+
+  # A teardown owed from before a reboot is finished; the offline boot still gets setup.
+  reset_state
+  setup_recovery_ap
+  ap_uuid="$(<"${FIXTURE_NM}/ap-uuid")"
+  rm "$(state_file force-portal)"
+  : >"$(state_file teardown-requested)"
+  rm -f "$(state_file portal-active)" "${revoked}" "$(state_file portal-active.pending)" \
+    "${FIXTURE_NM}/ap-active" "${FIXTURE_JOBS}/ceralive-portal.socket" "${DROPIN}"
+  : >"${FIXTURE_JOBS}/ceralive.service"
+  STUB_CONNECTIVITY=none CERALIVE_PROVISION_GRACE=0 bash "${PROVISION}" start >/dev/null 2>&1
+  [[ ! -e "$(state_file teardown-requested)" && "$(<"${FIXTURE_NM}/ap-uuid")" != "${ap_uuid}" ]] &&
+    portal_on wlP2p33s0 &&
+    pass "request: a teardown owed from before a reboot is finished and the offline boot still gets setup" ||
+    fail "request: a teardown owed from before a reboot is finished and the offline boot still gets setup"
 }
 
 # One failed or killed call at each cleanup step must still end settled, with

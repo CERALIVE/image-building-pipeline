@@ -214,18 +214,28 @@ running.
   the revocation it last saw, so a later stop or shutdown always stands.
 - A teardown (the verb, a verified join, or another uplink taking over) also
   writes `teardown-requested` on `/data`. It stays owed until the teardown
-  completes; a shutdown that intervenes leaves it for the next start.
-- A start or a submitted join that finds the session busy waits for it. Stops
+  completes. A stop or shutdown recorded meanwhile keeps its own behavior (the
+  AP profile and force flag stay) and leaves the teardown for the next start.
+  A start finishes owed teardown first, even one left from before a reboot,
+  then decides on setup as any start does, so an offline device still gets
+  its hotspot.
+- A start or a submitted join that finds the session busy waits for it. A
+  start's connectivity grace counts from when it began, so the wait comes out
+  of the grace and the unit's 180-second start deadline still holds. Stops
   and hooks only try briefly, because the settle service retries them.
 - One closing routine (`close_setup`) takes the AP down by its recorded UUID
   first. The UUID only counts as our hotspot while its profile is still in AP
-  mode; that is checked right before each deactivation or deletion, and a
-  repurposed profile is left alone and not retried. While the AP cannot be
-  confirmed down, the setup page stays or is reopened. Then it stops the
+  mode; that is checked right before each deactivation or deletion. A profile
+  now in another known mode, such as `infrastructure`, is repurposed: it is
+  left alone and not retried. An empty or unrecognised reply proves nothing,
+  so the cleanup stays owed. While the AP cannot be confirmed down, the setup
+  page stays or is reopened unless a shutdown is recorded. Then it stops the
   listener, removes the binding and DNS capture, and restarts CeraUI unless a
-  shutdown is recorded or under way. That start uses job mode `fail`, so it
-  never replaces a stop queued after those checks, and CeraUI stays owed until
-  the manager reports it active. The AP UUID receipt, marker and pending
+  shutdown is recorded or under way. Both starts check for a recorded shutdown
+  and submit their job under the lock that records one, so a shutdown recorded
+  before the job keeps it from starting; CeraUI then stays owed. That start uses
+  job mode `fail`, so it never replaces a stop queued after those checks, and
+  CeraUI stays owed until the manager reports it active. The AP UUID receipt, marker and pending
   record are dropped last, so whatever is still owed stays recorded. Failed
   reads change nothing.
 - The same reconcile step (`ceralive-provision settle`) runs in the post-stop
@@ -248,8 +258,8 @@ Two teardown entry points:
 
 - **`connect` success** → bounded cleanup of the portal and its AP UUID. It does
   not disconnect the radio carrying the freshly joined client connection.
-- **`ceralive-provision teardown`** (verb) or a `teardown-requested` flag → `close_setup teardown`
-  removes the owned setup profile, never disconnects the device, and clears the
+- **`ceralive-provision teardown`** (verb) or a `teardown-requested` flag → `close_setup teardown`,
+  unless a newer stop or shutdown is recorded. It removes the owned setup profile, never disconnects the device, and clears the
   marker and force flag only after cleanup succeeds.
 
 The unit remains active after a successful start, even if boot skipped the
