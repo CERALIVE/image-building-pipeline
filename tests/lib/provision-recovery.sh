@@ -872,7 +872,8 @@ check_session_intent() {
 # the lock wait, a cleanup refusal, a partial reply or a stop gets in the way.
 check_session_resume() {
   local revoked="${STATE}/portal-active.revoked" signal="${SANDBOX}/flock-signal" sig lock pid status
-  local limit ready ap_uuid
+  local limit ready ap_uuid case_name
+  local -a args
   # A previous boot's AP profile and receipt with its teardown still owed.
   seed_owed_teardown() {
     reset_state
@@ -942,6 +943,33 @@ check_session_resume() {
   portal_on wlP2p33s0 &&
     pass "resume: one refused profile list still ends with setup on an offline boot" ||
     fail "resume: one refused profile list still ends with setup on an offline boot"
+
+  # The same refusal at the end of a real grace window keeps the earlier
+  # successful answer, as the released portal's single read does.
+  reset_state
+  STUB_FAULT='fail|nmcli -t -f UUID,TYPE connection show|2|2' STUB_SLEEP_CLOCK=1 STUB_CONNECTIVITY=none \
+    CERALIVE_PROVISION_GRACE=10 bash "${PROVISION}" start >/dev/null 2>&1
+  portal_on wlP2p33s0 &&
+    pass "resume: one refused profile list at the grace deadline still ends with setup" ||
+    fail "resume: one refused profile list at the grace deadline still ends with setup"
+
+  # An interrupted teardown of a serving session whose next cleanup is refused
+  # still ends with that session closed and CeraUI back, as the released portal.
+  for case_name in mode-reads delete-down; do
+    reset_state
+    setup_recovery_ap
+    rm "$(state_file force-portal)"
+    : >"$(state_file teardown-requested)"
+    args=(STUB_CONNECTIVITY=full CERALIVE_PROVISION_GRACE=0)
+    case "${case_name}" in
+      mode-reads) args+=('STUB_FAULT=fail|nmcli -g 802-11-wireless.mode connection show uuid *|1|2') ;;
+      delete-down) args+=('STUB_FAULT=fail|nmcli connection delete uuid *|1|1' STUB_AP_DOWN_RC=3) ;;
+    esac
+    env "${args[@]}" bash "${PROVISION}" start >/dev/null 2>&1
+    control_plane_on && [[ ! -e "$(state_file teardown-requested)" ]] &&
+      pass "resume: an interrupted teardown with refused ${case_name} still closes the old session" ||
+      fail "resume: an interrupted teardown with refused ${case_name} still closes the old session"
+  done
 
   # A device list that answers but omits the serving radio proves nothing.
   reset_state
