@@ -33,7 +33,7 @@ All under `/data/ceralive/provision/`:
 | File | Meaning |
 |------|---------|
 | `force-portal` | Factory-reset re-trigger flag — start the portal even when profiles exist |
-| `teardown-requested` | Out-of-band teardown request honored at next service start |
+| `teardown-requested` | Teardown still owed (teardown verb, verified join or another uplink); finished by the settle service or the next start |
 | `scan.txt` | Cached visible SSIDs (one per line), scanned **before** the AP came up |
 | `last-error` | After a failed join: `ssid=<name>` + `reason=auth_or_timeout` — shown by the portal |
 
@@ -209,21 +209,33 @@ running.
 
 - Stop, shutdown, teardown and a verified join first record a revocation. A
   queued or running handoff cannot reopen a revoked session, and the portal
-  refuses credentials once it exists. Each revocation carries a fresh token; a
-  start clears only a revocation it saw before it began, so a later stop wins.
+  refuses credentials once it exists. Each revocation carries a fresh token. An
+  actor that began earlier (a start, a join that is just finishing) replaces only
+  the revocation it last saw, so a later stop or shutdown always stands.
+- A teardown (the verb, a verified join, or another uplink taking over) also
+  writes `teardown-requested` on `/data`. It stays owed until the teardown
+  completes; a shutdown that intervenes leaves it for the next start.
+- A start or a submitted join that finds the session busy waits for it. Stops
+  and hooks only try briefly, because the settle service retries them.
 - One closing routine (`close_setup`) takes the AP down by its recorded UUID
-  first and leaves the AP and listener serving together while that is
-  unconfirmed. Then it stops the listener, removes the binding and DNS capture,
-  and restarts CeraUI unless the manager is shutting down. The AP UUID receipt,
-  marker and pending record are dropped last, so whatever is still owed stays
-  recorded. Failed reads change nothing.
+  first. The UUID only counts as our hotspot while its profile is still in AP
+  mode; that is checked right before each deactivation or deletion, and a
+  repurposed profile is left alone and not retried. While the AP cannot be
+  confirmed down, the setup page stays or is reopened. Then it stops the
+  listener, removes the binding and DNS capture, and restarts CeraUI unless a
+  shutdown is recorded or under way. That start uses job mode `fail`, so it
+  never replaces a stop queued after those checks, and CeraUI stays owed until
+  the manager reports it active. The AP UUID receipt, marker and pending
+  record are dropped last, so whatever is still owed stays recorded. Failed
+  reads change nothing.
 - The same reconcile step (`ceralive-provision settle`) runs in the post-stop
-  hooks of the provisioning unit and of the credential worker. When it cannot
-  confirm the end state, `ceralive-provision-settle.service` runs it again: it is
-  started by `OnFailure=` with job mode `fail`, so it never displaces a pending
-  shutdown, and `Restart=on-failure` repeats it until it succeeds. The `stop` and
-  `teardown` commands queue it themselves. Profiles that the stop modes retain
-  are removed by the next start.
+  hooks of the provisioning unit and of the credential worker, and anything it
+  cannot confirm there is handed to `ceralive-provision-settle.service`. That
+  unit is also started by `OnFailure=` with job mode `fail`, so it never
+  displaces a pending shutdown, and `Restart=on-failure` repeats it, backing
+  off to five minutes, until it succeeds. The `stop` and `teardown` commands
+  queue it themselves. Profiles that the stop modes retain are removed by the
+  next start.
 
 | # | Condition | How |
 |---|-----------|-----|
@@ -253,7 +265,8 @@ and portal DNS snippet after the AP is confirmed down.
   accepted stop jobs before CeraUI starts, even after `ExecStop` returns.
   If the manager rejects a job, `ExecStop` reports the failure and still
   attempts the remaining jobs unless shutdown intervenes. A stop command
-  returning does not mean CeraUI is ready yet. The explicit
+  returning does not mean CeraUI is ready yet; the post-stop settle checks
+  that it became active. The explicit
   `ceralive-provision stop` still waits for portal stops before requesting CeraUI.
 * **Shutdown cleanup:** the explicit `shutdown` verb or manager state
   `stopping` selects this path. It never waits for portal stop jobs or
@@ -341,7 +354,11 @@ require the settled end state with the user's saved profile and station
 untouched. Separate cases cover a failed manager read during cleanup, a failed
 deletion after a killed start, CeraUI restoration after a verified join while
 the manager is unreadable, a stop issued after a start began, a revoked portal
-POST with a late AP deactivation, and a worker that never took the lock. The
+POST with a late AP deactivation, and a worker that never took the lock. Others
+cover a start and a join that meet a busy session, a join finishing after a
+shutdown, a CeraUI stop queued after the manager read, a CeraUI start accepted
+and then failing, a repurposed setup profile, and an AP that will not go down
+after the handoff drained its page. The
 fake manager runs hooks only when the test calls them; real `OnFailure=` and
 `Restart=` timing is a board check.
 

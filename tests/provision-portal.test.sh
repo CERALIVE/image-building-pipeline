@@ -115,6 +115,12 @@ make_stub timeout \
   'shift; exec "$@"'
 
 make_stub logger 'exit 0'
+# Passes through; STUB_FLOCK_SIGNAL announces a wait for the session lock.
+make_stub flock \
+  'if [[ -n "${STUB_FLOCK_SIGNAL:-}" && "$(readlink "/proc/$$/fd/${!#}")" == */portal-active.lock ]]; then' \
+  '  printf "waiting\n" >"$STUB_FLOCK_SIGNAL"' \
+  'fi' \
+  'exec /usr/bin/flock "$@"'
 make_stub sleep \
   'if [[ "${STUB_UPLINK_AT_DEADLINE:-}" == 1 && "$1" == 1 ]]; then : >"$FIXTURE_NM/uplink"; fi' \
   'exit 0'

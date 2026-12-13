@@ -11,8 +11,10 @@ SAME_NAME_STATION=912675fe-ec74-4c83-bf5b-b25b3f29d444
 
 # Fault injection for convergence checks. STUB_FAULT="action|argv glob|first|last"
 # makes matching stub calls first..last fail, or kill the provisioning process
-# (FIXTURE_PROCESS) before the call takes effect, or ("stop") run the unit's
-# stop command from inside the call and then let the call proceed.
+# (FIXTURE_PROCESS) before the call takes effect, or ("run-<verb>") run that
+# provisioning command from inside the call, or ("stopjob", "jobfail") have the
+# fake manager see a CeraUI stop queued meanwhile or a CeraUI job that is
+# accepted and then fails; those three let the call proceed.
 stub_fault() {
   local action pattern first last count=0 file="${FIXTURE_JOBS}/fault-count"
   [[ -n "${STUB_FAULT:-}" ]] || return 0
@@ -25,7 +27,8 @@ stub_fault() {
   (( count >= first && count <= last )) || return 0
   case "${action}" in
     kill) kill -KILL "${FIXTURE_PROCESS}" ;;
-    stop) bash "${CERALIVE_PROVISION_BIN}" service-stop >/dev/null 2>&1; return 0 ;;
+    run-*) bash "${CERALIVE_PROVISION_BIN}" "${action#run-}" >/dev/null 2>&1; return 0 ;;
+    stopjob|jobfail) : >"${FIXTURE_JOBS}/ceraui-${action}"; return 0 ;;
   esac
   return 1
 }
@@ -50,21 +53,27 @@ run_settle_service() {
 }
 
 # The manager's part when the provisioning unit's start or stop command ends:
-# ExecStopPost always runs; a failed command or hook starts the OnFailure unit.
+# ExecStopPost always runs; a failed command or hook starts the OnFailure
+# unit, and a hook may also queue it.
 systemd_stop_hooks() {
-  local status="$1"
+  local status="$1" unit
   local -a post
   read -r -a post <<<"$(unit_setting ceralive-provision.service ExecStopPost)"
   [[ "${post[0]:-}" == /usr/local/sbin/ceralive-provision ]] || return 1
+  unit="$(unit_setting ceralive-provision.service OnFailure)"
+  if [[ -n "${unit}" ]]; then rm -f "${FIXTURE_JOBS}/${unit}"; fi
   bash "${PROVISION}" "${post[@]:1}" >/dev/null 2>&1 || status=1
-  [[ "${status}" == 0 ]] || run_settle_service
+  [[ "${status}" == 0 && ( -z "${unit}" || ! -e "${FIXTURE_JOBS}/${unit}" ) ]] || run_settle_service
 }
 
 # The same for the transient credential worker.
 run_worker_hooks() {
   local unit
-  run_worker_stop_post >/dev/null 2>&1 && return 0
   unit="$(unit_setting ceralive-provision.service OnFailure)"
+  if [[ -n "${unit}" ]]; then rm -f "${FIXTURE_JOBS}/${unit}"; fi
+  if run_worker_stop_post >/dev/null 2>&1 && [[ -z "${unit}" || ! -e "${FIXTURE_JOBS}/${unit}" ]]; then
+    return 0
+  fi
   [[ -n "${unit}" && "$(cat "${FIXTURE_JOBS}/worker-on-failure" 2>/dev/null)" == "${unit}" ]] && run_settle_service
 }
 
@@ -163,6 +172,7 @@ recovery_nm() {
       done
       exit 0 ;;
     "--escape no -g 802-11-wireless.mode,connection.interface-name connection show uuid ${ap_uuid}")
+      if [[ "${STUB_AP_REPURPOSED:-}" == 1 ]]; then printf 'infrastructure\n%s\n' "$(<"${FIXTURE_NM}/ap-profile")"; exit 0; fi
       case "${STUB_AP_READ_ERROR:-}" in
         uuid|mode|iface) exit 1 ;;
         partial-mode) printf 'ap\n'; exit 1 ;;
@@ -253,6 +263,7 @@ recovery_nm() {
               mode) exit 1 ;;
               partial-mode) echo ap; exit 1 ;;
             esac
+            if [[ "${STUB_AP_REPURPOSED:-}" == 1 ]]; then echo infrastructure; exit 0; fi
             echo ap ;;
           connection.interface-name)
             case "${STUB_AP_READ_ERROR:-}" in
@@ -567,7 +578,9 @@ check_session_settlement() {
   [[ ! -e "${FIXTURE_NM}/ap-active" && -e "${FIXTURE_NM}/ap-profile" ]] && setup_closed &&
     pass "settle: a failed deletion after a killed start still hides the hotspot" ||
     fail "settle: a failed deletion after a killed start still hides the hotspot"
-  [[ "${status}" != 0 ]] && run_settle_service && control_plane_on && user_wifi_intact &&
+  # The hook either fails (OnFailure starts the service) or queues it itself.
+  [[ "${status}" != 0 || -e "${FIXTURE_JOBS}/$(unit_setting ceralive-provision.service OnFailure)" ]] &&
+    run_settle_service && control_plane_on && user_wifi_intact &&
     pass "settle: the settle service removes what the hook could not" ||
     fail "settle: the settle service removes what the hook could not"
 
@@ -589,7 +602,7 @@ check_session_settlement() {
   reset_state
   setup_recovery_ap
   bash "${PROVISION}" service-stop >/dev/null 2>&1
-  STUB_FAULT='stop|nmcli -t -f UUID connection show*|1|1' bash "${PROVISION}" start >/dev/null 2>&1
+  STUB_FAULT='run-service-stop|nmcli -t -f UUID connection show*|1|1' bash "${PROVISION}" start >/dev/null 2>&1
   [[ -e "$(state_file portal-active.revoked)" ]] && setup_closed &&
     pass "settle: a start never consumes a stop issued after it began" ||
     fail "settle: a start never consumes a stop issued after it began"
@@ -608,18 +621,124 @@ check_session_settlement() {
     pass "settle: a late AP deactivation still ends with the page gone and CeraUI back" ||
     fail "settle: a late AP deactivation still ends with the page gone and CeraUI back"
 
-  # A worker that never took the session lock.
+  # A worker that never took the session lock within its two-second budget.
   reset_state
   setup_recovery_ap
   recovery_post >/dev/null
   exec {lock}>"$(state_file portal-active).lock"
   flock "${lock}"
-  run_queued_worker >/dev/null 2>&1
-  run_worker_stop_post >/dev/null 2>&1
+  run_queued_worker CERALIVE_CONNECT_RUNTIME_MAX=40 {lock}>&- >/dev/null 2>&1
+  run_worker_stop_post {lock}>&- >/dev/null 2>&1
   exec {lock}>&-
   [[ ! -e "${FIXTURE_NM}/${SUBMISSION}" ]] && portal_on wlP2p33s0 &&
     pass "settle: a worker that never took the lock leaves no unsaved submission" ||
     fail "settle: a worker that never took the lock leaves no unsaved submission"
+
+  check_session_requests
+}
+
+# Gate and code review of the settled design: requests are not dropped, newer
+# intent is not overwritten, and nothing acts on a connection or a manager
+# state it has not just verified.
+check_session_requests() {
+  local request signal="${SANDBOX}/flock-signal" sig lock pid status verb ap_uuid
+  echo "== Settlement: requests wait, newer intent stands, every action is verified =="
+  # Holding the lock past the old one-second limit is the behavior under test.
+  for request in start join; do
+    reset_state
+    if [[ "${request}" == start ]]; then
+      : >"$(state_file force-portal)"
+    else
+      setup_recovery_ap
+      recovery_post >/dev/null
+    fi
+    rm -f "${signal}"
+    mkfifo "${signal}"
+    exec {sig}<>"${signal}"
+    exec {lock}>"$(state_file portal-active).lock"
+    flock "${lock}"
+    # The child must not inherit the holder's descriptor, which keeps the lock.
+    if [[ "${request}" == start ]]; then
+      STUB_FLOCK_SIGNAL="${signal}" bash "${PROVISION}" start {lock}>&- >/dev/null 2>&1 &
+    else
+      run_queued_worker STUB_FLOCK_SIGNAL="${signal}" {lock}>&- >/dev/null 2>&1 &
+    fi
+    pid=$!
+    if read -r -t 10 -u "${sig}" _; then /usr/bin/sleep 2; fi
+    exec {lock}>&-
+    wait "${pid}"
+    status=$?
+    exec {sig}>&-
+    if [[ "${request}" == start ]]; then
+      [[ "${status}" == 0 ]] && portal_on wlP2p33s0
+    else
+      [[ "${status}" == 0 ]] && control_plane_on && [[ "$(<"${FIXTURE_NM}/${SUBMISSION}")" == $'HomeNet\n*\nyes\nyes' ]]
+    fi && pass "request: a ${request} waits out a busy session instead of being dropped" ||
+      fail "request: a ${request} waits out a busy session instead of being dropped (exit=${status})"
+  done
+
+  reset_state
+  setup_recovery_ap
+  recovery_post >/dev/null
+  : >"${CALL_LOG}"
+  run_queued_worker STUB_FAULT='run-shutdown|nmcli connection modify uuid * connection.autoconnect yes|1|1' >/dev/null 2>&1
+  [[ "$(head -n1 "$(state_file portal-active.revoked)" 2>/dev/null)" == shutdown &&
+     -e "$(state_file teardown-requested)" && ! -e "${FIXTURE_NM}/ap-active" ]] && ! called 'start ceralive.service' &&
+    pass "intent: a join finishing after a shutdown keeps the shutdown and its teardown stays owed" ||
+    fail "intent: a join finishing after a shutdown keeps the shutdown and its teardown stays owed"
+
+  reset_state
+  : >"$(state_file force-portal)"
+  STUB_KILL_ON_AP=wlP2p33s0 bash -c 'export FIXTURE_PROCESS=$$; exec bash "$@"' _ \
+    "${PROVISION}" start >/dev/null 2>&1
+  : >"${CALL_LOG}"
+  STUB_FAULT='stopjob|systemctl*start ceralive.service|1|1' bash "${PROVISION}" recover-start >/dev/null 2>&1
+  ! called 'job replaced queued stop' && [[ -e "${FIXTURE_JOBS}/ceraui-stopjob" ]] &&
+    pass "intent: a CeraUI stop queued after the manager read is never replaced" ||
+    fail "intent: a CeraUI stop queued after the manager read is never replaced"
+  # That stop completes.
+  rm -f "${FIXTURE_JOBS}/ceraui-stopjob" "${FIXTURE_JOBS}/ceralive.service"
+  run_settle_service && control_plane_on &&
+    pass "intent: CeraUI is restored once that stop is done" || fail "intent: CeraUI is restored once that stop is done"
+
+  reset_state
+  setup_recovery_ap
+  status=0
+  STUB_FAULT='jobfail|systemctl*start ceralive.service|1|2' bash "${PROVISION}" service-stop >/dev/null 2>&1 || status=$?
+  [[ "${status}" == 0 && ! -e "${FIXTURE_JOBS}/ceralive.service" ]] &&
+    STUB_FAULT='jobfail|systemctl*start ceralive.service|1|2' systemd_stop_hooks "${status}" && setup_closed &&
+    pass "verify: an accepted CeraUI start that fails stays owed until CeraUI is active, without the stop waiting" ||
+    fail "verify: an accepted CeraUI start that fails stays owed until CeraUI is active, without the stop waiting"
+
+  for verb in service-stop teardown start; do
+    reset_state
+    setup_recovery_ap
+    seed_user_wifi
+    ap_uuid="$(<"${FIXTURE_NM}/ap-uuid")"
+    rm "$(state_file force-portal)"
+    : >"${CALL_LOG}"
+    status=0
+    STUB_AP_REPURPOSED=1 STUB_CONNECTIVITY=full CERALIVE_PROVISION_GRACE=0 \
+      bash "${PROVISION}" "${verb}" >/dev/null 2>&1 || status=$?
+    case "${verb}" in
+      service-stop) STUB_AP_REPURPOSED=1 systemd_stop_hooks "${status}" ;;
+      teardown) STUB_AP_REPURPOSED=1 run_settle_service && [[ ! -e "$(state_file setup-ap-uuid)" ]] ;;
+      start) [[ "${status}" == 0 && ! -e "$(state_file setup-ap-uuid)" ]] ;;
+    esac && [[ -e "${FIXTURE_NM}/ap-active" && -e "${FIXTURE_NM}/ap-profile" &&
+               -e "${FIXTURE_JOBS}/ceralive.service" && ! -e "${FIXTURE_JOBS}/ceralive-portal.socket" ]] &&
+      user_wifi_intact && ! grep -qE "connection (down|delete) uuid ${ap_uuid}" "${CALL_LOG}" &&
+      pass "verify: ${verb} leaves a repurposed profile and its connection alone and settles" ||
+      fail "verify: ${verb} leaves a repurposed profile and its connection alone and settles"
+  done
+
+  reset_state
+  setup_recovery_ap
+  recovery_post >/dev/null
+  run_queued_worker STUB_AP_DOWN_RC=3 STUB_AP_DELETE_FAIL_ON=wlP2p33s0 >/dev/null 2>&1
+  portal_on wlP2p33s0 && pass "verify: an AP that will not go down keeps its page after a drained handoff" ||
+    fail "verify: an AP that will not go down keeps its page after a drained handoff"
+  run_worker_hooks && control_plane_on &&
+    pass "verify: that session settles once the AP goes down" || fail "verify: that session settles once the AP goes down"
 }
 
 # One failed or killed call at each cleanup step must still end settled, with
@@ -635,12 +754,14 @@ check_cleanup_convergence() {
         'nmcli connection delete uuid *#1' 'nmcli -t -f UUID connection show#2'
         'nmcli -t -f UUID connection show --active#1' 'systemctl stop ceralive-portal.socket#1'
         'systemctl stop ceralive-portal@[*].service#1' 'systemctl show --all *#1'
-        'systemctl is-system-running#1' 'systemctl start ceralive.service#1') ;;
+        'systemctl is-system-running#1' 'systemctl*start ceralive.service#1'
+        'systemctl is-active --quiet ceralive.service#1') ;;
       service-stop) steps=(
         'systemctl is-system-running#1' 'nmcli -t -f UUID connection show --active#1'
+        'nmcli -g 802-11-wireless.mode connection show uuid *#1'
         'nmcli --wait 3 connection down uuid *#1' 'nmcli -t -f UUID connection show --active#2'
         'systemctl * stop ceralive-portal.socket#1' 'systemctl * stop ceralive-portal@[*].service#1'
-        'systemctl is-system-running#2' 'systemctl * start ceralive.service#1') ;;
+        'systemctl is-system-running#2' 'systemctl*start ceralive.service#1') ;;
     esac
     for step in "${steps[@]}"; do
       pattern="${step%#*}" nth="${step##*#}"

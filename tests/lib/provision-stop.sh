@@ -37,7 +37,9 @@ stub_provision_jobs() {
     '          elif [[ -e "$FIXTURE_JOBS/bind-failed" ]]; then echo ActiveState=failed; else echo ActiveState=inactive; fi ;;' \
     '      esac' \
     '    done; exit 0 ;;' \
-    '  is-active) [[ "${STUB_SOCKET_ACTIVE_RC:-0}" == 0 ]] || exit "$STUB_SOCKET_ACTIVE_RC"; [[ -f "$FIXTURE_JOBS/${targets[0]}" ]]; exit ;;' \
+    '  is-active)' \
+    '    if [[ "${targets[0]}" == ceralive-portal.socket && "${STUB_SOCKET_ACTIVE_RC:-0}" != 0 ]]; then exit "$STUB_SOCKET_ACTIVE_RC"; fi' \
+    '    [[ -f "$FIXTURE_JOBS/${targets[0]}" ]]; exit ;;' \
     '  start|stop)' \
     '    for target in "${targets[@]}"; do' \
     '      if [[ "$verb:$target" == "${STUB_REJECT_REQUEST:-}" ]]; then' \
@@ -69,6 +71,14 @@ stub_provision_jobs() {
     '            if [[ "$mode" == blocking ]]; then /usr/bin/sleep "$STUB_DRAIN_DELAY"; fi ;;' \
     '          start:ceralive.service) touch "$STUB_JOB_DIR/restore-queued" ;;' \
     '        esac' \
+    '      fi' \
+    '      if [[ "$verb:$target" == start:ceralive.service && -e "$FIXTURE_JOBS/ceraui-stopjob" ]]; then' \
+    '        if [[ "$job_mode" == fail ]]; then echo "start ceralive.service conflicts with a queued stop" >&2; exit 1; fi' \
+    '        rm -f "$FIXTURE_JOBS/ceraui-stopjob"; echo "job replaced queued stop ceralive.service" >>"$CALL_LOG"' \
+    '      fi' \
+    '      if [[ "$verb:$target" == start:ceralive.service && -e "$FIXTURE_JOBS/ceraui-jobfail" ]]; then' \
+    '        rm -f "$FIXTURE_JOBS/ceraui-jobfail"; printf "job %s %s %s\n" "$mode" "$verb" "$target" >>"$CALL_LOG"' \
+    '        [[ "$mode" == async ]]; exit' \
     '      fi' \
     '      if [[ "$verb:$target" == start:ceralive.service && ! -e "$CERALIVE_DNSMASQ_SHARED_DIR/ceralive-portal.conf" ]]; then' \
     '        echo "portal DNS absent at CeraUI start" >>"$CALL_LOG"' \
