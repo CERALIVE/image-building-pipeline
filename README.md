@@ -1739,8 +1739,11 @@ probed with no signal at all, ACP can describe no input profile, the card parks 
 is re-enumerated. The image installs the root-owned, mode-0755 helper
 `/usr/libexec/ceralive/ceralive-audio-reprobe` for the engine to request this when
 the operator selects a kernel card with no PipeWire node. It accepts only an exact
-ALSA card id, sends remove then add for that card, and limits attempts to one per
-card per 30 seconds, including failures. Each udev command has a one-second limit.
+ALSA card id, sends remove, add and then change for that card, and limits attempts
+to one per card per 30 seconds, including failures. The change is required: udev
+marks a card `SOUND_INITIALIZED` only on a change event, and PipeWire skips a card
+without it, so remove and add alone take the card out of PipeWire until its next
+change event, normally the next boot. Each udev command has a one-second limit.
 The engine must still observe a usable node; helper success alone proves no audio.
 Host tests cover the helper and installation; boot-without-signal recovery on a
 physical receiver remains unqualified. The `pro-audio` floor that

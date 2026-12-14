@@ -5111,11 +5111,16 @@ re-enumerates it. The image now installs
 The root-run installer gives it mode 0755. The coordinated engine caller requests
 one re-enumeration only when a selected kernel card has no live PipeWire node.
 The helper accepts one `^[A-Za-z0-9_-]{1,32}$` id, matches it exactly against
-`/sys/class/sound/card*/id`, and sends sound remove/add events for that card alone.
+`/sys/class/sound/card*/id`, and sends sound remove, add and change events for that
+card alone. The change is what brings the card back: systemd's `78-sound-card.rules`
+sets `SOUND_INITIALIZED=1` only on a card change event, and PipeWire's ALSA monitor
+(`alsa-udev.c`, `get_card_nr`) ignores a card without it, so remove/add alone drops
+the card from PipeWire until its next change event, normally the next boot.
 An exclusive nonblocking card lock and
 `/run/ceralive/audio-reprobe-<id>.stamp` enforce 30 seconds between attempts,
 including failed attempts. Malformed or future stamps refuse the request.
-Each udev command is bounded to one second; a failed remove never sends add.
+Each udev command is bounded to one second; a failed remove never sends add, and a
+failed add never sends change.
 `CERALIVE_AUDIO_SYSFS_ROOT`, `CERALIVE_AUDIO_RUN_DIR`, and installer destination
 `CERALIVE_LIBEXEC_DIR` support offline fixtures. The helper and installer are
 host-tested; physical no-signal-boot recovery still needs receiver qualification.
