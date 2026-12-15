@@ -47,6 +47,7 @@ from vm_process import CATCHABLE_SIGNALS, Cancellation, run
 IDENTITY = Identity("fixture", "rock-5b-plus", "a" * 40, 1, "b" * 64)
 FIXTURE_PRIORITY = {"nice": 9, "ionice": "best-effort: prio 7", "cpu_weight": 10}
 FIXTURE_PHASE_SECONDS = 8
+PHASED_MODES = ("ignore", "inherited")
 RESISTANT_REAP_SECONDS = 27
 SUCCESS_GUEST_MODES = ("receipt", "validation", "committed", "exit-sync-error", "mask-restore-error",
                        "raising-handler", "late-exit", "unreadable-exit", "shutdown-gap")
@@ -153,7 +154,7 @@ def fixture_launcher(root: pathlib.Path, mode: str, signum: signal.Signals) -> N
     during = None
     sent = False
     fail_sync = False
-    resistant = None
+    selector_child = None
     if inherited:
         (root / "status-launcher").write_text(pathlib.Path("/proc/self/status").read_text())
 
@@ -365,10 +366,10 @@ def fixture_launcher(root: pathlib.Path, mode: str, signum: signal.Signals) -> N
             dispatched.setdefault(signum, now if signum == signal.SIGKILL else time.monotonic())
 
         with ExitStack() as signals:
-            if process is resistant:
+            if process is selector_child:
                 signals.enter_context(patch.object(signal, "pidfd_send_signal", observe_signal))
             terminate(process)
-        if process is resistant:
+        if process is selector_child:
             assert time.monotonic() - float((root / "sent").read_text()) < RESISTANT_REAP_SECONDS
             # A wait status alone can leave a zombie until this launcher exits.
             try:
@@ -551,12 +552,15 @@ def fixture_launcher(root: pathlib.Path, mode: str, signum: signal.Signals) -> N
                 return getattr(epoll, name)
 
             def poll(self, timeout=-1, maxevents=-1):
-                if resistant is not None:
+                if selector_child is not None:
+                    stream = selector_child.stdout.fileno()
+                    if inherited and not sent:
+                        assert readable([stream], 5, 5, "stand-in readiness"), "fake QEMU never reached startup"
                     ready = epoll.poll(bounded_timeout(timeout, FIXTURE_PHASE_SECONDS, "capture poll"),
                                        maxevents)
-                    if not sent and any(fd == resistant.stdout.fileno() for fd, _flags in ready):
+                    if not sent and any(fd == stream for fd, _flags in ready):
                         challenge = (root / "readiness-challenge").read_bytes()
-                        ready_byte = os.read(resistant.stdout.fileno(), len(challenge))
+                        ready_byte = os.read(stream, len(challenge))
                         if ready_byte != challenge:
                             report_phase(b"E")
                         assert ready_byte == challenge, "stand-in exited before readiness or sent a wrong nonce"
@@ -583,9 +587,9 @@ def fixture_launcher(root: pathlib.Path, mode: str, signum: signal.Signals) -> N
     capture = ImageJob.capture
 
     def fixture_capture(job, process, seconds):
-        nonlocal resistant
-        if mode == "ignore":
-            resistant = process
+        nonlocal selector_child
+        if mode in PHASED_MODES:
+            selector_child = process
         if mode.startswith("stderr-flood:"):
             assert process.stderr is None, "launcher received a guest stderr read end"
             children = pathlib.Path("/proc/thread-self/children").read_text().split()
@@ -865,7 +869,7 @@ def cancelled_fixture(mode: str, signum: signal.Signals = signal.SIGTERM, *,
                       entry_setup: str | None = None) -> None:
     with tempfile.TemporaryDirectory() as tmp, ExitStack() as phases:
         root = pathlib.Path(tmp)
-        if mode == "ignore":
+        if mode in PHASED_MODES:
             os.mkfifo(root / "phases", 0o600)
             channel = os.open(root / "phases", os.O_RDWR | os.O_NONBLOCK)
             phases.callback(os.close, channel)
@@ -1013,6 +1017,7 @@ if mode == "ignore":
     # The fixture must not survive a failed cancellation or cleanup.
     signal.alarm({RESISTANT_REAP_SECONDS + 2 * FIXTURE_PHASE_SECONDS})
     assert 0 < signal.getitimer(signal.ITIMER_REAL)[0] <= {RESISTANT_REAP_SECONDS + 2 * FIXTURE_PHASE_SECONDS}
+if mode in {PHASED_MODES!r}:
     readiness = b"R" + os.urandom(16)
     (root / "readiness-challenge").write_bytes(readiness)
     assert os.write(1, readiness) == len(readiness)
@@ -1060,11 +1065,14 @@ os.execvp(sys.argv[1], sys.argv[1:])
                 stdin=subprocess.PIPE if mode == "ignore" else None,
                 start_new_session=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             )
-            if mode == "ignore":
+            if mode in PHASED_MODES:
                 # Popen.__exit__ would add an implicit wait without a deadline.
-                for pipe in (launcher.stdin, launcher.stdout, launcher.stderr):
+                for pipe in (launcher.stdout, launcher.stderr):
                     assert pipe is not None
                     streams.callback(pipe.close)
+                if mode == "ignore":
+                    assert launcher.stdin is not None
+                    streams.callback(launcher.stdin.close)
             else:
                 streams.enter_context(launcher)
 
@@ -1078,11 +1086,12 @@ os.execvp(sys.argv[1], sys.argv[1:])
 
             seconds = FIXTURE_PHASE_SECONDS
             try:
-                if mode == "ignore":
+                if mode in PHASED_MODES:
                     launcher_fd = os.pidfd_open(launcher.pid)
                     phases.callback(os.close, launcher_fd)
-                    # Keep startup and durable receipt I/O out of the child-reap budget.
+                    # Startup must not consume the cancellation deadline.
                     expect_phase(channel, launcher_fd, b"C", seconds, "selector cancellation")
+                if mode == "ignore":
                     expect_phase(channel, launcher_fd, b"K", RESISTANT_REAP_SECONDS, "owned child reap")
                     observer_fd = os.pidfd_open(int((root / "reap-observer-pid").read_text()))
                     phases.callback(os.close, observer_fd)
@@ -1099,7 +1108,7 @@ os.execvp(sys.argv[1], sys.argv[1:])
                     assert launcher.stdin.closed, "parent did not release teardown after observing T consumption"
                     expect_phase(channel, observer_fd, b"F", seconds, "launcher EOF observation")
                 _, stderr = communicate(timeout=seconds)
-                if mode == "ignore":
+                if mode in PHASED_MODES:
                     assert not readable([channel], 0, 0, "phase channel drain"), "launcher phase left unread"
             except subprocess.TimeoutExpired as error:
                 if mode == "ignore":
@@ -1405,10 +1414,11 @@ def test_one_term_in_selector_reaps_term_resistant_qemu() -> None:
 
 
 def test_inherited_blocked_and_ignored_signals_do_not_reach_children() -> None:
-    for blocked in ((signal.SIGTERM,), (signal.SIGINT,), (signal.SIGHUP,),
-                    vm.STOP_SIGNALS, (signal.SIGUSR1,)):
-        cancelled_fixture("inherited", blocked=blocked)
-    cancelled_fixture("inherited", ignored=(signal.SIGTERM,))
+    with fixture_wait_bounds(FIXTURE_PHASE_SECONDS):
+        for blocked in ((signal.SIGTERM,), (signal.SIGINT,), (signal.SIGHUP,),
+                        vm.STOP_SIGNALS, (signal.SIGUSR1,)):
+            cancelled_fixture("inherited", blocked=blocked)
+        cancelled_fixture("inherited", ignored=(signal.SIGTERM,))
 
 
 def test_hostile_startup_does_not_change_guest_outcome() -> None:
