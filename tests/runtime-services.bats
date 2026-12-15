@@ -1430,7 +1430,8 @@ rock_exhaust_boot() {
   local device="$root/platform/fc000000.usb/xhci-hcd.10.auto/usb9/9-1"
   typec_rock_fixture "$root"
   rmdir "$root/typec/port0-partner"
-  mkdir -p "$device"
+  mkdir -p "$device" "$root/proc"
+  echo '8.50 0.00' >"$root/proc/uptime"
   export CERALIVE_TYPEC_MODE=recheck TYPEC_TEST_ATTACH=detach
   run run_typec_rock
   [ "$status" -eq 0 ]
