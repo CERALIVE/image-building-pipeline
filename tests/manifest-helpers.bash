@@ -1088,6 +1088,7 @@ typec_rock_fixture() {
   export CERALIVE_TYPEC_RUN_DIR="$root/run"
   export CERALIVE_TYPEC_CLASS_DIR="$root/typec"
   export CERALIVE_TYPEC_PROC="$root/proc"
+  export CERALIVE_TYPEC_PLATFORM_DIR="$root/platform"
   export CERALIVE_TYPEC_WAIT=0 CERALIVE_TYPEC_ADC_RETRY=0
 }
 

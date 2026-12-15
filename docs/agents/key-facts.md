@@ -5983,6 +5983,12 @@ cycle when the back input is confirmed and no partner exists, at most
 (30 s) apart. Normal mode never cycles blind. Only two confirmed back-input
 samples permit correction. Never use a camera to power Rock or switch supplies.
 
+Before either a timer probe or a sink correction, check for a USB device under
+`/sys/devices/platform/fc000000.usb/xhci-hcd.*/usb*/`. On Rock the DJI receiver
+appeared as `usb9/9-1` before `port0-partner` appeared. A child on a nonzero
+port blocks the cycle without spending a try. Bus numbers can change. Neither
+a root hub interface (`9-0:1.0`) nor a device on another controller counts.
+
 The port and partner add rules inspect current sysfs roles. A partner ends blind
 probing. TCPM does not expose `SNK_DEBOUNCED` in Rock's Type-C class. The timer
 compares the FUSB302 `fsc_interrupt_int_n` total in `/proc/interrupts` with

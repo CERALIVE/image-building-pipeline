@@ -1475,6 +1475,8 @@ inspects the port's current settled state and, when it has settled `power_role=s
 
 **Rock 5B+ exception [PARTIAL].** With confirmed back power only, the policy
 prefers source and can briefly request `port_type=source` then restore `dual`.
+It skips this cycle if a USB device is already present on the data port's
+controller, even before the Type-C partner appears.
 The timer tries up to three times at empty boot. Later controller activity
 can trigger another attempt if no partner appears. A quiet port stays quiet.
 See [limits and hardware checks](docs/agents/key-facts.md#rock-camera-recovery).

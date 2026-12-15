@@ -1351,6 +1351,71 @@ rock_tick() {
   [ "$status" -eq 0 ]
 }
 
+@test "typec policy: Rock preserves enumerated USB before partner registration and after replug" {
+  local root="$BATS_TEST_TMPDIR/rock"
+  local bus="$root/platform/fc000000.usb/xhci-hcd.10.auto/usb9"
+  typec_rock_fixture "$root"
+  rmdir "$root/typec/port0-partner"
+  mkdir -p "$bus/9-0:1.0" "$root/platform/fcd00000.usb/xhci-hcd.7.auto/usb8/8-1"
+  rock_tick 8 0
+  [ "$(cat "$root/iio/writes")" = $'source\ndual' ]
+
+  mkdir "$bus/9-1"
+  rock_tick 38 0
+  [ "$(cat "$root/iio/writes")" = $'source\ndual' ]
+  rock_tick 78 10
+  [ "$(cat "$root/iio/writes")" = $'source\ndual' ]
+  [ "$(cat "$root/run/nopartner")" = "1 8" ]
+
+  rmdir "$bus/9-1"
+  rock_tick 88 11
+  [ "$(cat "$root/iio/writes")" = $'source\ndual\nsource\ndual' ]
+  mkdir -p "$root/platform/fc000000.usb/xhci-hcd.17.auto/usb12/12-1"
+  rock_tick 128 20
+  [ "$(cat "$root/iio/writes")" = $'source\ndual\nsource\ndual' ]
+  [ "$(cat "$root/run/nopartner")" = "2 88" ]
+}
+
+@test "typec policy: Rock protects late USB after three tries and re-arms on the first partner" {
+  local root="$BATS_TEST_TMPDIR/rock"
+  local device="$root/platform/fc000000.usb/xhci-hcd.10.auto/usb10/10-1"
+  typec_rock_fixture "$root"
+  rmdir "$root/typec/port0-partner"
+  rock_tick 8 0
+  rock_tick 38 1
+  rock_tick 68 2
+  mkdir -p "$device"
+  rock_tick 98 5
+  rock_tick 128 5
+  rock_tick 188 6
+  [ "$(grep -c '^source$' "$root/iio/writes")" -eq 3 ]
+  [ "$(cat "$root/run/nopartner")" = "3 68" ]
+
+  mkdir "$root/typec/port0-partner"
+  rock_tick 190 7 normal
+  [ ! -e "$root/run/nopartner" ]
+  rmdir "$device" "$root/typec/port0-partner"
+  rock_tick 200 7
+  [ "$(grep -c '^source$' "$root/iio/writes")" -eq 3 ]
+  rock_tick 210 8
+  [ "$(cat "$root/run/nopartner")" = "1 210" ]
+  [ "$(grep -c '^source$' "$root/iio/writes")" -eq 4 ]
+}
+
+@test "typec policy: Rock skips sink correction only while the controller has a USB device" {
+  local root="$BATS_TEST_TMPDIR/rock"
+  local device="$root/platform/fc000000.usb/xhci-hcd.10.auto/usb9/9-1"
+  typec_rock_fixture "$root"
+  mkdir -p "$device"
+  rock_tick 100 7 normal
+  [ "$(cat "$root/typec/port0/data_role")" = 'host [device]' ]
+  rock_tick 110 8
+  [ ! -e "$root/iio/writes" ]
+  rmdir "$device"
+  rock_tick 120 9
+  [ "$(cat "$root/iio/writes")" = $'source\ndual' ]
+}
+
 @test "typec policy: Rock never treats an attached correction or rejected restore IRQ as a new plug" {
   local root fault expected
   for fault in detach reject-dual-twice; do

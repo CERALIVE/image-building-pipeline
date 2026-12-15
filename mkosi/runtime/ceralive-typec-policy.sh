@@ -24,6 +24,7 @@
 #                                  test-only rejected/readback seam)
 #   CERALIVE_TYPEC_DT_ROOT     device tree (default /proc/device-tree)
 #   CERALIVE_TYPEC_IIO_DIR     IIO devices (default /sys/bus/iio/devices)
+#   CERALIVE_TYPEC_PLATFORM_DIR platform devices (default /sys/devices/platform)
 #   CERALIVE_TYPEC_RUN_DIR     volatile state (default /run/ceralive-typec)
 #   CERALIVE_TYPEC_ADC_RETRY   unknown ADC retry seconds (default 15)
 #   CERALIVE_TYPEC_MODE        recheck skips ADC retry and the DR_SWAP loop
@@ -85,7 +86,7 @@ rock_irq_count() {
 
 rock_back_power_correction() {
   local adc first second decision=unknown previous="" retry deadline stamp=0
-  local settled_power identity=unknown original_port_type
+  local settled_power identity=unknown original_port_type usb_device
   local blind=0 tries=0 last=0 now irq seen="" uptime restore_failed=0
   retry="${CERALIVE_TYPEC_ADC_RETRY:-15}"
   [[ "${MODE}" != recheck ]] || retry=0
@@ -174,11 +175,6 @@ rock_back_power_correction() {
       fi
       printf '%s\n' "$irq" >"${RUN_DIR}/irq" || return 0
     fi
-    [[ ! -e "${PARTNER_DIR}" ]] || return 0
-    if ! mkdir -p "${RUN_DIR}" || ! printf '%s %s\n' "$((tries + 1))" "${now}" >"${RUN_DIR}/nopartner"; then
-      log "ERROR: cannot record Rock no-partner try — no port_type write"
-      return 0
-    fi
     blind=1
   fi
   if (( blind == 0 )); then
@@ -201,6 +197,18 @@ rock_back_power_correction() {
       return 0
       ;;
   esac
+  # USB can enumerate before TCPM registers a partner. Only Rock's data
+  # controller counts; skip root hub interfaces like 9-0:1.0.
+  for usb_device in "${CERALIVE_TYPEC_PLATFORM_DIR:-/sys/devices/platform}"/fc000000.usb/xhci-hcd.*/usb*/[0-9]*-[1-9]*; do
+    [[ ! -d "$usb_device" ]] || exit 0
+  done
+  if (( blind )); then
+    [[ ! -e "${PARTNER_DIR}" ]] || return 0
+    if ! mkdir -p "${RUN_DIR}" || ! printf '%s %s\n' "$((tries + 1))" "${now}" >"${RUN_DIR}/nopartner"; then
+      log "ERROR: cannot record Rock no-partner try — no port_type write"
+      return 0
+    fi
+  fi
   if ! mkdir -p "${RUN_DIR}" || ! touch "${RUN_DIR}/corrected"; then
     log "ERROR: cannot record Rock correction marker — no port_type write"
     return 0
