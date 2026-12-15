@@ -1101,6 +1101,9 @@ run_typec_rock() {
     sleep() {
       if [[ "$1" == 0.5 ]]; then
         case "${TYPEC_TEST_ATTACH:-}" in
+          unreadable) rm -f "$CERALIVE_TYPEC_PROC/interrupts" ;;
+          wrap) echo " 91: 1 0 0 0 GPIO Level fsc_interrupt_int_n" >"$CERALIVE_TYPEC_PROC/interrupts" ;;
+          detach) rmdir "$CERALIVE_TYPEC_PLATFORM_DIR/fc000000.usb/xhci-hcd.10.auto/usb9/9-1" ;;
           irq) cp "$CERALIVE_TYPEC_PROC/reset" "$CERALIVE_TYPEC_PROC/interrupts" ;;
           host) echo host >"$CERALIVE_TYPEC_CLASS_DIR/../usb_role/fc000000.usb-role-switch/role" ;;
           usb) mkdir -p "$CERALIVE_TYPEC_PLATFORM_DIR/fc000000.usb/xhci-hcd.10.auto/usb9/9-1" ;;

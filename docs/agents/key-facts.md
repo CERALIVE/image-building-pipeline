@@ -6003,7 +6003,13 @@ compares the FUSB302 `fsc_interrupt_int_n` total in `/proc/interrupts` with
 the last partner or reset sample. Activity with no partner allows one more
 cycle, not a fresh series. After three tries, wait at least 60 s from the last
 try. Time alone earns no cycle. Pending interrupts coalesce during cooldown.
-With no counter, boot probes stay bounded. Never drain the TCPM debug log.
+An IRQ-gated retry needs two valid, equal counts and both USB checks to pass.
+An unreadable switch or incomplete sample leaves the edge pending. The next
+healthy tick can use it without another interrupt. A counter decrease at
+either reading sets a new baseline without cycling. Only a later increase
+can re-arm recovery. If both readings are absent, only bounded boot probes
+and attached sink corrections remain possible, still subject to both USB
+checks. Never drain the TCPM debug log.
 
 An IRQ can mean detach or noise, not necessarily a plug. Activity during
 the half-second reset settling window can coalesce with the reset itself.

@@ -84,6 +84,13 @@ rock_irq_count() {
   ' "${CERALIVE_TYPEC_PROC:-/proc}/interrupts" 2>/dev/null
 }
 
+# A reset or wrap starts a new counter, not a new attachment.
+rock_irq_decreased() {
+  (( $1 < $2 )) || return 1
+  printf '%s\n' "$1" >"${RUN_DIR}/irq" || log "ERROR: cannot rebaseline Rock IRQ"
+  return 0
+}
+
 # DWC3 enters host mode before enumeration. Type-C data_role can still
 # report host after detach, so require the front switch's actual idle state.
 rock_usb_idle() {
@@ -100,7 +107,7 @@ rock_usb_idle() {
 rock_back_power_correction() {
   local adc first second decision=unknown previous="" retry deadline stamp=0
   local settled_power identity=unknown original_port_type
-  local blind=0 tries=0 last=0 now irq seen="" uptime restore_failed=0
+  local blind=0 tries=0 last=0 now irq settled_irq seen="" uptime restore_failed=0
   retry="${CERALIVE_TYPEC_ADC_RETRY:-15}"
   [[ "${MODE}" != recheck ]] || retry=0
   [[ "${retry}" =~ ^[0-9]+$ ]] || die "CERALIVE_TYPEC_ADC_RETRY must be an unsigned integer"
@@ -171,7 +178,7 @@ rock_back_power_correction() {
     [[ "${MODE}" == recheck ]] || return 0
     [[ ! -r "${RUN_DIR}/nopartner" ]] || read -r tries last <"${RUN_DIR}/nopartner"
     [[ "${tries}" =~ ^[0-9]+$ && "${last}" =~ ^[0-9]+$ ]] || { tries=0; last=0; }
-    (( NOPARTNER_MAX > 0 && (tries == 0 || now - last >= NOPARTNER_SPACING) )) || return 0
+    (( NOPARTNER_MAX > 0 )) || return 0
     if [[ -e "${RUN_DIR}/irq" ]] || (( tries >= NOPARTNER_MAX )); then
       # Leave new activity pending through the cooldown. Never refill just
       # because time passed: even an empty port interrupts during our reset.
@@ -181,12 +188,14 @@ rock_back_power_correction() {
         return 0
       fi
       read -r seen <"${RUN_DIR}/irq" || return 0
-      [[ "$seen" =~ ^[0-9]+$ ]] && (( irq > seen )) || return 0
-      if (( tries >= NOPARTNER_MAX )); then
-        (( now - last >= 60 )) || return 0
-        tries=0
-      fi
-      printf '%s\n' "$irq" >"${RUN_DIR}/irq" || return 0
+      [[ "$seen" =~ ^[0-9]+$ ]] || return 0
+      rock_irq_decreased "$irq" "$seen" && return 0
+      (( irq > seen )) || return 0
+    fi
+    (( tries == 0 || now - last >= NOPARTNER_SPACING )) || return 0
+    if (( tries >= NOPARTNER_MAX )); then
+      (( now - last >= 60 )) || return 0
+      tries=0
     fi
     blind=1
   fi
@@ -214,7 +223,16 @@ rock_back_power_correction() {
   # half second before spending a try; a new IRQ stays pending for next tick.
   rock_usb_idle || exit 0
   sleep 0.5
-  [[ "$(rock_irq_count)" == "$irq" ]] || exit 0
+  settled_irq="$(rock_irq_count)"
+  # Only bounded boot probes and attached corrections can run without a
+  # counter. A partial sample is not evidence of a quiet controller.
+  if [[ -n "$irq" || -n "$settled_irq" ]]; then
+    [[ "$irq" =~ ^[0-9]+$ && "$settled_irq" =~ ^[0-9]+$ ]] || exit 0
+    if [[ -e "${RUN_DIR}/irq" ]]; then
+      rock_irq_decreased "$settled_irq" "$irq" && exit 0
+    fi
+    (( settled_irq == irq )) || exit 0
+  fi
   rock_usb_idle || exit 0
   if (( blind )); then
     [[ ! -e "${PARTNER_DIR}" ]] || return 0
@@ -230,6 +248,10 @@ rock_back_power_correction() {
     return 0
   fi
   if (( blind )); then
+    # Consume a late edge only once USB, settlement and marker checks pass.
+    if [[ -n "$seen" ]]; then
+      printf '%s\n' "$irq" >"${RUN_DIR}/irq" || return 0
+    fi
     log "INFO: Rock back power present, no partner seen: cycling port_type=source then dual (try $((tries + 1))/${NOPARTNER_MAX})"
   else
     log "INFO: Rock back power present: cycling port_type=source then dual"

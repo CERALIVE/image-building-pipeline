@@ -1351,6 +1351,93 @@ rock_tick() {
   [ "$status" -eq 0 ]
 }
 
+rock_exhaust_boot() {
+  typec_rock_fixture "$root"
+  rmdir "$root/typec/port0-partner"
+  rock_tick 8 0
+  rock_tick 38 1
+  rock_tick 68 2
+  [ "$(cat "$root/run/irq")" = 4 ]
+}
+
+@test "typec policy: Rock retains a late retry after the second IRQ read fails" {
+  local root="$BATS_TEST_TMPDIR/rock"
+  rock_exhaust_boot
+  export TYPEC_TEST_ATTACH=unreadable
+  rock_tick 128 10
+  unset TYPEC_TEST_ATTACH
+  [ ! -e "$root/proc/interrupts" ]
+  [ "$(cat "$root/run/nopartner")" = "3 68" ]
+  rock_tick 138 10
+  [ "$(cat "$root/run/nopartner")" = "1 138" ]
+  rock_tick 238 11
+  [ "$(grep -c '^source$' "$root/iio/writes")" -eq 4 ]
+}
+
+@test "typec policy: Rock retains a late retry while the switch is unavailable" {
+  local root="$BATS_TEST_TMPDIR/rock"
+  local role="$root/usb_role/fc000000.usb-role-switch/role"
+  rock_exhaust_boot
+  rm "$role"
+  rock_tick 128 10
+  [ "$(cat "$root/run/nopartner")" = "3 68" ]
+  echo device >"$role"
+  rock_tick 138 10
+  [ "$(cat "$root/run/nopartner")" = "1 138" ]
+  [ "$(grep -c '^source$' "$root/iio/writes")" -eq 4 ]
+}
+
+@test "typec policy: Rock rebaselines a lower counter and accepts the next edge" {
+  local root="$BATS_TEST_TMPDIR/rock"
+  rock_exhaust_boot
+  echo 4294967295 >"$root/run/irq"
+  rock_tick 128 10
+  rock_tick 138 10
+  [ "$(grep -c '^source$' "$root/iio/writes")" -eq 3 ]
+  rock_tick 148 11
+  [ "$(cat "$root/run/nopartner")" = "1 148" ]
+  [ "$(grep -c '^source$' "$root/iio/writes")" -eq 4 ]
+}
+
+@test "typec policy: Rock accepts the first new edge after a wrap during settlement" {
+  local root="$BATS_TEST_TMPDIR/rock"
+  rock_exhaust_boot
+  export TYPEC_TEST_ATTACH=wrap
+  rock_tick 128 10
+  unset TYPEC_TEST_ATTACH
+  [ "$(cat "$root/run/nopartner")" = "3 68" ]
+  rock_tick 138 1
+  [ "$(cat "$root/run/nopartner")" = "1 138" ]
+  [ "$(grep -c '^source$' "$root/iio/writes")" -eq 4 ]
+}
+
+@test "typec policy: Rock defers a missing initial IRQ after boot without refilling on time" {
+  local root="$BATS_TEST_TMPDIR/rock"
+  rock_exhaust_boot
+  rm "$root/proc/interrupts"
+  echo '128.50 0.00' >"$root/proc/uptime"
+  run run_typec_rock
+  [ "$status" -eq 0 ]
+  [ "$(cat "$root/run/irq")" = 4 ]
+  rock_tick 138 3
+  [ "$(grep -c '^source$' "$root/iio/writes")" -eq 3 ]
+  rock_tick 148 4
+  [ "$(grep -c '^source$' "$root/iio/writes")" -eq 4 ]
+}
+
+@test "typec policy: Rock protects a departing USB child even without IRQ readings" {
+  local root="$BATS_TEST_TMPDIR/rock"
+  local device="$root/platform/fc000000.usb/xhci-hcd.10.auto/usb9/9-1"
+  typec_rock_fixture "$root"
+  rmdir "$root/typec/port0-partner"
+  mkdir -p "$device"
+  export CERALIVE_TYPEC_MODE=recheck TYPEC_TEST_ATTACH=detach
+  run run_typec_rock
+  [ "$status" -eq 0 ]
+  [ ! -e "$root/iio/writes" ]
+  [ ! -e "$root/run/nopartner" ]
+}
+
 @test "typec policy: Rock leaves a starting host alone before enumeration" {
   local root="$BATS_TEST_TMPDIR/rock"
   local role="$root/usb_role/fc000000.usb-role-switch/role"
