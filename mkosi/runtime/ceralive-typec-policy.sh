@@ -86,7 +86,7 @@ rock_irq_count() {
 rock_back_power_correction() {
   local adc first second decision=unknown previous="" retry deadline stamp=0
   local settled_power identity=unknown original_port_type
-  local blind=0 tries=0 last=0 now irq seen="" uptime
+  local blind=0 tries=0 last=0 now irq seen="" uptime restore_failed=0
   retry="${CERALIVE_TYPEC_ADC_RETRY:-15}"
   [[ "${MODE}" != recheck ]] || retry=0
   [[ "${retry}" =~ ^[0-9]+$ ]] || die "CERALIVE_TYPEC_ADC_RETRY must be an unsigned integer"
@@ -226,11 +226,11 @@ rock_back_power_correction() {
       fi
       printf '%s\n' "${identity}" >"${RUN_DIR}/failed" \
         || log "ERROR: cannot record failed Rock attachment"
-      return 1
+      restore_failed=1
     fi
   fi
 
-  if (( blind )) && { [[ -e "${RUN_DIR}/irq" ]] || (( tries + 1 >= NOPARTNER_MAX )); }; then
+  if [[ -e "${RUN_DIR}/irq" ]] || (( tries + 1 >= NOPARTNER_MAX )); then
     # Let the controller restart toggling, then listen again even during
     # the remaining settlement wait.
     sleep 0.5
@@ -239,6 +239,7 @@ rock_back_power_correction() {
       printf '%s\n' "$irq" >"${RUN_DIR}/irq" || log "ERROR: cannot record Rock IRQ"
     fi
   fi
+  (( restore_failed == 0 )) || return 1
 
   # The cycle removes and re-adds the partner asynchronously. This wait and its
   # failure receipt also run under the periodic recheck, without any DR_SWAP.

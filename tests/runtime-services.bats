@@ -1351,6 +1351,28 @@ rock_tick() {
   [ "$status" -eq 0 ]
 }
 
+@test "typec policy: Rock never treats an attached correction or rejected restore IRQ as a new plug" {
+  local root fault expected
+  for fault in detach reject-dual-twice; do
+    root="$BATS_TEST_TMPDIR/$fault"
+    typec_rock_fixture "$root"
+    touch "$root/iio/detach" "$root/iio/$fault"
+    rock_tick 100 7 normal
+    expected=$'source\ndual'
+    if [[ "$fault" == reject-dual-twice ]]; then
+      expected+=$'\ndual\ndual'
+      [[ "$output" != *DR_SWAP* ]]
+    fi
+    [ ! -e "$root/typec/port0-partner" ]
+    [ "$(cat "$root/run/failed")" = unknown ]
+    rock_tick 110 8
+    rock_tick 200 8
+    [ "$(cat "$root/iio/writes")" = "$expected" ]
+    rock_tick 210 9
+    [ "$(cat "$root/iio/writes")" = "$expected"$'\nsource\ndual' ]
+  done
+}
+
 @test "typec policy: Rock handles 20 replugs including a partnerless tenth attach" {
   local root="$BATS_TEST_TMPDIR/rock" n t=70 irq=0 expected
   typec_rock_fixture "$root"
