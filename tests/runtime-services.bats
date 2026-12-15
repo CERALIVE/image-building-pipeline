@@ -1351,6 +1351,47 @@ rock_tick() {
   [ "$status" -eq 0 ]
 }
 
+@test "typec policy: Rock leaves a starting host alone before enumeration" {
+  local root="$BATS_TEST_TMPDIR/rock"
+  local role="$root/usb_role/fc000000.usb-role-switch/role"
+  typec_rock_fixture "$root"
+  rmdir "$root/typec/port0-partner"
+  mkdir -p "$root/platform/fc000000.usb/xhci-hcd.10.auto"/usb{9,10}
+  echo host >"$role"
+  rock_tick 8 1
+  rock_tick 48 2
+  [ ! -e "$root/iio/writes" ]
+  rm "$role"
+  rock_tick 58 2
+  [ ! -e "$root/run/nopartner" ]
+  echo device >"$role"
+  echo '[host] device' >"$root/typec/port0/data_role"
+  rock_tick 68 2
+  [ "$(cat "$root/iio/writes")" = $'source\ndual' ]
+}
+
+@test "typec policy: Rock defers a late retry if attach starts during settlement" {
+  local root event
+  for event in irq host usb; do
+    root="$BATS_TEST_TMPDIR/$event"
+    typec_rock_fixture "$root"
+    rmdir "$root/typec/port0-partner"
+    rock_tick 8 0
+    rock_tick 38 1
+    rock_tick 68 2
+    export TYPEC_TEST_ATTACH="$event"
+    rock_tick 128 10
+    unset TYPEC_TEST_ATTACH
+    [ "$(grep -c '^source$' "$root/iio/writes")" -eq 3 ]
+    [ "$(cat "$root/run/nopartner")" = "3 68" ]
+    if [[ "$event" == irq ]]; then
+      rock_tick 138 11
+      [ "$(cat "$root/run/nopartner")" = "1 138" ]
+      [ "$(grep -c '^source$' "$root/iio/writes")" -eq 4 ]
+    fi
+  done
+}
+
 @test "typec policy: Rock preserves enumerated USB before partner registration and after replug" {
   local root="$BATS_TEST_TMPDIR/rock"
   local bus="$root/platform/fc000000.usb/xhci-hcd.10.auto/usb9"

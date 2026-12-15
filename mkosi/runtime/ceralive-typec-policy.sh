@@ -84,9 +84,22 @@ rock_irq_count() {
   ' "${CERALIVE_TYPEC_PROC:-/proc}/interrupts" 2>/dev/null
 }
 
+# DWC3 enters host mode before enumeration. Type-C data_role can still
+# report host after detach, so require the front switch's actual idle state.
+rock_usb_idle() {
+  local role usb_device
+  read -r role 2>/dev/null <"${CLASS_DIR}/../usb_role/fc000000.usb-role-switch/role" || return 1
+  [[ "$role" == device ]] || return 1
+  # Exclude root hub interfaces like 9-0:1.0 on both buses.
+  for usb_device in "${CERALIVE_TYPEC_PLATFORM_DIR:-/sys/devices/platform}"/fc000000.usb/xhci-hcd.*/usb*/[0-9]*-[1-9]*; do
+    [[ ! -d "$usb_device" ]] || return 1
+  done
+  return 0
+}
+
 rock_back_power_correction() {
   local adc first second decision=unknown previous="" retry deadline stamp=0
-  local settled_power identity=unknown original_port_type usb_device
+  local settled_power identity=unknown original_port_type
   local blind=0 tries=0 last=0 now irq seen="" uptime restore_failed=0
   retry="${CERALIVE_TYPEC_ADC_RETRY:-15}"
   [[ "${MODE}" != recheck ]] || retry=0
@@ -197,17 +210,20 @@ rock_back_power_correction() {
       return 0
       ;;
   esac
-  # USB can enumerate before TCPM registers a partner. Only Rock's data
-  # controller counts; skip root hub interfaces like 9-0:1.0.
-  for usb_device in "${CERALIVE_TYPEC_PLATFORM_DIR:-/sys/devices/platform}"/fc000000.usb/xhci-hcd.*/usb*/[0-9]*-[1-9]*; do
-    [[ ! -d "$usb_device" ]] || exit 0
-  done
+  # The mic took 251 ms from host startup to enumeration. Require a quiet
+  # half second before spending a try; a new IRQ stays pending for next tick.
+  rock_usb_idle || exit 0
+  sleep 0.5
+  [[ "$(rock_irq_count)" == "$irq" ]] || exit 0
+  rock_usb_idle || exit 0
   if (( blind )); then
     [[ ! -e "${PARTNER_DIR}" ]] || return 0
     if ! mkdir -p "${RUN_DIR}" || ! printf '%s %s\n' "$((tries + 1))" "${now}" >"${RUN_DIR}/nopartner"; then
       log "ERROR: cannot record Rock no-partner try — no port_type write"
       return 0
     fi
+  else
+    [[ -e "${PARTNER_DIR}" && "$(active_role "${POWER_ROLE}")" == sink ]] || return 0
   fi
   if ! mkdir -p "${RUN_DIR}" || ! touch "${RUN_DIR}/corrected"; then
     log "ERROR: cannot record Rock correction marker — no port_type write"

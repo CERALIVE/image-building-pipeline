@@ -1077,6 +1077,8 @@ typec_fake_sysfs() {
 typec_rock_fixture() {
   local root="$1"
   typec_fake_sysfs "$root/typec" 'source [sink]' 'host [device]'
+  mkdir -p "$root/usb_role/fc000000.usb-role-switch"
+  echo device >"$root/usb_role/fc000000.usb-role-switch/role"
   mkdir -p "$root/dt" "$root/iio/iio:device7"
   printf 'radxa,rock-5b-plus\0rockchip,rk3588\0' >"$root/dt/compatible"
   printf 'fec10000.adc\n' >"$root/iio/iio:device7/name"
@@ -1097,6 +1099,13 @@ typec_rock_fixture() {
 run_typec_rock() {
   bash -c '
     sleep() {
+      if [[ "$1" == 0.5 ]]; then
+        case "${TYPEC_TEST_ATTACH:-}" in
+          irq) cp "$CERALIVE_TYPEC_PROC/reset" "$CERALIVE_TYPEC_PROC/interrupts" ;;
+          host) echo host >"$CERALIVE_TYPEC_CLASS_DIR/../usb_role/fc000000.usb-role-switch/role" ;;
+          usb) mkdir -p "$CERALIVE_TYPEC_PLATFORM_DIR/fc000000.usb/xhci-hcd.10.auto/usb9/9-1" ;;
+        esac
+      fi
       if [[ ! -f "$CERALIVE_TYPEC_PROC/uptime" ]]; then command sleep "$@"; fi
     }
     date() {
