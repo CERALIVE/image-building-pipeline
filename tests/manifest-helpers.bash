@@ -1087,6 +1087,7 @@ typec_rock_fixture() {
   export CERALIVE_TYPEC_IIO_DIR="$root/iio"
   export CERALIVE_TYPEC_RUN_DIR="$root/run"
   export CERALIVE_TYPEC_CLASS_DIR="$root/typec"
+  export CERALIVE_TYPEC_PROC="$root/proc"
   export CERALIVE_TYPEC_WAIT=0 CERALIVE_TYPEC_ADC_RETRY=0
 }
 
@@ -1094,6 +1095,9 @@ typec_rock_fixture() {
 # detach and ADC changes, which regular files cannot produce themselves.
 run_typec_rock() {
   bash -c '
+    sleep() {
+      if [[ ! -f "$CERALIVE_TYPEC_PROC/uptime" ]]; then command sleep "$@"; fi
+    }
     date() {
       if [[ "$*" == +%s && -n "${TYPEC_TEST_NOW:-}" ]]; then
         builtin printf "%s\n" "$TYPEC_TEST_NOW"
@@ -1107,6 +1111,9 @@ run_typec_rock() {
       case "$target" in
         "$CERALIVE_TYPEC_CLASS_DIR/port0/port_type")
           builtin printf "%s\n" "$2" >>"$CERALIVE_TYPEC_IIO_DIR/writes"
+          if [[ "$2" == dual && -f "$CERALIVE_TYPEC_PROC/reset" ]]; then
+            cp "$CERALIVE_TYPEC_PROC/reset" "$CERALIVE_TYPEC_PROC/interrupts"
+          fi
           if [[ "$2" == dual && -e "$CERALIVE_TYPEC_IIO_DIR/reject-dual-twice" ]] &&
               (( $(grep -c "^dual$" "$CERALIVE_TYPEC_IIO_DIR/writes") <= 2 )); then
             return 1

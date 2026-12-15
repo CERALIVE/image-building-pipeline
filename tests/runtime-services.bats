@@ -1341,6 +1341,101 @@ EOF
   [ "$(cut -d' ' -f1 "$root/run/nopartner")" = 3 ]
 }
 
+rock_tick() {
+  mkdir -p "$root/proc"
+  printf '%s.50 0.00\n' "$1" >"$root/proc/uptime"
+  printf ' 91: 1 %s 0 0 GPIO Level fsc_interrupt_int_n\n' "$2" >"$root/proc/interrupts"
+  printf ' 91: 1 %s 0 0 GPIO Level fsc_interrupt_int_n\n' "$(($2 + 1))" >"$root/proc/reset"
+  export TYPEC_TEST_NOW="$((1700000000 + $1))" CERALIVE_TYPEC_MODE="${3:-recheck}"
+  run run_typec_rock
+  [ "$status" -eq 0 ]
+}
+
+@test "typec policy: Rock never treats an attached correction or rejected restore IRQ as a new plug" {
+  local root fault expected
+  for fault in detach reject-dual-twice; do
+    root="$BATS_TEST_TMPDIR/$fault"
+    typec_rock_fixture "$root"
+    touch "$root/iio/detach" "$root/iio/$fault"
+    rock_tick 100 7 normal
+    expected=$'source\ndual'
+    if [[ "$fault" == reject-dual-twice ]]; then
+      expected+=$'\ndual\ndual'
+      [[ "$output" != *DR_SWAP* ]]
+    fi
+    [ ! -e "$root/typec/port0-partner" ]
+    [ "$(cat "$root/run/failed")" = unknown ]
+    rock_tick 110 8
+    rock_tick 200 8
+    [ "$(cat "$root/iio/writes")" = "$expected" ]
+    rock_tick 210 9
+    [ "$(cat "$root/iio/writes")" = "$expected"$'\nsource\ndual' ]
+  done
+}
+
+@test "typec policy: Rock handles 20 replugs including a partnerless tenth attach" {
+  local root="$BATS_TEST_TMPDIR/rock" n t=70 irq=0 expected
+  typec_rock_fixture "$root"
+  printf '[source] sink\n' >"$root/typec/port0/power_role"
+  rm -r "$root/typec/port0-partner"
+  rock_tick 8 0
+  rock_tick 38 1
+  rock_tick 68 2
+  expected=$'source\ndual\nsource\ndual\nsource\ndual'
+  for n in {1..20}; do
+    t=$((t + 5))
+    irq=$((irq + 10))
+    mkdir -p "$root/typec/port0-partner"
+    rock_tick "$t" "$irq" normal
+    rm -r "$root/typec/port0-partner"
+    rock_tick "$((t + 1))" "$((irq + 1))" normal
+    if (( n == 10 )); then
+      rock_tick 128 "$((irq + 3))"
+      expected+=$'\nsource\ndual'
+      [ "$(cat "$root/iio/writes")" = "$expected" ]
+      t=128
+    fi
+    mkdir -p "$root/typec/port0-partner"
+    rock_tick "$((t + 3))" "$((irq + 5))" normal
+    [[ "$output" != *"cycling port_type"* ]]
+  done
+  [ "$(cat "$root/iio/writes")" = "$expected" ]
+}
+
+@test "typec policy: Rock stops at three empty boot cycles but handles fresh activity hours later" {
+  local root="$BATS_TEST_TMPDIR/rock"
+  typec_rock_fixture "$root"
+  rm -r "$root/typec/port0-partner"
+  rock_tick 8 0
+  [ "$(cat "$root/iio/writes")" = $'source\ndual' ]
+  rock_tick 37 1
+  [ "$(grep -c '^source$' "$root/iio/writes")" -eq 1 ]
+  rock_tick 38 1
+  rock_tick 68 2
+  rock_tick 72000 3
+  rock_tick 72001 4 normal
+  [ "$(grep -c '^source$' "$root/iio/writes")" -eq 3 ]
+  rock_tick 72010 4
+  [ "$(grep -c '^source$' "$root/iio/writes")" -eq 4 ]
+  rock_tick 72100 5
+  rock_tick 72200 5
+  [ "$(grep -c '^source$' "$root/iio/writes")" -eq 4 ]
+}
+
+@test "typec policy: Rock coalesces interrupt flaps but retains the last pending event" {
+  local root="$BATS_TEST_TMPDIR/rock" n
+  typec_rock_fixture "$root"
+  rm -r "$root/typec/port0-partner"
+  for n in {100..210..10}; do
+    rock_tick "$n" "$n"
+  done
+  [ "$(grep -c '^source$' "$root/iio/writes")" -eq 3 ]
+  rock_tick 220 210
+  [ "$(grep -c '^source$' "$root/iio/writes")" -eq 4 ]
+  rock_tick 400 211
+  [ "$(grep -c '^source$' "$root/iio/writes")" -eq 4 ]
+}
+
 @test "typec policy: Rock no-partner recheck without back power performs zero connector writes" {
   local root="$BATS_TEST_TMPDIR/rock"
   typec_rock_fixture "$root"

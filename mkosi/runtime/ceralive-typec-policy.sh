@@ -28,7 +28,8 @@
 #   CERALIVE_TYPEC_ADC_RETRY   unknown ADC retry seconds (default 15)
 #   CERALIVE_TYPEC_MODE        recheck skips ADC retry and the DR_SWAP loop
 #   CERALIVE_TYPEC_SETTLED_POWER_ROLE post-cycle readback (default power_role)
-#   CERALIVE_TYPEC_NOPARTNER_MAX      recheck cycles per boot with no partner (default 3)
+#   CERALIVE_TYPEC_PROC               procfs (default /proc)
+#   CERALIVE_TYPEC_NOPARTNER_MAX      no-partner burst size (default 3)
 #   CERALIVE_TYPEC_NOPARTNER_SPACING  seconds between those cycles (default 30)
 
 set -uo pipefail
@@ -71,10 +72,21 @@ active_role() {
   fi
 }
 
+# Before partner registration, neither the Type-C class nor udev reports
+# SNK_DEBOUNCED. Use the controller's own IRQ, not the draining TCPM log.
+rock_irq_count() {
+  awk '
+    $NF == "fsc_interrupt_int_n" {
+      for (i = 2; i <= NF && $i ~ /^[0-9]+$/; i++) sum += $i
+      if (i > 2) printf "%.0f\n", sum
+    }
+  ' "${CERALIVE_TYPEC_PROC:-/proc}/interrupts" 2>/dev/null
+}
+
 rock_back_power_correction() {
   local adc first second decision=unknown previous="" retry deadline stamp=0
   local settled_power identity=unknown original_port_type
-  local blind=0 tries=0 last=0 now
+  local blind=0 tries=0 last=0 now irq seen="" uptime restore_failed=0
   retry="${CERALIVE_TYPEC_ADC_RETRY:-15}"
   [[ "${MODE}" != recheck ]] || retry=0
   [[ "${retry}" =~ ^[0-9]+$ ]] || die "CERALIVE_TYPEC_ADC_RETRY must be an unsigned integer"
@@ -118,12 +130,21 @@ rock_back_power_correction() {
       return 0
     fi
   fi
+  if read -r uptime _ 2>/dev/null <"${CERALIVE_TYPEC_PROC:-/proc}/uptime"; then
+    now="${uptime%%.*}"
+  else
+    now="$(date +%s)"
+  fi
+  irq="$(rock_irq_count)"
   if [[ -e "${PARTNER_DIR}" ]]; then
-    # A partner that reappears right after our cycle (a plain charger flaps) must
-    # not earn fresh tries; only one that has stayed up for a minute does.
+    # An observed partner ends blind boot probing. Its own traffic is not
+    # evidence of a later stalled attach.
+    if [[ "$irq" =~ ^[0-9]+$ ]]; then
+      printf '%s\n' "$irq" >"${RUN_DIR}/irq" || return 0
+    fi
     if [[ -r "${RUN_DIR}/nopartner" ]]; then
       read -r tries last <"${RUN_DIR}/nopartner"
-      if [[ ! "${last}" =~ ^[0-9]+$ ]] || (( $(date +%s) - last >= 60 )); then
+      if [[ ! "${last}" =~ ^[0-9]+$ ]] || (( now - last >= 60 )); then
         rm -f "${RUN_DIR}/nopartner"
       fi
       tries=0 last=0
@@ -136,8 +157,24 @@ rock_back_power_correction() {
     [[ "${MODE}" == recheck ]] || return 0
     [[ ! -r "${RUN_DIR}/nopartner" ]] || read -r tries last <"${RUN_DIR}/nopartner"
     [[ "${tries}" =~ ^[0-9]+$ && "${last}" =~ ^[0-9]+$ ]] || { tries=0; last=0; }
-    now="$(date +%s)"
-    (( tries < NOPARTNER_MAX && now - last >= NOPARTNER_SPACING )) || return 0
+    (( NOPARTNER_MAX > 0 && (tries == 0 || now - last >= NOPARTNER_SPACING) )) || return 0
+    if [[ -e "${RUN_DIR}/irq" ]] || (( tries >= NOPARTNER_MAX )); then
+      # Leave new activity pending through the cooldown. Never refill just
+      # because time passed: even an empty port interrupts during our reset.
+      [[ "$irq" =~ ^[0-9]+$ ]] || return 0
+      if [[ ! -e "${RUN_DIR}/irq" ]]; then
+        printf '%s\n' "$irq" >"${RUN_DIR}/irq"
+        return 0
+      fi
+      read -r seen <"${RUN_DIR}/irq" || return 0
+      [[ "$seen" =~ ^[0-9]+$ ]] && (( irq > seen )) || return 0
+      if (( tries >= NOPARTNER_MAX )); then
+        (( now - last >= 60 )) || return 0
+        tries=0
+      fi
+      printf '%s\n' "$irq" >"${RUN_DIR}/irq" || return 0
+    fi
+    [[ ! -e "${PARTNER_DIR}" ]] || return 0
     if ! mkdir -p "${RUN_DIR}" || ! printf '%s %s\n' "$((tries + 1))" "${now}" >"${RUN_DIR}/nopartner"; then
       log "ERROR: cannot record Rock no-partner try — no port_type write"
       return 0
@@ -189,9 +226,20 @@ rock_back_power_correction() {
       fi
       printf '%s\n' "${identity}" >"${RUN_DIR}/failed" \
         || log "ERROR: cannot record failed Rock attachment"
-      return 1
+      restore_failed=1
     fi
   fi
+
+  if [[ -e "${RUN_DIR}/irq" ]] || (( tries + 1 >= NOPARTNER_MAX )); then
+    # Let the controller restart toggling, then listen again even during
+    # the remaining settlement wait.
+    sleep 0.5
+    irq="$(rock_irq_count)"
+    if [[ "$irq" =~ ^[0-9]+$ ]]; then
+      printf '%s\n' "$irq" >"${RUN_DIR}/irq" || log "ERROR: cannot record Rock IRQ"
+    fi
+  fi
+  (( restore_failed == 0 )) || return 1
 
   # The cycle removes and re-adds the partner asynchronously. This wait and its
   # failure receipt also run under the periodic recheck, without any DR_SWAP.
