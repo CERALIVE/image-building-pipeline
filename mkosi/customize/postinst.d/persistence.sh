@@ -79,7 +79,7 @@ setup_data_persistence() {
   cat >/usr/local/sbin/ceralive-migrate-data <<EOF
 #!/bin/bash
 # CeraLive first-boot data migration + /data skeleton. Idempotent; re-runs and
-# A/B slot swaps are no-ops once /data is populated.
+# A/B slot swaps preserve user state but refresh CeraUI build stamps.
 set -euo pipefail
 DATA="${data_root}"
 WORKDIR="${workdir}"
@@ -116,7 +116,7 @@ if [ -f /etc/ceralive/config.json ] && [ ! -e "$DATA/ceralive/config.json" ]; th
 fi
 
 # Seed the CeraUI working dir + /var/log + NM connections before the binds shadow
-# them (first boot only — guarded by mountpoint checks). "public" is the frontend
+# them (missing entries can be seeded again after rollback). "public" is the frontend
 # static-serving symlink ($WORKDIR/public -> /var/www/ceralive) the CeraUI .deb
 # ships; the $DATA/ceralive:$WORKDIR bind below shadows it, so it must be seeded
 # onto /data or the frontend 404s. cp -a copies the symlink itself (never the bulk
@@ -126,7 +126,15 @@ if [ -d "$WORKDIR" ] && ! mountpoint -q "$WORKDIR"; then
     for f in "$WORKDIR"/*.json "$WORKDIR/revision" "$WORKDIR/public"; do
         [ -e "$f" ] || [ -L "$f" ] || continue
         base="$(basename "$f")"
-        [ -e "$DATA/ceralive/$base" ] || [ -L "$DATA/ceralive/$base" ] || cp -a "$f" "$DATA/ceralive/$base"
+        if [ -e "$DATA/ceralive/$base" ] || [ -L "$DATA/ceralive/$base" ]; then
+            continue
+        fi
+        if [ "$base" = revision ]; then
+            # Rollback can leave this label absent. It must not block the binds.
+            cp -a "$f" "$DATA/ceralive/$base" || log "WARN: could not seed CeraUI revision"
+        else
+            cp -a "$f" "$DATA/ceralive/$base"
+        fi
     done
 fi
 if ! mountpoint -q /var/log; then
@@ -145,7 +153,7 @@ fi
 # any older file. Both slots use the same link target path, so a link is only
 # right on a slot whose installed package matches its kept copies.
 #
-# Otherwise (an in-place package upgrade on this slot, or no kept copies) links
+# For each stamp without a matching copy (including partial captures), links
 # to the kept copies are removed. A regular file is checked against the md5sums
 # of the installed package instance, as dpkg-query reports them: dpkg writes the
 # stamps through the bind, so a file that matches is the package's and stays,
@@ -155,42 +163,39 @@ fi
 # version.
 # NON-FATAL: a problem here costs a version label, never the binds below.
 CERAUI_STAMPS=/usr/libexec/ceralive/ceraui-stamps
-installed="$(dpkg-query -W -f='${Version}' ceralive-device 2>/dev/null || true)"
-stamped_for="$(cat "$CERAUI_STAMPS/package-version" 2>/dev/null || true)"
-if [ -n "$installed" ] && [ "$installed" = "$stamped_for" ]; then
-    for name in revision version; do
-        src="$CERAUI_STAMPS/$name"
-        dest="$DATA/ceralive/$name"
-        [ -f "$src" ] || continue
+installed="$(dpkg-query -W -f='${Version}' ceralive-device 2>/dev/null)" || installed=""
+stamped_for="$(cat "$CERAUI_STAMPS/package-version" 2>/dev/null)" || stamped_for=""
+unset sums
+for name in revision version; do
+    src="$CERAUI_STAMPS/$name"
+    dest="$DATA/ceralive/$name"
+    if [ -n "$installed" ] && [ "$installed" = "$stamped_for" ] && [ -f "$src" ]; then
         [ "$(readlink "$dest" 2>/dev/null || true)" != "$src" ] || continue
         log "pointing $dest at this slot's CeraUI $name stamp"
-        if ! { ln -sfn "$src" "$dest.stamp-link" && mv -fT "$dest.stamp-link" "$dest"; }; then
+        if ! { ln -sfT "$src" "$dest.stamp-link" && mv -fT "$dest.stamp-link" "$dest"; }; then
             rm -f "$dest.stamp-link" 2>/dev/null || true
             log "WARN: could not link $dest; CeraUI may show an older $name"
         fi
-    done
-else
-    sums=""
-    if [ -n "$installed" ]; then
-        sums="$(dpkg-query --control-show ceralive-device md5sums 2>/dev/null || true)"
+        continue
     fi
-    for name in revision version; do
-        dest="$DATA/ceralive/$name"
-        case "$(readlink "$dest" 2>/dev/null || true)" in
-            "$CERAUI_STAMPS"/*)
-                log "removing $dest: this slot's kept stamps are not the installed ceralive-device's"
-                rm -f "$dest" 2>/dev/null || log "WARN: could not remove $dest; CeraUI may show another build's $name"
-                continue ;;
-        esac
-        [ -n "$sums" ] && [ -f "$dest" ] && [ ! -L "$dest" ] || continue
-        want="$(printf '%s\n' "$sums" | awk -v p="opt/ceralive/$name" '$2 == p { n++; d = $1 } END { if (n == 1) print d }' 2>/dev/null || true)"
-        printf '%s' "$want" | grep -Eqx '[0-9a-f]{32}' || continue
-        have="$(md5sum < "$dest" 2>/dev/null | awk '{ print $1 }' || true)"
-        [ -n "$have" ] && [ "$have" != "$want" ] || continue
-        log "removing $dest: it is not the installed ceralive-device's $name"
-        rm -f "$dest" 2>/dev/null || log "WARN: could not remove $dest; CeraUI may show another build's $name"
-    done
-fi
+    case "$(readlink "$dest" 2>/dev/null || true)" in
+        "$CERAUI_STAMPS"/*)
+            log "removing $dest: no matching copy of this slot's $name"
+            rm -f "$dest" 2>/dev/null || log "WARN: could not remove $dest; CeraUI may show another build's $name"
+            continue ;;
+    esac
+    [ -n "$installed" ] && [ -f "$dest" ] && [ ! -L "$dest" ] || continue
+    if [[ ! -v sums ]]; then
+        sums="$(dpkg-query --control-show ceralive-device md5sums 2>/dev/null)" || sums=""
+    fi
+    [ -n "$sums" ] || continue
+    want="$(printf '%s\n' "$sums" | awk -v p="opt/ceralive/$name" 'NF == 2 && $2 == p { n++; d = $1 } END { if (n == 1) print d }' 2>/dev/null)" || continue
+    printf '%s' "$want" | grep -Eqx '[0-9a-f]{32}' || continue
+    have="$(md5sum < "$dest" 2>/dev/null | awk '{ print $1 }')" || continue
+    [ -n "$have" ] && [ "$have" != "$want" ] || continue
+    log "removing $dest: it is not the installed ceralive-device's $name"
+    rm -f "$dest" 2>/dev/null || log "WARN: could not remove $dest; CeraUI may show another build's $name"
+done
 
 # machine-id is NOT handled here. It used to be — an `[ -s ]` seed plus a
 # `mount --bind ... || true`, which accepted systemd's literal `uninitialized`

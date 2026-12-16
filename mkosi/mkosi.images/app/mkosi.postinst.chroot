@@ -353,7 +353,7 @@ prune_package_docs() {
 }
 
 # ---------------------------------------------------------------------------
-# keep_ceraui_build_stamps [root] — keep this slot's CeraUI build stamps outside
+# keep_ceraui_build_stamps <root> — keep this slot's CeraUI build stamps outside
 # the /data bind, with the package version they belong to.
 #
 # CeraUI reads `revision` (its commit) and `version` (its CalVer) relative to its
@@ -378,7 +378,7 @@ drop_ceraui_build_stamps() { # $1=dir $2=reason
   rm -rf -- "$1" 2>/dev/null || log "WARN: could not remove $1; it has no package-version, so it is never linked"
 }
 keep_ceraui_build_stamps() {
-  local root="${1:-}" name kept=0 package_version=""
+  local root="${1%/}" name kept=0 package_version=""
   local dir="${root}${CERAUI_BUILD_STAMPS_DIR}"
   if ! rm -f -- "${dir}/package-version" 2>/dev/null; then
     log "WARN: could not clear an old ${CERAUI_BUILD_STAMPS_DIR}/package-version; not keeping CeraUI build stamps"
@@ -419,7 +419,7 @@ main() {
 
   if compgen -G "${FIRST_PARTY_DIR}/*.deb" >/dev/null 2>&1; then
     install_first_party_apps
-    keep_ceraui_build_stamps
+    keep_ceraui_build_stamps /
   else
     log "no first-party .debs staged at ${FIRST_PARTY_DIR} (offline/dev build) — installing nothing"
   fi
