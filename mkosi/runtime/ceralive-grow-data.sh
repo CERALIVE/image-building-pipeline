@@ -73,7 +73,14 @@ grow_data_main() {
   data=$(growth_device "$data_label")
   [[ "$(readlink -f "/dev/disk/by-partlabel/$data_label")" == "$data" ]] || return 1
   # Unmarked v2 media, including both sides of an OTA, never enter repart.
-  [[ -e "$GROW_MARKER" ]] || return 0
+  if [[ ! -e "$GROW_MARKER" ]]; then
+    bytes=$(lsblk -bdnro SIZE "$data") || return 1
+    unmarked_data_valid "$bytes" || {
+      echo 'Unmarked data partition must be at least 2 GiB; refusing automatic growth' >&2
+      return 1
+    }
+    return 0
+  fi
   [[ "$(<"$GROW_MARKER")" == "$CERALIVE_GROW_PROFILE" ]] || return 1
   [[ "$(lsblk -dnro LOG-SEC "$disk")" == 512 && "$(lsblk -dnro RO "$data")" == 0 ]] || return 1
   # Refuse before repart can write GPT or touch an already failing card.

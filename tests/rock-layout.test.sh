@@ -36,6 +36,12 @@ check_target_capacity "$work/oversized" 15000000000 rock-5b-plus
 # Retain the default host growth regression too; the opt-in suite additionally
 # exercises the target version and all supported layout forms.
 source mkosi/runtime/ceralive-grow-data.sh
+for image in disk orangepi5-plus x86-minipc; do
+  sectors=$(part_field "$work/$image" 4 'Partition size')
+  if unmarked_data_valid "$((sectors * 512))"; then
+    echo "accepted compact $image without its factory marker"; exit 1
+  fi
+done
 (
   growth_layout /boot/efi
   mkdir "$work/esp-defs"

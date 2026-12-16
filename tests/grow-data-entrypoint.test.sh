@@ -10,6 +10,7 @@ cat >"$work/harness" <<'HARNESS'
 set -euo pipefail
 source mkosi/runtime/ceralive-grow-data.sh
 scenario=$1
+growth_layout "${2:-/boot}"
 GROW_MARKER="$GROW_TEST_WORK/grow.dat"
 if [[ $scenario != existing ]]; then printf 'ceralive-ab-v3\n' >"$GROW_MARKER"; fi
 if [[ $scenario == corrupt ]]; then printf 'partial' >"$GROW_MARKER"; fi
@@ -20,7 +21,7 @@ root_node="/dev/mockdisk0p2"; [[ "$slot" != b ]] || root_node="/dev/mockdisk0p3"
 findmnt() {
   case "$*" in
     '-nro SOURCE /') [[ "$scenario" != findmnt-fail ]] || return 1; echo /dev/root ;;
-    '-nro SOURCE /boot') echo /dev/mockdisk0p1 ;;
+    "-nro SOURCE $GROW_BOOT") echo /dev/mockdisk0p1 ;;
     *) return 1 ;;
   esac
 }
@@ -46,6 +47,7 @@ inventory() {
       if [[ "$scenario" == foreign || "$scenario" == twin ]]; then echo "/dev/other4 data part"; fi ;;
     '-dnro PKNAME /dev/mockdisk0p'[14]) echo mockdisk0 ;;
     '-dnro PKNAME /dev/other4') echo other ;;
+    '-bdnro SIZE /dev/mockdisk0p4') echo "${UNMARKED_BYTES:-2147483648}" ;;
     '-bdnro START,SIZE /dev/mockdisk0p4')
       if [[ "$scenario" == stale ]]; then echo '17334272 1862250496'
       elif [[ "$scenario" == moved ]]; then echo '17334280 11124809728'
@@ -107,7 +109,14 @@ HARNESS
 for scenario in existing stale moved; do
   GROW_TEST_WORK="$work/$scenario"; export GROW_TEST_WORK; mkdir "$GROW_TEST_WORK"
   if [[ $scenario == existing ]]; then
-    bash "$work/harness" existing
+    for mount in /boot /boot/efi; do
+      for size in 2147483136 unknown; do
+        if UNMARKED_BYTES=$size bash "$work/harness" existing "$mount"; then
+          echo "accepted unmarked $mount data size $size"; exit 1
+        fi
+      done
+      bash "$work/harness" existing "$mount"
+    done
     [[ ! -e "$GROW_TEST_WORK/invoked" ]] || { echo 'OTA tried to repartition an existing card'; exit 1; }
   else
     if bash "$work/harness" "$scenario"; then echo "accepted $scenario"; exit 1; fi

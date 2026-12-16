@@ -12,6 +12,8 @@ The signed image release workflow covers the two RK3588 boards, not x86. Check t
 
 Only the factory FAT partition carries `grow.dat`. The boot service checks disk identity and layout before extending the last partition. It reads the kernel's view back before repair and mounting. Migration checks ext4 capacity after growth and removes the marker only after syncing data. A retry with the marker repeats these checks. OTA never supplies the marker or resizes existing installations.
 
+Without `grow.dat`, the data partition must already be at least 2 GiB. A smaller partition stops automatic mounting and boot confirmation. This checks total size, not free space. Do not create the marker by hand. For a new flash, verify the image and flash it again. For an existing installation, back up the data before recovery.
+
 If interrupted, inspect `ceralive-grow-data.service`, `systemd-growfs@data.service` and `ceralive-migrate-data.service` from a local console. A readable, consistent disk can retry on the next boot. Do not force confirmation or assume an interrupted GPT write is repairable. If the disk is damaged, preserve recoverable files before reflashing.
 
 Before release, verify the signed candidate on minimum and larger cards: first and repeat boot, power loss during partition and filesystem growth, loader and slot integrity, preserved settings, update and rollback. Repeat OTA on unmarked v2 media and compare partition tables. Host fixtures do not qualify these cases.

@@ -22,6 +22,11 @@ growth_layout() {
   esac
 }
 
+# Unmarked v2 and already expanded v3 partitions must meet the v2 floor.
+unmarked_data_valid() {
+  [[ "$1" =~ ^[1-9][0-9]{0,14}$ ]] && (( $1 >= 2048 * 1048576 ))
+}
+
 data_fills_disk() {
   local start="$1" bytes="$2" media="$3" tail
   [[ "$start" == "$((GROW_FIRST + 8448 * 2048))" && "$bytes" =~ ^[1-9][0-9]{0,14}$ && "$media" =~ ^[1-9][0-9]{0,14}$ ]] || return 1

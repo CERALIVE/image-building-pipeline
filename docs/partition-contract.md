@@ -217,7 +217,9 @@ v2 2,048 MiB. A physical card must measure at least 15,000,000,000 bytes.
 The data start, fixed partitions, labels, root images and selector do not
 change. Only the end of the final partition moves, before first use. See
 [growth and recovery](factory-storage.md). The v2 capacities described above
-remain the contract for unmarked installations. No OTA adds a growth marker.
+remain the contract for unmarked installations. Without the marker, both the
+pre-mount check and boot confirmation require a data partition of at least
+2,048 MiB, regardless of free space. No OTA adds a growth marker.
 There is no automatic migration of existing media. To opt into v3, back up,
 flash the entire new image and reprovision. Single-slot conversion is still
 reflash-only. The following rule continues to apply to installed layouts:

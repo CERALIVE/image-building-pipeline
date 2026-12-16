@@ -60,6 +60,8 @@ if [[ -e "$GROW_MARKER" ]]; then
   reason=partition-growth
   [[ "$(<"$GROW_MARKER")" == "$CERALIVE_GROW_PROFILE" ]] || refuse 'invalid factory marker'
   data_fills_disk "$(lsblk -dnro START "$data")" "$partition_bytes" "$media_bytes" || refuse 'partition has not reached the end of the boot disk'
+else
+  unmarked_data_valid "$partition_bytes" || refuse 'unmarked data partition must be at least 2 GiB'
 fi
 reason='data-unusable'
 read -r blocks block_size available < <(stat -f -c '%b %S %a' /data)

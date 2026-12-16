@@ -256,3 +256,16 @@ build_x86_bundle() {
   # Non-vacuity: the board-agnostic builder did NOT leak the RK3588 compatible.
   [[ "$output" != *'"compatible":"ceralive-rock-5b-plus"'* ]]
 }
+
+@test "RAUC can load the generated x86 GRUB configuration in both slot modes" {
+  build_x86_bundle
+  local single root
+  for single in false true; do
+    root="$BATS_TEST_TMPDIR/root-$single"
+    ROOT="$root" COMPATIBLE_STRING="$COMPAT" SINGLE_SLOT_FALLBACK="$single" \
+      bash "$PIPELINE_DIR/mkosi/platform/x86/install-x86-grub.sh" rootfs
+    rauc -c "$root/etc/rauc/system.conf" -C "system:data-directory=$root/data" \
+      info --keyring="$DEV_KEYS/root-ca.pem" \
+      "$BATS_FILE_TMPDIR/out/x86.raucb"
+  done
+}

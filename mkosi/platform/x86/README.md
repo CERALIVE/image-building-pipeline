@@ -71,6 +71,8 @@ bootloader — least custom glue, zero `repart/` diff, RK3588 path untouched.
 | **rootfs slot** | `/etc/rauc/system.conf` (`bootloader=grub`, `grubenv=` on ESP), `/etc/fstab` (ESP → `/boot/efi`) | none | `install-x86-grub.sh rootfs` (platform/mkosi.finalize, chroot) |
 | **EFI System Partition** | `EFI/BOOT/BOOTX64.EFI` (removable-path GRUB), `EFI/BOOT/grub.cfg` (RAUC `ORDER`/`<slot>_OK`/`<slot>_TRY` selector), `EFI/BOOT/grubenv` (seed) | `grub-mkstandalone` / `grub-editenv` | `assemble-disk-x86.sh` → `install-x86-grub.sh esp` (disk assembly) |
 
+Set `grubenv` in `[system]`, not `[streaming]`. The native GRUB backend uses
+the slot flags below instead of a `boot-attempts` setting.
 The grubenv lives on the **ESP** (never a rootfs slot): a RAUC update rewrites the
 inactive rootfs slot and would destroy the boot-selection state (EC5). RAUC's grub
 backend rewrites `ORDER`/`<slot>_OK`/`<slot>_TRY` via `grub-editenv` on install +

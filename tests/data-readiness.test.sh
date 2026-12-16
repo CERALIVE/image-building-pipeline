@@ -6,8 +6,8 @@ trap 'rm -rf "$work"' EXIT
 mkdir "$work/bin"
 helper="$work/bin/ceralive-data-ready"
 install -m755 mkosi/runtime/ceralive-data-ready.sh "$helper"
-cp mkosi/runtime/ceralive-data-capacity-lib.sh "$work/bin/"
-printf '\nGROW_MARKER="%s/grow.dat"\n' "$work" >>"$work/bin/ceralive-data-capacity-lib.sh"
+sed 's|\$GROW_BOOT/grow.dat|$FIXTURE_MARKER|g' mkosi/runtime/ceralive-data-capacity-lib.sh >"$work/bin/ceralive-data-capacity-lib.sh"
+export FIXTURE_MARKER="$work/grow.dat"
 printf 'ceralive-ab-v3\n' >"$work/grow.dat"
 cat >"$work/bin/sync" <<'SH'
 #!/bin/bash
@@ -152,3 +152,10 @@ bash "$helper" --finish
 [[ ! -e "$work/grow.dat" ]]
 # A later boot or OTA must not impose the new factory expansion on legacy data.
 MEDIA_BYTES=14000000000 PART_BYTES=3221225472 LOW_FREE=1 bash "$helper" --finish
+# A missing marker cannot make an unexpanded factory partition a valid v2 disk.
+for mount in /boot /boot/efi; do
+  if PART_BYTES=2147483136 bash "$helper" --check "$mount"; then
+    echo "accepted unmarked data below 2 GiB on $mount"; exit 1
+  fi
+  PART_BYTES=2147483648 LOW_FREE=1 bash "$helper" --check "$mount"
+done
