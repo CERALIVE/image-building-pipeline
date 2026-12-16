@@ -114,7 +114,7 @@ make_stub timeout \
   'while [ "${1#-}" != "$1" ]; do shift; done' \
   'shift; exec "$@"'
 
-make_stub logger 'exit 0'
+make_stub logger 'printf "%s\n" "$*" >>"${STUB_LOG_FILE:-/dev/null}"; exit 0'
 # Passes through; STUB_FLOCK_SIGNAL announces a wait for the session lock.
 make_stub flock \
   'if [[ -n "${STUB_FLOCK_SIGNAL:-}" && "$(readlink "/proc/$$/fd/${!#}")" == */portal-active.lock ]]; then' \
@@ -268,6 +268,34 @@ grep -qF 'selected deterministic address' <<<"${UNCOMMITTED_OUT}" && pass "in-fl
 # credentials must NOT be persisted anywhere but NM (no temp/state file holds the psk)
 ! grep -rqF 'hunter2pass' "${STATE}" 2>/dev/null && pass "no credential written to /data state" || fail "no credential written to /data state"
 printf '%s\n' "${SUBMISSION}" >"${CERALIVE_UUID_FILE}"
+
+# ===========================================================================
+echo "== Scenario C2: nmcli output never reaches the client socket =="
+# stdout is the client socket under Accept=yes; nmcli prints a success line on add.
+NM_LOG="${SANDBOX}/portal-log.txt"
+for form in 'ssid=HomeNet&psk=hunter2pass' 'ssid=OpenCafe'; do
+  reset_state
+  setup_recovery_ap
+  : >"${CALL_LOG}"
+  : >"${NM_LOG}"
+  OUT="$(printf 'POST / HTTP/1.1\r\nContent-Length: %s\r\nContent-Type: application/x-www-form-urlencoded\r\n\r\n%s' "${#form}" "${form}" | STUB_LOG_FILE="${NM_LOG}" bash "${PORTAL}" serve 2>>"${NM_LOG}")"
+  ! grep -qE 'HomeNet|OpenCafe|hunter2pass' "${NM_LOG}" && ! grep -qF 'hunter2pass' <<<"${OUT}" &&
+    pass "private save diagnostics (${form%%&*})" || fail "private save diagnostics (${form%%&*})"
+  [[ "${OUT}" == $'HTTP/1.0 200 OK\r\n'* ]]      && pass "response starts with HTTP/ (${form%%&*})" || fail "response starts with HTTP/ (${form%%&*})"
+  grep -qF '<h1>Connecting to ' <<<"${OUT}" && called "systemd-run" && pass "connecting page and handoff (${form%%&*})" || fail "connecting page and handoff (${form%%&*})"
+  ! grep -qF 'successfully added' <<<"${OUT}"    && pass "nmcli stdout kept out of the response (${form%%&*})" || fail "nmcli stdout kept out of the response (${form%%&*})"
+done
+reset_state
+setup_recovery_ap
+: >"${NM_LOG}"; : >"${CALL_LOG}"
+OUT="$(printf 'POST / HTTP/1.1\r\nContent-Length: 28\r\nContent-Type: application/x-www-form-urlencoded\r\n\r\nssid=HomeNet&psk=hunter2pass' | env STUB_ADD_RC=2 STUB_LOG_FILE="${NM_LOG}" bash "${PORTAL}" serve 2>>"${NM_LOG}")"
+[[ "${OUT}" == $'HTTP/1.0 200 OK\r\n'* ]]        && pass "failed add still answers with HTTP/" || fail "failed add still answers with HTTP/"
+grep -qF 'Could not save' <<<"${OUT}"            && pass "failed add shows the retry page" || fail "failed add shows the retry page"
+! grep -qF 'Error:' <<<"${OUT}"                  && pass "nmcli error kept out of the response" || fail "nmcli error kept out of the response"
+grep -qxF -- '-t ceralive-portal -- nmcli connection add failed (rc=2)' "${NM_LOG}" && pass "nmcli failure status logged" || fail "nmcli failure status logged"
+! grep -qE 'HomeNet|hunter2pass|Error: failed to modify' "${NM_LOG}" && ! grep -qF 'hunter2pass' <<<"${OUT}" &&
+  pass "no password or raw error in diagnostics or response" || fail "no password or raw error in diagnostics or response"
+! called "systemd-run"                           && pass "no handoff after a failed add" || fail "no handoff after a failed add"
 
 # ===========================================================================
 echo "== Scenario D: connect SUCCESS -> all four MAC6 conditions =="

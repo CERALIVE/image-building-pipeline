@@ -224,6 +224,10 @@ recovery_nm() {
       exit 0 ;;
     'connection delete ceralive-wifi') rm -f "${wpa3}"; exit ;;
     'connection add type wifi con-name '*)
+      if [[ "${STUB_ADD_RC:-0}" != 0 ]]; then
+        echo "Error: failed to modify wifi-sec.psk: ${!#}" >&2
+        exit "$STUB_ADD_RC"
+      fi
       shift 6
       while (( $# >= 2 )); do
         case "$1" in
@@ -235,6 +239,7 @@ recovery_nm() {
       file="${FIXTURE_NM}/${uuid:-${SUBMISSION}}"
       (set -o noclobber; printf '%s\n' "${ssid}" "${pin}" "${save:-yes}" "${auto}" >"${file}")
       if [[ "${STUB_ADD_LOST_REPLY:-}" == 1 ]]; then exit 1; fi
+      echo "Connection 'ceralive-wifi' (${uuid}) successfully added."
       exit ;;
     *'connection up uuid '*)
       while [[ "$1" != uuid ]]; do shift; done

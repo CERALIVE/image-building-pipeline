@@ -173,6 +173,10 @@ request:
    UUID and `ifname '*'`. `ceralive-wifi` is only its display name. The scripts
    do not replace an existing profile with the same name. The PSK is passed in
    quoted argv to NetworkManager, never to the worker or to a file.
+   The handler discards both
+   output streams from `nmcli` so the HTTP status line comes first and raw
+   diagnostics stay out of the journal. If saving fails, the portal logs the
+   operation and exit code, shows the retry form and starts no handoff.
 2. It answers the browser, then fires a detached worker in its own transient unit:
    `systemd-run --no-block --collect --unit=ceralive-provision-connect
    --property=RuntimeMaxSec=120 ceralive-provision connect <submission-uuid> <ap-uuid>`. The transient
