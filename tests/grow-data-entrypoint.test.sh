@@ -10,12 +10,27 @@ cat >"$work/harness" <<'HARNESS'
 set -euo pipefail
 source mkosi/runtime/ceralive-grow-data.sh
 scenario=$1
+GROW_MARKER="$GROW_TEST_WORK/grow.dat"
+if [[ $scenario != existing ]]; then printf 'ceralive-ab-v3\n' >"$GROW_MARKER"; fi
+if [[ $scenario == corrupt ]]; then printf 'partial' >"$GROW_MARKER"; fi
 prefix=""; slot=a; fixture_root_bytes=4294967296
 case "$scenario" in bench-*) prefix=x ;; esac
 case "$scenario" in *-b) slot=b ;; esac
 root_node="/dev/mockdisk0p2"; [[ "$slot" != b ]] || root_node="/dev/mockdisk0p3"
-findmnt() { [[ "$*" == '-nro SOURCE /' ]]; [[ "$scenario" != findmnt-fail ]] || return 1; echo /dev/root; }
-readlink() { [[ "$*" == '-f /dev/root' ]]; echo "$root_node"; }
+findmnt() {
+  case "$*" in
+    '-nro SOURCE /') [[ "$scenario" != findmnt-fail ]] || return 1; echo /dev/root ;;
+    '-nro SOURCE /boot') echo /dev/mockdisk0p1 ;;
+    *) return 1 ;;
+  esac
+}
+readlink() {
+  case "$2" in
+    /dev/root) echo "$root_node" ;;
+    /dev/disk/by-partlabel/*data) echo /dev/mockdisk0p4 ;;
+    *) echo "$2" ;;
+  esac
+}
 # A block-device eligibility seam avoids creating nodes or touching real disks.
 grow_data_is_block_device() {
   [[ "$scenario" != nonblock ]] || return 1
@@ -23,6 +38,20 @@ grow_data_is_block_device() {
 }
 inventory() {
   case "$*" in
+    '-nrpo PATH,PARTLABEL,TYPE')
+      echo "/dev/mockdisk0p1 ${prefix}boot part"
+      echo "/dev/mockdisk0p2 ${prefix}rootfs_a part"
+      echo "/dev/mockdisk0p3 ${prefix}rootfs_b part"
+      if [[ "$scenario" != foreign ]]; then echo "/dev/mockdisk0p4 ${prefix}data part"; fi
+      if [[ "$scenario" == foreign || "$scenario" == twin ]]; then echo "/dev/other4 data part"; fi ;;
+    '-dnro PKNAME /dev/mockdisk0p'[14]) echo mockdisk0 ;;
+    '-dnro PKNAME /dev/other4') echo other ;;
+    '-bdnro START,SIZE /dev/mockdisk0p4')
+      if [[ "$scenario" == stale ]]; then echo '17334272 1862250496'
+      elif [[ "$scenario" == moved ]]; then echo '17334280 11124809728'
+      else echo '17334272 11124809728'; fi ;;
+    '-dnro RO /dev/mockdisk0p4') [[ "$scenario" == data-ro ]] && echo 1 || echo 0 ;;
+    '-dnro LOG-SEC /dev/mockdisk0') echo 512 ;;
     '-bdnro SIZE /dev/mockdisk0') if [[ $scenario == too-small ]]; then echo 14999999999; else echo 20000000000; fi ;;
     '-bdnro SIZE /dev/mockdisk0p'[23]) echo "$fixture_root_bytes" ;;
     '-dnro RO /dev/mockdisk0') if [[ $scenario == readonly ]]; then echo 1; else echo 0; fi ;;
@@ -51,7 +80,7 @@ inventory() {
       [[ "$scenario" != missing-data ]] || return 0
       n=4; [[ "$scenario" != single-a ]] || n=3
       label="${prefix}data"; [[ "$scenario" != malformed ]] || label=unknown
-      echo "part $label 0fc63daf-8483-4772-8e79-3d69d8477de4 268435456 $n $data_start"
+      echo "part $label 0fc63daf-8483-4772-8e79-3d69d8477de4 1862250496 $n $data_start"
       [[ "$scenario" != duplicate ]] || echo "part $label 0fc63daf-8483-4772-8e79-3d69d8477de4 268435456 5 $((data_start + 524288))" ;;
     *) echo "unexpected lsblk invocation: $*" >&2; return 1 ;;
   esac
@@ -66,6 +95,7 @@ lsblk() {
   else inventory "$@"; fi
 }
 mktemp() { [[ "$*" == '-d /run/ceralive-grow-data.XXXXXX' ]]; command mktemp -d "$GROW_TEST_WORK/run.XXXXXX"; }
+udevadm() { [[ "$*" == 'settle --timeout=15' ]]; }
 systemd-repart() {
   [[ $# -eq 5 && "$1" == --definitions=* && "$2" == --empty=refuse && "$3" == --dry-run=no && "$4" == --discard=no && "$5" == /dev/mockdisk0 ]]
   printf '%s\n' "$@" >"$GROW_TEST_WORK/invoked"
@@ -74,18 +104,28 @@ systemd-repart() {
 }
 grow_data_main "${prefix}data"
 HARNESS
-for scenario in root-a root-b bench-a bench-b single-a order-3142 order-reverse; do
+for scenario in existing stale moved; do
+  GROW_TEST_WORK="$work/$scenario"; export GROW_TEST_WORK; mkdir "$GROW_TEST_WORK"
+  if [[ $scenario == existing ]]; then
+    bash "$work/harness" existing
+    [[ ! -e "$GROW_TEST_WORK/invoked" ]] || { echo 'OTA tried to repartition an existing card'; exit 1; }
+  else
+    if bash "$work/harness" "$scenario"; then echo "accepted $scenario"; exit 1; fi
+    [[ -e "$GROW_TEST_WORK/invoked" && -e "$GROW_TEST_WORK/grow.dat" ]]
+  fi
+done
+for scenario in root-a root-b bench-a bench-b order-3142 order-reverse; do
   GROW_TEST_WORK="$work/$scenario"; export GROW_TEST_WORK; mkdir "$GROW_TEST_WORK"
   bash "$work/harness" "$scenario"
   [[ "$(tail -1 "$GROW_TEST_WORK/invoked")" == /dev/mockdisk0 ]]
-  count=4; [[ "$scenario" != single-a ]] || count=3
+  count=4
   [[ "$(find "$GROW_TEST_WORK/definitions" -type f | wc -l)" -eq "$count" ]]
   [[ "$(grep -l '^SizeMaxBytes=' "$GROW_TEST_WORK/definitions"/*.conf | wc -l)" -eq "$((count - 1))" ]]
   [[ ! -e "$GROW_TEST_WORK/definitions/05.conf" ]]
   [[ -z "$(find "$GROW_TEST_WORK" -maxdepth 1 -name 'run.*' -print)" ]] # EXIT cleanup ran
   echo "$scenario entrypoint targets only its backing disk with ordered fixed-root definitions"
 done
-for scenario in too-small readonly nonblock wrong-root wrong-parent findmnt-fail inventory-fail missing-data malformed duplicate physical-reordered overlap same-start invalid-start missing-start; do
+for scenario in corrupt foreign twin data-ro single-a too-small readonly nonblock wrong-root wrong-parent findmnt-fail inventory-fail missing-data malformed duplicate physical-reordered overlap same-start invalid-start missing-start; do
   GROW_TEST_WORK="$work/$scenario"; export GROW_TEST_WORK; mkdir "$GROW_TEST_WORK"
   if bash "$work/harness" "$scenario"; then echo "accepted $scenario"; exit 1; fi
   [[ ! -e "$GROW_TEST_WORK/invoked" ]]

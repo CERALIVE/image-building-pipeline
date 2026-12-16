@@ -1,17 +1,21 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
+source lib/common.sh
 source mkosi/runtime/ceralive-grow-data.sh
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 # Use the already provisioned pipeline builder, never build or pull an image.
 image=${CERALIVE_REPART_TEST_IMAGE:?set an existing pipeline builder with systemd 257}
-docker image inspect "$image" >/dev/null
-version=$(docker run --rm "$image" systemd-repart --version)
+container_engine docker image inspect -- "$image" >/dev/null
+run_builder() {
+  container_engine docker run --rm --cpus=2 --memory=2g --pull=never --network=none \
+    --user "$(id -u):$(id -g)" -v "$work:/test" -w /test -- "$image" systemd-repart "$@"
+}
+version=$(run_builder --version)
 [[ "$version" == 'systemd 257 '* ]] || { echo "target systemd 257 required, got $version"; exit 1; }
 run_repart() {
-  docker run --rm --user "$(id -u):$(id -g)" -v "$work:/test" -w /test "$image" \
-    systemd-repart --offline=yes --definitions="/test/$1/defs" --empty=refuse --dry-run=no --discard=no "/test/$1/disk"
+  run_builder --offline=yes --definitions="/test/$1/defs" --empty=refuse --dry-run=no --discard=no "/test/$1/disk"
 }
 for scenario in rock-ab rock-single bench-ab; do
   dir="$work/$scenario"; mkdir -p "$dir/defs"

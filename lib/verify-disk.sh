@@ -11,7 +11,7 @@
 #   p1 boot      vfat   256 MB             PARTLABEL=boot
 #   p2 rootfs_a  ext4   4096 MB            PARTLABEL=rootfs_a   (RAUC slot A)
 #   p3 rootfs_b  ext4   4096 MB            PARTLABEL=rootfs_b   (RAUC slot B)  *
-#   p4 data      ext4   remainder >=2048   PARTLABEL=data       (shared)
+#   p4 data      ext4   profile-dependent remainder  PARTLABEL=data (shared)
 #     * rootfs_b is OMITTED in the single-slot fallback (3 partitions).
 #
 # Sizes are FROZEN. NEVER change without a fleet re-flash (docs/partition-contract.md).
@@ -26,7 +26,7 @@
 #   do_verify  Assert a PRE-BUILT disk image against the contract and exit non-zero
 #              on the first failed assertion. The layout (A/B vs single-slot) is
 #              discriminated by the GPT partition count — 4 == A/B, 3 == single-slot.
-#              <board> is recorded for context only; the contract is board-invariant.
+#              <board> selects the factory data floor; roots remain fixed.
 #
 # This file is ALSO sourced by assemble-disk.sh, which calls do_verify directly and
 # reuses part_field on its build path. When sourced, the standalone main() is skipped.
@@ -47,8 +47,6 @@ SECTOR=512
 GAP_MB=16            # raw idbloader+U-Boot+ATF region (no GPT entry)
 BOOT_MB=256          # p1 boot (vfat)
 source "${HERE}/shared/layout.sh"
-ROOTFS_MB="$(ceralive_rootfs_mb)" #       # p2/p3 rootfs slots (ext4)
-DATA_FLOOR_MB="$(ceralive_data_floor_mb)" #   # p4 data minimum (ext4, else remainder)
 # Boot starts after the 16 MB gap: 16 MiB / 512 B = 32768 sectors.
 BOOT_START_SECTOR=$(( GAP_MB * 1024 * 1024 / SECTOR ))
 
@@ -120,7 +118,7 @@ assert_gap() {
 # Assert a PRE-BUILT disk image against the frozen contract. The layout is
 # discriminated by GPT partition count: 4 == A/B (boot+rootfs_a+rootfs_b+data),
 # 3 == single-slot (boot+rootfs_a+data, NO rootfs_b). <board> is recorded for
-# context only — the contract is identical across boards. Dies on the first
+# selection of the factory data floor. Dies on the first
 # failed assertion (loud, non-zero exit).
 # ---------------------------------------------------------------------------
 do_verify() {
@@ -150,7 +148,7 @@ do_verify() {
       assert_gap "${img}"
       assert_part "${img}" 1 "${l_boot}" "${BOOT_MB}"
       assert_part "${img}" 2 "${l_a}"    "${ROOTFS_MB}"
-      assert_part "${img}" 3 "${l_data}" "min:${DATA_FLOOR_MB}"
+      assert_part "${img}" 3 "${l_data}" "min:$(ceralive_data_floor_mb true)"
       assert_no_label "${img}" "${l_b}"
       echo "  ${l_b} ABSENT (single-slot fallback honored) OK"
       ;;

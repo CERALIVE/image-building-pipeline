@@ -49,6 +49,26 @@ setup() {
 # Helpers
 # ---------------------------------------------------------------------------
 
+@test "x86 fresh A/B media can retry first boot from either populated slot" {
+  local tree="$BATS_TEST_TMPDIR/root" disk="$BATS_TEST_TMPDIR/factory.raw"
+  mkdir -p "$tree/sbin"
+  printf 'factory-init\n' >"$tree/sbin/init"
+  run env SERIAL_CONSOLE=ttyS0:115200 COMPATIBLE_STRING="$COMPAT" \
+    bash "$LIB_DIR/assemble-disk-x86.sh" build --board "$BOARD" --output "$disk" --rootfs-tree "$tree"
+  [ "$status" -eq 0 ]
+  [ "$(stat -c %s "$disk")" = 10737418240 ]
+  [ "$(mtype -i "$disk@@1048576" ::/grow.dat)" = ceralive-ab-v3 ]
+  local part start label
+  for part in 2 3; do
+    start=$(sgdisk -i "$part" "$disk" | awk '/First sector:/{print $3}')
+    label=rootfs_a
+    if [[ "$part" == 3 ]]; then label=rootfs_b; fi
+    dd if="$disk" of="$BATS_TEST_TMPDIR/slot" bs=1M skip="$((start / 2048))" count=4096 conv=sparse status=none
+    [ "$(e2label "$BATS_TEST_TMPDIR/slot")" = "$label" ]
+    [ "$(debugfs -R 'cat /sbin/init' "$BATS_TEST_TMPDIR/slot" 2>/dev/null)" = factory-init ]
+  done
+}
+
 # raucb_prereqs — the real signer/verifier needs RAUC and ext4 tools.
 raucb_prereqs() {
   command -v rauc       >/dev/null 2>&1 || return 1

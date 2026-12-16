@@ -69,16 +69,22 @@ setup_data_persistence() {
 
   log "persisting CeraLive state on ${data_root} (config/logs/wifi/srtla)"
 
-  local grow_order=""
-  [[ "${BOARD_ID:-}" != rock-5b-plus ]] || grow_order=",x-systemd.after=ceralive-grow-data.service,x-systemd.requires=ceralive-grow-data.service"
+  local grow_order="" boot_mount=/boot boot_unit=boot.mount
+  if [[ "${SINGLE_SLOT_FALLBACK:-false}" == false ]]; then
+    grow_order=",x-systemd.after=ceralive-grow-data.service,x-systemd.requires=ceralive-grow-data.service"
+    if [[ "${FAMILY:-}" == x86_64 || "${ARCH:-}" == amd64 ]]; then
+      boot_mount=/boot/efi
+      boot_unit=boot-efi.mount
+    fi
+  fi
   if ! grep -qE "^[^#]*[[:space:]]${data_root}[[:space:]]" /etc/fstab 2>/dev/null; then
     mkdir -p "${data_root}"
     printf 'PARTLABEL=%s\t%s\text4\tdefaults,noatime,nofail,x-systemd.growfs%s\t0\t2\n' \
       "${data_partlabel}" "${data_root}" "$grow_order" >>/etc/fstab
   fi
 
-  if [[ "${BOARD_ID:-}" == rock-5b-plus ]]; then
-    mkdir -p /etc/systemd/system/local-fs-pre.target.wants
+  if [[ -n "$grow_order" ]]; then
+    mkdir -p /etc/systemd/system/ceralive-migrate-data.service.d
     install -D -m 0755 "${CERALIVE_RUNTIME_SRC:?}/ceralive-grow-data.sh" /usr/libexec/ceralive/ceralive-grow-data
     cat >/etc/systemd/system/ceralive-grow-data.service <<UNIT
 [Unit]
@@ -86,28 +92,35 @@ Description=Grow persistent data partition to the boot disk capacity
 DefaultDependencies=no
 Wants=systemd-udev-settle.service
 After=systemd-udev-settle.service
-Before=local-fs-pre.target data.mount
-ConditionVirtualization=!container
+Requires=${boot_unit}
+After=${boot_unit}
+Before=data.mount
 
 [Service]
 Type=oneshot
-ExecStart=/usr/libexec/ceralive/ceralive-grow-data ${data_partlabel}
+ExecStart=/usr/libexec/ceralive/ceralive-grow-data ${data_partlabel} ${boot_mount}
 RemainAfterExit=yes
 UNIT
-    ln -sfn ../ceralive-grow-data.service /etc/systemd/system/local-fs-pre.target.wants/ceralive-grow-data.service
+    cat >/etc/systemd/system/ceralive-migrate-data.service.d/data-growth.conf <<UNIT
+[Unit]
+Requires=systemd-growfs@data.service
+After=systemd-growfs@data.service
+
+[Service]
+ExecStartPre=/usr/libexec/ceralive/ceralive-data-ready --finish ${boot_mount}
+UNIT
 
     install -D -m 0644 "${CERALIVE_RUNTIME_SRC:?}/ceralive-data-capacity-lib.sh" /usr/libexec/ceralive/ceralive-data-capacity-lib.sh
     install -D -m 0755 "${CERALIVE_RUNTIME_SRC:?}/ceralive-data-ready.sh" /usr/libexec/ceralive/ceralive-data-ready
-    cat >/etc/systemd/system/ceralive-data-ready.service <<'UNIT'
+    cat >/etc/systemd/system/ceralive-data-ready.service <<UNIT
 [Unit]
-Description=Verify ROCK persistent data readiness for health and updates
-RequiresMountsFor=/data
-Wants=ceralive-grow-data.service systemd-growfs@data.service
+Description=Verify persistent data readiness for health and updates
+Wants=ceralive-grow-data.service data.mount systemd-growfs@data.service
 After=ceralive-grow-data.service data.mount systemd-growfs@data.service
 
 [Service]
 Type=oneshot
-ExecStart=/usr/libexec/ceralive/ceralive-data-ready
+ExecStart=/usr/libexec/ceralive/ceralive-data-ready --check ${boot_mount}
 TimeoutStartSec=30s
 Restart=no
 RemainAfterExit=yes
@@ -320,10 +333,6 @@ Description=CeraLive one-time data migration + /data skeleton
 DefaultDependencies=no
 Conflicts=shutdown.target
 RequiresMountsFor=${data_root}
-# Do not seed or expose writable state until online filesystem growth succeeds.
-# Keep this in local-fs; the late readiness service has default dependencies.
-Requires=systemd-growfs@data.service
-After=systemd-growfs@data.service
 Before=local-fs.target shutdown.target ceralive-hostname.service ceralive.service
 ConditionPathIsMountPoint=${data_root}
 
@@ -388,7 +397,7 @@ EOF
 die() { echo "ceralive-update: $*" >&2; exit 1; }
 
 if [[ -x /usr/libexec/ceralive/ceralive-data-ready ]]; then
-  /usr/libexec/ceralive/ceralive-data-ready || die "persistent data is not ready"
+  /usr/libexec/ceralive/ceralive-data-ready --update || die "persistent data is not ready"
 fi
 command -v rauc >/dev/null 2>&1 || die "rauc is not installed"
 mountpoint -q "$DATA" || die "$DATA is not mounted; refusing to update"

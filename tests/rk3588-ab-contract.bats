@@ -331,6 +331,22 @@ build_missing_artifact_image() {
   [[ "$output" == *"[FAIL] Target media capacity"* ]]
 }
 
+@test "factory boot marker is required even with a nondefault image size" {
+  require_disk_tools
+  build_preflash_fixture
+  local raw="$BATS_FILE_TMPDIR/preflash/image.raw" image="$BATS_TEST_TMPDIR/marker.raw"
+  local offset=$((16 * 1024 * 1024))
+  # Copy only the FAT region and preserve the logical length, never edit the shared fixture.
+  dd if="$raw" of="$image" bs=1M skip=16 seek=16 count=256 conv=sparse status=none
+  truncate -s 10241M "$image"
+  run bash -c 'source "$1"; board_identity_load rock-5b-plus; check_boot_partition "$2" "$3"; exit "$FAILS"' _ "$PREFLASH" "$image" "$offset"
+  [ "$status" -eq 0 ]
+  mdel -i "$image@@$offset" ::/grow.dat
+  run bash -c 'source "$1"; board_identity_load rock-5b-plus; check_boot_partition "$2" "$3"; exit "$FAILS"' _ "$PREFLASH" "$image" "$offset"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"[FAIL] Boot partition"* ]]
+}
+
 # Regression for the real Armbian kernel-package /boot layout (2026-07-16):
 # /boot/Image is a symlink to vmlinuz-<ver> and only the versioned
 # /boot/initrd.img-<ver> exists. `debugfs dump -p` does not dereference a

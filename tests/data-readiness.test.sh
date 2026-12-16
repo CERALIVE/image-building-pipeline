@@ -4,6 +4,16 @@ cd "$(dirname "$0")/.."
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir "$work/bin"
+helper="$work/bin/ceralive-data-ready"
+install -m755 mkosi/runtime/ceralive-data-ready.sh "$helper"
+cp mkosi/runtime/ceralive-data-capacity-lib.sh "$work/bin/"
+printf '\nGROW_MARKER="%s/grow.dat"\n' "$work" >>"$work/bin/ceralive-data-capacity-lib.sh"
+printf 'ceralive-ab-v3\n' >"$work/grow.dat"
+cat >"$work/bin/sync" <<'SH'
+#!/bin/bash
+if [[ "$1" == -f && ( "$2" == /data || "$2" == /boot ) ]]; then exit 0; fi
+exec /usr/bin/sync "$@"
+SH
 export CERALIVE_DATA_STATUS_FILE="$work/status"
 export CONTROL_CALLS="$work/control-calls"
 : >"$CONTROL_CALLS"
@@ -23,7 +33,8 @@ cat >"$work/bin/lsblk" <<'SH'
 case "$*" in
   '-bdnro SIZE /dev/test') echo "${MEDIA_BYTES:-15000000000}" ;;
   '-bdnro SIZE /dev/test2') echo "${ROOT_BYTES:-4294967296}" ;;
-  '-bdnro SIZE /dev/test4') echo 1835008000 ;;
+  '-bdnro SIZE /dev/test4') echo "${PART_BYTES:-$(( (${MEDIA_BYTES:-15000000000} - 17334272*512 - 65536) / 4096 * 4096 ))}" ;;
+  '-dnro START /dev/test4') echo 17334272 ;;
    '-dnro PKNAME /dev/test2') echo test ;;
   '-dnro PKNAME /dev/test4') echo "${DATA_PARENT:-test}" ;;
   '-dnro PARTLABEL /dev/test4') echo data ;;
@@ -47,12 +58,11 @@ else echo '440000 4096 300000'; fi
 SH
 cat >"$work/bin/dumpe2fs" <<'SH'
 #!/bin/bash
-if [[ ${SMALL_FS:-0} == 1 ]]; then echo 'Block count: 65536'; else echo 'Block count: 448000'; fi
+if [[ ${SMALL_FS:-0} == 1 ]]; then echo 'Block count: 65536'; else echo "Block count: $(( $(lsblk -bdnro SIZE /dev/test4) / 4096 ))"; fi
 echo 'Block size: 4096'
 SH
 chmod +x "$work/bin/"*
 export PATH="$work/bin:$PATH"
-helper=mkosi/runtime/ceralive-data-ready.sh
 for state in failure pending; do
   if GROW_STATE=$state bash "$helper" >"$work/out" 2>&1; then echo 'growth not complete but readiness passed'; exit 1; fi
   grep -q 'refusing health confirmation/updates' "$work/out"
@@ -61,7 +71,11 @@ if FS_STATE=failure bash "$helper"; then exit 1; fi
 if SMALL_FS=1 bash "$helper"; then exit 1; fi
 if ROOT_BYTES=unknown bash "$helper"; then exit 1; fi
 if DATA_PARENT=foreign bash "$helper"; then exit 1; fi
-if LOW_FREE=1 bash "$helper"; then exit 1; fi
+if LOW_FREE=1 bash "$helper" --update; then exit 1; fi
+LOW_FREE=1 bash "$helper"
+if PART_BYTES=1835008000 bash "$helper" --finish; then exit 1; fi
+if SMALL_FS=1 bash "$helper" --finish; then exit 1; fi
+[[ -e "$work/grow.dat" ]]
 bash "$helper"
 # Exercise the actual health consumer at mark_good, with no real RAUC effects.
 sed '/^if \[\[ "${1:-}" == --partlabel-guard \]\]; then/,$d' mkosi/runtime/ceralive-healthcheck.sh >"$work/health"
@@ -71,10 +85,13 @@ sed '/^if \[\[ "${1:-}" == --partlabel-guard \]\]; then/,$d' mkosi/runtime/ceral
   partlabel_guard_ok() { return 0; }
   dpkg_integrity_ok() { return 0; }
   drill_guard_ok() { return 0; }
-  export CERALIVE_DATA_READY_BIN="$PWD/$helper"
+  export CERALIVE_DATA_READY_BIN="$helper"
+  export RAUC_BIN=false
   for state in failure pending; do
     export GROW_STATE=$state
+    : >"$CONTROL_CALLS"
     if mark_good; then echo 'health consumer ignored incomplete growth'; exit 1; fi
+    grep -Fxq 'is-active --quiet ceralive-grow-data.service' "$CONTROL_CALLS"
   done
 )
 # Mount/grow/consumer sequencing is exercised dynamically by
@@ -88,7 +105,7 @@ for media in 8000000000 14999999999; do
   grep -q 'no automatic retry or reboot' "$work/capacity-error"
 done
 MEDIA_BYTES=15000000000 bash "$helper"
-if LOW_FREE=1 bash "$helper"; then exit 1; else [[ "$?" == 78 ]]; fi
+if LOW_FREE=1 bash "$helper" --update; then exit 1; else [[ "$?" == 78 ]]; fi
 
 # Repeated operator boots cannot refresh attempts or mark the undersized slot
 # healthy. The existing selector spends A x3, B x3, then stays on last-resort A;
@@ -118,7 +135,7 @@ for scenario in media growth filesystem incomplete full readonly inventory; do
     readonly) envs=(DATA_OPTIONS=ro); expected='data-unusable' ;;
     inventory) envs=(ROOT_BYTES=unknown); expected='readiness-failed' ;;
   esac
-  if env "${envs[@]}" bash "$helper"; then exit 1; fi
+  if env "${envs[@]}" bash "$helper" --update; then exit 1; fi
   grep -q "^$expected " "$CERALIVE_DATA_STATUS_FILE"
 done
 bash "$helper"
@@ -131,3 +148,7 @@ done
 for media in 8000000000 14999999999; do
   if ROOT_BYTES=4294967296 MEDIA_BYTES=$media bash "$helper"; then exit 1; else [[ $? == 78 ]]; fi
 done
+bash "$helper" --finish
+[[ ! -e "$work/grow.dat" ]]
+# A later boot or OTA must not impose the new factory expansion on legacy data.
+MEDIA_BYTES=14000000000 PART_BYTES=3221225472 LOW_FREE=1 bash "$helper" --finish

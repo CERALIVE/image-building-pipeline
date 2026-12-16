@@ -495,4 +495,4 @@ zstd                     # initramfs-tools uses it in the target rootfs to compr
                          # the whole-list `apt-get install` on any host without the backport.
                          # Config/enrollment: mkosi/runtime/hawkbit-updater/. decisions.md Task 5.
 
-systemd-repart           # grow the existing data partition before /data mounts
+systemd-repart           # grow the trailing data partition on marked factory A/B images

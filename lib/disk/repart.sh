@@ -34,11 +34,8 @@ stage_repart_dir() {
     else
       cp "${f}" "${dest}/"
     fi
-    if [[ "${BOARD_ID:-}" == rock-5b-plus ]]; then
-      case "$(basename "${f}")" in
-        *rootfs*) sed -i "s/=4096M/=$(ceralive_rootfs_mb)M/g" "${dest}/$(basename "${f}")" ;;
-        *data*) sed -i 's/=2048M/=256M/' "${dest}/$(basename "${f}")" ;;
-      esac
+    if [[ "${f##*/}" == 40-data.conf ]]; then
+      stage_factory_data_floor "$dest/40-data.conf" "${BOARD_ID:-}" "$single_slot"
     fi
     copied=$(( copied + 1 ))
   done

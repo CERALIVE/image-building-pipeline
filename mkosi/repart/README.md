@@ -1,11 +1,13 @@
 # CeraLive v2 — `repart/` (Stage 4 disk partition layout)
 
 systemd-repart partition definitions that implement the **FROZEN** A/B layout from
-[`../../../docs/partition-contract.md`](../../../docs/partition-contract.md) §3 (contract
+[`../../docs/partition-contract.md`](../../docs/partition-contract.md) §3 (contract
 **v2**). One `*.conf` per GPT partition; files are applied in sort order.
 
 > These numbers are FROZEN. Changing a size, label, FS, or the partition count is a
-> breaking, fleet-wide **re-flash** event — see the contract's Change Control §7.
+> breaking, fleet-wide **re-flash** event for installed layouts. See §8 for
+> the v3 factory exception: only the staged data minimum changes to 1,775 MiB.
+> A factory-only marker authorizes expansion. Unmarked OTA disks never run repart.
 
 ## Layout (A/B, storage ≥ 16 GB — the default for both current boards)
 

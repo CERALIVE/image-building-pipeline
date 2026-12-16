@@ -257,12 +257,17 @@ jobs:
           mapfile -t bundles < <(find "images/${CERALIVE_RELEASE_BOARD}" -maxdepth 1 -type f -name '*.raucb')
           (( ${#raws[@]} == 1 && ${#bundles[@]} == 1 ))
           raw_bytes="$(stat -c %s "${raws[0]}")"
+          # A candidate is not a measured card. Verify it fits the declared profile.
+          source lib/shared/layout.sh
+          profile_bytes="$(BOARD_ID="${CERALIVE_RELEASE_BOARD}" ceralive_min_media_bytes)"
+          if (( profile_bytes == 0 )); then profile_bytes="$raw_bytes"; fi
+          (( raw_bytes <= profile_bytes ))
           tests/preflash-verify.sh \
             --image "${raws[0]}" \
             --bundle "${bundles[0]}" \
             --board "${CERALIVE_RELEASE_BOARD}" \
             --keyring "${RAUC_KEYRING_FILE}" \
-            --target-size-bytes "${raw_bytes}"
+            --target-size-bytes "${profile_bytes}"
       - name: Publish verified shared build cache when provisioned
         env:
           R2_BUILD_CACHE_ACCOUNT_ID: ${{ secrets.R2_BUILD_CACHE_ACCOUNT_ID }}

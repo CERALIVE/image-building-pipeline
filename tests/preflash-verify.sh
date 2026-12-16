@@ -483,6 +483,9 @@ check_boot_partition() {
   mkimage -l "${script}" 2>/dev/null | grep -c 'AArch64 Linux Script' >/dev/null || valid=0
   mkimage -l "${recovery}" 2>/dev/null | grep -c 'AArch64 Linux Script' >/dev/null || valid=0
   board_env="$(mtype -i "${img}@@${boot_off}" ::/cera_board.env 2>/dev/null || true)"
+  if ceralive_factory_ab "$BOARD_IDENTITY_BOARD_ID"; then
+    [[ "$(mtype -i "${img}@@${boot_off}" ::/grow.dat 2>/dev/null)" == "$CERALIVE_GROW_PROFILE" ]] || missing+=" valid-grow.dat"
+  fi
   grep -qx "board_id=${BOARD_IDENTITY_BOARD_ID}" <<<"${board_env}" || valid=0
   grep -qx "fdtfile=${BOARD_IDENTITY_DTB}" <<<"${board_env}" || valid=0
   rm -rf "${tmp}"
@@ -657,8 +660,8 @@ check_target_capacity() {
   local img="$1" target_bytes="$2" board="$3" image_bytes required_bytes
   image_bytes="$(stat -c '%s' "${img}")"
   required_bytes="$(BOARD_ID="$board" ceralive_min_media_bytes)"
-  if [[ "$board" == rock-5b-plus && "$required_bytes" == 15000000000 ]]; then
-    info 'ROCK 5B+ requires a 16 GB card or larger (measured floor 15000000000 bytes).'
+  if (( required_bytes > 0 )); then
+    info "$board requires a 16 GB card or larger (measured floor $required_bytes bytes)."
   fi
   (( required_bytes >= image_bytes )) || required_bytes="$image_bytes"
   if (( target_bytes >= required_bytes )); then
@@ -797,7 +800,7 @@ main() {
   board_identity_load "${board}" || exit 2
   [[ -n "${image}" ]]   || image="$(newest_artifact "${board}" '*.raw')"
   [[ -n "${bundle}" ]]  || bundle="$(newest_artifact "${board}" '*.raucb')"
-  [[ "${target_size_bytes}" =~ ^[1-9][0-9]*$ ]] \
+  [[ "${target_size_bytes}" =~ ^[1-9][0-9]{0,17}$ ]] \
     || { echo "--target-size-bytes is required and must be a positive integer" >&2; exit 2; }
   [[ -n "${image}" ]]   || { echo "no .raw found under ${IMAGES_DIR}/${board}/ — pass --image" >&2; exit 2; }
   [[ -n "${bundle}" ]]  || { echo "no .raucb found under ${IMAGES_DIR}/${board}/ — pass --bundle" >&2; exit 2; }

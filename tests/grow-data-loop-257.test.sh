@@ -11,22 +11,29 @@ trap '[[ -z "$loop" ]] || losetup -d "$loop"; rm -rf "$work"' EXIT
 bash lib/assemble-disk.sh build --board rock-5b-plus --output "$work/disk" --no-format
 # Fill the bootloader gap and seed boot/root sentinels, sparsely
 # within the large roots, then hash whole partitions (including their holes).
-python3 - "$work/disk" <<'PY'
+starts=()
+for part in 1 2 3; do
+  starts+=("$(sgdisk -i "$part" "$work/disk" | awk '/First sector:/{print $3}')")
+done
+python3 - "$work/disk" "${starts[@]}" <<'PY'
 import sys
 with open(sys.argv[1], 'r+b') as f:
     f.seek(34*512); f.write(bytes(range(256))*((32768-34)*2))
-    for sector in (32768,557056,6848512):
+    for sector in map(int,sys.argv[2:]):
         f.seek(sector*512); f.write(b'partition-sentinel'*3072)
 PY
-truncate -s 8G "$work/disk"
+truncate -s 16G "$work/disk"
 loop=$(losetup --find --show --partscan "$work/disk")
 source mkosi/runtime/ceralive-grow-data.sh
 # Mock boot-root discovery only; table reads, validation and repart are real.
-findmnt() { echo "${loop}p2"; }
+GROW_MARKER="$work/grow.dat"
+printf 'ceralive-ab-v3\n' >"$GROW_MARKER"
+findmnt() { if [[ "$3" == /boot ]]; then echo "${loop}p1"; else echo "${loop}p2"; fi; }
+udevadm settle --timeout=15
 # util-linux versions without PARTN support still expose the kernel's number.
 # Read real sysfs partition numbers, and deliberately emit the hardware order.
 lsblk() {
-  if [[ "$*" == --bytes* ]]; then
+  if [[ "$*" == --bytes* && "${shuffle:-0}" == 1 ]]; then
     for n in ${CERALIVE_GROW_TEST_ORDER:-3 1 4 2}; do
       node="${loop}p$n"
       command lsblk -bdnro TYPE,PARTLABEL,PARTTYPE,SIZE "$node" | awk -v n="$n" -v start="$(cat "/sys/class/block/${node##*/}/start")" '{print $0, n, start}'
@@ -51,9 +58,9 @@ for name in gap bytes1 bytes2 bytes3 entry1 entry2 entry3; do cmp "$work/before.
 sgdisk -v "$loop" | tee "$work/verify"
 grep -q 'No problems found' "$work/verify"
 last=$(sgdisk -i 4 "$loop" | awk '/Last sector:/{print $3}')
-(( last > 8*1024*1024*1024/512-2048 ))
+(( last > $(stat -c %s "$work/disk")/512-2048 ))
 sgdisk --backup="$work/once" "$loop"
-(grow_data_main data)
+(shuffle=1; grow_data_main data)
 sgdisk --backup="$work/twice" "$loop"
 cmp "$work/once" "$work/twice"
 snapshot repeated

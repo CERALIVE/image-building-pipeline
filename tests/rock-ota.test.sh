@@ -21,13 +21,15 @@ rauc_fixture_device_map "$work" "$work/slot-a.ext4" "$work/slot-b.ext4"
 [[ "$(PATH="$work/bin:$PATH" readlink -f /dev/disk/by-partlabel/rootfs_a)" == "$work/slot-a.ext4" ]]
 ln -s slot-a.ext4 "$work/unrelated"
 [[ "$(PATH="$work/bin:$PATH" readlink -f "$work/unrelated")" == "$work/slot-a.ext4" ]]
-# Only the block-device I/O is replaced: validate actual sparse fixture bytes.
-cat >"$work/bin/lsblk" <<'EOF'
-#!/bin/sh
-[ "$1" = -bdnro ] && [ "$2" = SIZE ] || exit 2
-stat -c %s "$3"
-EOF
-chmod +x "$work/bin/lsblk"
+export RAUC_SYSTEM_COMPATIBLE=ceralive-rock-5b-plus RAUC_MF_COMPATIBLE=ceralive-rock-5b-plus
+hook() { PATH="$work/bin:$PATH" sh mkosi/runtime/ceralive-layout-install-check.sh install-check; }
+if RAUC_SYSTEM_COMPATIBLE=ceralive-orangepi5-plus hook; then echo 'accepted wrong board'; exit 1; fi
+if RAUC_MF_COMPATIBLE='' hook; then echo 'accepted missing board'; exit 1; fi
+if FIXTURE_PARENT_B=foreign hook; then echo 'accepted a foreign slot'; exit 1; fi
+truncate -s 4096M "$work/partlabels/xrootfs_a" "$work/partlabels/xrootfs_b"
+FIXTURE_PREFIX=x hook
+truncate -s 1M "$work/partlabels/xrootfs_b"
+if FIXTURE_PREFIX=x hook; then echo 'checked production instead of bench slots'; exit 1; fi
 PATH="$work/bin:$PATH" sh mkosi/runtime/ceralive-layout-install-check.sh install-check
 for slot in a b; do
   truncate -s 1M "$work/slot-$slot.ext4"

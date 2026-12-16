@@ -10,7 +10,7 @@
 #   p1 boot      xbootldr vfat  256 MB   PARTLABEL=boot
 #   p2 rootfs_a  ext4     4096 MB        PARTLABEL=rootfs_a   (RAUC slot A)
 #   p3 rootfs_b  ext4     4096 MB        PARTLABEL=rootfs_b   (RAUC slot B)  *
-#   p4 data      ext4     remainder >=2048 MB  PARTLABEL=data (shared, survives A/B)
+#   p4 data      ext4     profile-dependent remainder  PARTLABEL=data (shared, survives A/B)
 #     * rootfs_b is OMITTED when SINGLE_SLOT_FALLBACK=true (contract §4/§5).
 #
 # CERALIVE_BENCH_LABELS=1 (opt-in, bench media only) renames that label set to
@@ -57,7 +57,7 @@
 #   assemble-disk.sh verify [--out-dir DIR]
 #
 #   build   Produce a real-geometry disk image. --total-mb sets the medium size
-#           (default 14800 MiB, fitting a nominal 16 GB target); data fills the
+#           (factory A/B 10240 MiB, otherwise 14800 MiB); data fills the
 #           remainder. --single-slot (or
 #           SINGLE_SLOT_FALLBACK=true) drops rootfs_b. --no-format lays only the
 #           GPT geometry (skips mkfs + boot-partition populate + bootloader) — used
@@ -114,9 +114,9 @@ configure_layout() {
   ROOTFS_MB="$(ceralive_rootfs_mb)"
   DATA_FLOOR_MB="$(ceralive_data_floor_mb)"
   AB_MIN_TOTAL_MB=$(( GAP_MB + BOOT_MB + ROOTFS_MB * 2 + DATA_FLOOR_MB + GPT_TAIL_MB ))
-  SINGLE_MIN_TOTAL_MB=$(( GAP_MB + BOOT_MB + ROOTFS_MB + DATA_FLOOR_MB + GPT_TAIL_MB ))
+  SINGLE_MIN_TOTAL_MB=$(( GAP_MB + BOOT_MB + ROOTFS_MB + $(ceralive_data_floor_mb true) + GPT_TAIL_MB ))
   DEFAULT_TOTAL_MB=14800
-  [[ "${BOARD_ID:-}" != rock-5b-plus ]] || DEFAULT_TOTAL_MB=10240
+  if ceralive_factory_ab "${BOARD_ID:-}" "${1:-false}"; then DEFAULT_TOTAL_MB=$(ceralive_factory_mb); fi
 }
 SINGLESLOT_TOTAL_MB=8192 #  8 GiB reference medium for single-slot verify
 
@@ -328,7 +328,7 @@ main() {
         esac
       done
       export BOARD_ID="${board_id}"
-      configure_layout
+      configure_layout "$single_slot"
       total_mb="${total_mb:-${DEFAULT_TOTAL_MB}}"
       [[ -n "${output}" ]] || die "build: --output <img> is required"
       [[ "${single_slot}" == "true" || "${single_slot}" == "false" ]] \

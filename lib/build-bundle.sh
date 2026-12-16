@@ -55,7 +55,7 @@ format=verity
 filename=rootfs.ext4
 adaptive=block-hash-index
 EOF
-  if [[ "${BOARD_ID:-}" == rock-5b-plus ]]; then
+  if ceralive_factory_ab "$BOARD_ID" "${SINGLE_SLOT_FALLBACK:-false}"; then
     printf '\n[hooks]\nfilename=layout-check\nhooks=install-check\n' >>"${path}"
   fi
 }
@@ -131,9 +131,7 @@ build-bundle() {
   local board="$1" rootfs_tree="$2" compatible version ts out_dir out content
   [[ -n "${board}" && -d "${rootfs_tree}" ]] \
     || die "board and a rootfs directory are required (tar/plain input is not an ext4 slot image)"
-  # shellcheck disable=SC2034 # Shared layout helpers read the CLI board dynamically.
   local BOARD_ID="$board"
-  ceralive_rootfs_mb >/dev/null || return $?
   assert_pki
   compatible="${COMPATIBLE_STRING:-}"
   [[ -n "${compatible}" ]] || die "COMPATIBLE_STRING is unset/empty — refusing a bundle the device would reject"
@@ -151,7 +149,7 @@ build-bundle() {
   BOARD_ID="${board}" SLOT_IMAGE_LABEL=rootfs make_slot_image "${rootfs_tree}" "${content}/rootfs.ext4" \
     || die "failed to make ext4 rootfs slot image"
   write_manifest "${content}/manifest.raucm" "${compatible}" "${version}"
-  if [[ "${BOARD_ID:-}" == rock-5b-plus ]]; then
+  if ceralive_factory_ab "$BOARD_ID" "${SINGLE_SLOT_FALLBACK:-false}"; then
     install -m 0755 "${PIPELINE_DIR}/mkosi/runtime/ceralive-layout-install-check.sh" "${content}/layout-check"
   fi
   bundle_with_rauc "${content}" "${out}"

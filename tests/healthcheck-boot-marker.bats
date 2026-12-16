@@ -385,6 +385,21 @@ PY
   [ -e "$CERALIVE_HEALTHY_STATE_FILE" ]
 }
 
+@test "a readiness change after startup still prevents mark-good" {
+  export CERALIVE_DATA_READY_BIN="$BATS_TEST_TMPDIR/data-ready"
+  cat >"$CERALIVE_DATA_READY_BIN" <<'SH'
+#!/bin/bash
+echo readiness >>"$TEST_CALLS"
+[[ $(grep -cx readiness "$TEST_CALLS") == 1 ]]
+SH
+  chmod +x "$CERALIVE_DATA_READY_BIN"
+  run bash "$ROOT/mkosi/runtime/ceralive-healthcheck.sh"
+  [ "$status" -ne 0 ]
+  [ "$(grep -cx readiness "$TEST_CALLS")" = 2 ]
+  ! grep -q mark-good "$TEST_CALLS"
+  [ ! -e "$CERALIVE_HEALTHY_STATE_FILE" ]
+}
+
 
 @test "terminal capacity refusal cannot confirm health or refresh boot attempts" {
   export CERALIVE_DATA_READY_BIN="$BATS_TEST_TMPDIR/data-ready"

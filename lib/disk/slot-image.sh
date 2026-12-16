@@ -117,5 +117,5 @@ make_slot_image() {
     printf 'populated %s fails ext4 available-byte/inode reserve\n' "${label}" >&2
     return 1
   }
-  [[ "$(stat -c '%s' "${out}")" == "$(($(ceralive_rootfs_mb) * 1024 * 1024))" ]]
+  [[ "$(stat -c '%s' "${out}")" == "$((rootfs_mb * 1024 * 1024))" ]]
 }

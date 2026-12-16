@@ -241,11 +241,32 @@ PY_RENDER
 # Load the real helper definitions, then render their call into the private tree.
 # shellcheck source=mkosi/customize/postinst.d/persistence.sh
 source "${POSTINST_D}/persistence.sh"
-export S CERALIVE_RUNTIME_SRC="${RUNTIME}" BOARD_ID=rock-5b-plus
+export S CERALIVE_RUNTIME_SRC="${RUNTIME}" BOARD_ID=rock-5b-plus ARCH=arm64 FAMILY=rk3588 SINGLE_SLOT_FALLBACK=false
 log() { :; }
 resolve_partlabel() { printf '%s\n' data; }
 # shellcheck source=/dev/null
 source "${TMP}/render-growth.sh"
+(
+  export S="$TMP/efi" ARCH=amd64 FAMILY=x86_64 BOARD_ID=x86-minipc
+  mkdir -p "$S/etc"
+  # shellcheck source=/dev/null
+  source "${TMP}/render-growth.sh"
+  units="$S/etc/systemd/system"
+  grep -Fxq 'Requires=boot-efi.mount' "$units/ceralive-grow-data.service"
+  grep -Fxq 'After=boot-efi.mount' "$units/ceralive-grow-data.service"
+  grep -Fxq 'ExecStart=/usr/libexec/ceralive/ceralive-grow-data data /boot/efi' "$units/ceralive-grow-data.service"
+  grep -Fxq 'ExecStartPre=/usr/libexec/ceralive/ceralive-data-ready --finish /boot/efi' "$units/ceralive-migrate-data.service.d/data-growth.conf"
+)
+(
+  export S="$TMP/single" SINGLE_SLOT_FALLBACK=true
+  mkdir -p "$S/etc"
+  # shellcheck source=/dev/null
+  source "${TMP}/render-growth.sh"
+  [[ ! -e "$S/etc/systemd/system/ceralive-grow-data.service" ]]
+  grep -q 'x-systemd.growfs' "$S/etc/fstab"
+  if grep -q 'ceralive-grow-data' "$S/etc/fstab"; then exit 1; fi
+)
+printf 'PARTLABEL=boot /boot vfat defaults 0 2\n' >>"${S}/etc/fstab"
 
 # Feed the rendered fstab through the real host generator, including growfs,
 # fsck, nofail, and the partition-growth ordering edge. Keep the real stock
@@ -417,6 +438,7 @@ echo 'systemd-ordering-cycle: Part E dpkg recovery ordering OK (filesystem, reco
 
 # --- Part F: ROCK growth -> mount -> growfs -> readiness -> consumers ----
 for edge in \
+  'ceralive-grow-data.service boot.mount' \
   'data.mount ceralive-grow-data.service' \
   'systemd-growfs@data.service data.mount' \
   'ceralive-migrate-data.service systemd-growfs@data.service' \
