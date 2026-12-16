@@ -3696,7 +3696,8 @@ CONF
   # Untagged stderr (a shell or kernel error) defaults to notice under the cap.
   grep -Fxq 'SyslogLevel=notice' "$PIPELINE_DIR/mkosi/runtime/ceralive-typec-recheck.service"
   # The boot/udev policy unit keeps its default level.
-  ! grep -Fq 'LogLevelMax' "$PIPELINE_DIR/mkosi/runtime/ceralive-typec-policy.service"
+  run grep -Fq 'LogLevelMax' "$PIPELINE_DIR/mkosi/runtime/ceralive-typec-policy.service"
+  [ "$status" -eq 1 ]
 }
 
 @test "typec policy: every line it prints carries notice or a higher priority" {
@@ -3723,30 +3724,35 @@ CONF
   local boot
   boot="$(awk '/cat >\/etc\/systemd\/system\/ceralive-hostname\.service <</ { f=1; next } f && /^EOF$/ { exit } f { print }' "$src")"
   [ -n "$boot" ]
-  ! grep -Fq 'LogLevelMax' <<<"$boot"
+  run grep -Fq 'LogLevelMax' <<<"$boot"
+  [ "$status" -eq 1 ]
   # Routine reconcile lines are tagged info, so a no-change tick is silent. That
   # includes an offline box re-confirming an unchanged provisional identity and a
   # short registration deferral; the behavioural tests below cover the rest.
-  grep -Fq "printf '<6>ceralive-set-hostname: identity already aligned at" "$src"
-  grep -Fq "printf '<6>ceralive-set-hostname: publication is still registering;" "$src"
-  grep -Fq "printf '<6>ceralive-set-hostname: provisional identity %s.local unchanged;" "$src"
+  grep -Fq '<6>ceralive-set-hostname: identity already aligned at' "$src"
+  grep -Fq '<6>ceralive-set-hostname: publication is still registering;' "$src"
+  grep -Eq '<6>ceralive-set-hostname: provisional identity .+\.local unchanged;' "$src"
   # Anything untagged (a set -e exit from mkdir, chmod or the lock redirection,
   # a tool's own stderr) defaults to notice, so the cap never hides a failure.
   grep -Fxq 'SyslogLevel=notice' <<<"$unit"
   # ... which means every line the helper itself prints must carry a tag.
-  ! grep -Eq "printf '(ceralive-set-hostname): " "$src"
+  run grep -Eq '(^|[^>])ceralive-set-hostname: ' "$src"
+  [ "$status" -eq 1 ]
   # Changes and failures are notice or above.
   local msg
   for msg in 'completed pending consumer restart' \
     'publication diverged' 'reconciled and established' 'conflicted; trying next' \
     'has no stable owner' 'persisted provisional identity' 'cannot list network addresses' \
     'has been registering for' 'cannot record when the deferral started'; do
-    grep -Eq "printf '<[345]>ceralive-set-hostname: [^']*${msg}" "$src"
+    grep -Eq "<[345]>ceralive-set-hostname: .*${msg}" "$src"
   done
-  grep -Fq "printf '<3>ceralive-set-hostname: %s\\n' \"\$*\" >&2" "$src"
+  # Exercise die() on stderr before the helper can touch system state.
+  run --separate-stderr bash -s -- invalid-mode < <(extract_hostname_script)
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == '<3>ceralive-set-hostname: usage:'* ]]
   # The end of a reported deferral is a notice, whichever path ends it.
-  grep -Fq "printf '<5>ceralive-set-hostname: %s\\n' \"\$1\"" "$src"
-  grep -Fq 'clear_registering_deferral "the registration deferral ended; no publishable LAN address"' "$src"
+  grep -Eq '<5>ceralive-set-hostname: .*\$1' "$src"
+  grep -Eq 'clear_registering_deferral .+the registration deferral ended; no publishable LAN address' "$src"
 }
 
 @test "hostname reconcile: a failed address query is reported, not taken for an empty result" {
@@ -3762,6 +3768,8 @@ CONF
   [[ "$output" == *"<4>ceralive-set-hostname: cannot list network addresses"* ]]
   [[ "$output" == *"<6>ceralive-set-hostname: provisional identity ceralive.local unchanged"* ]]
   [[ "$output" != *"avahi-set-host-name"* ]]
+  run grep -Fq 'avahi-set-host-name' "$root/calls"
+  [ "$status" -eq 1 ]
 
   # A query that works and finds nothing stays quiet.
   HOSTNAME_IP_SCENARIO=offline run run_hostname_script "$root" "" normal device "$root/shared" normal reconcile
@@ -3842,6 +3850,42 @@ CONF
   CERALIVE_UPTIME_FILE="$root/uptime" run run_hostname_script "$root" "" normal device "$root/shared" normal reconcile
   [ "$status" -eq 0 ]
   [ "$(cat "$root/run/registering-since")" = 100 ]
+}
+
+@test "hostname reconcile: a missing uptime file emits only one tagged notice" {
+  local root="$BATS_TEST_TMPDIR/reconcile-missing-clock"
+  make_hostname_fixture "$root"
+  run run_hostname_script "$root"
+  [ "$status" -eq 0 ]
+  printf '1\n' >"$root/avahi/state"
+
+  CERALIVE_UPTIME_FILE="$root/uptime" run run_hostname_script "$root" "" normal device "$root/shared" normal reconcile
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"<5>ceralive-set-hostname: publication is still registering; cannot read $root/uptime"* ]]
+  [ "$(grep -Fc "$root/uptime" <<<"$output")" -eq 1 ]
+
+  CERALIVE_UPTIME_FILE="$root/uptime" run run_hostname_script "$root" "" normal device "$root/shared" normal reconcile
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"$root/uptime"* ]]
+  [[ "$output" == *"<6>ceralive-set-hostname: publication is still registering; deferring"* ]]
+}
+
+@test "hostname reconcile: clock loss after a warning preserves the deferral end notice" {
+  local root="$BATS_TEST_TMPDIR/reconcile-reported-clock"
+  make_hostname_fixture "$root"
+  run run_hostname_script "$root"
+  [ "$status" -eq 0 ]
+  printf '1\n' >"$root/avahi/state"
+  printf '100 reported\n' >"$root/run/registering-since"
+  printf 'bogus\n' >"$root/uptime"
+
+  CERALIVE_UPTIME_FILE="$root/uptime" run run_hostname_script "$root" "" normal device "$root/shared" normal reconcile
+  [ "$status" -eq 0 ]
+  printf '2\n' >"$root/avahi/state"
+  run run_hostname_script "$root" "" normal device "$root/shared" normal reconcile
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"<5>ceralive-set-hostname: publication is no longer registering"* ]]
+  [ ! -e "$root/run/registering-since" ]
 }
 
 @test "hostname reconcile: an unwritable reported flag restarts the timer instead of warning every tick" {

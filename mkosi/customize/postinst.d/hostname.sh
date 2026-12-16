@@ -155,7 +155,8 @@ publishable_address_present() {
 
 uptime_seconds() {
     local up rest
-    read -r up rest <"$UPTIME_FILE" || return 1
+    # Redirect before opening the file: the caller reports clock failure once.
+    read -r up rest 2>/dev/null <"$UPTIME_FILE" || return 1
     up="${up%%.*}"
     [[ "$up" =~ ^[0-9]+$ ]] || return 1
     printf '%s\n' "$up"
@@ -186,7 +187,8 @@ note_registering_deferral() {
     local now
     read_registering_marker
     if ! now="$(uptime_seconds)"; then
-        if [[ "$marker_since" != unclocked ]]; then
+        # Keep a reported warning paired with its eventual end notice.
+        if [[ "$marker_since" != unclocked && "$marker_flag" != reported ]]; then
             write_registering_marker unclocked || true
             printf '<5>ceralive-set-hostname: publication is still registering; cannot read %s, so a long deferral will not be reported\n' \
                 "$UPTIME_FILE"
