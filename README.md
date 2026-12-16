@@ -1471,9 +1471,18 @@ The port is deliberately **left dual-role**. `ceralive-typec-policy` — a
 udev-triggered, serialized systemd oneshot ordered before `cerastream.service` —
 inspects the port's current settled state and, when it has settled `power_role=sink`
 **and** `data_role=device`, requests a bounded (at most two attempts) **DR_SWAP** to
-`host`. That data-role swap is its entire write surface: it never writes
-`port_type`, never writes `power_role`, and never writes `preferred_role`. A board
-with no Type-C class at all, or a port that never appears, is a clean no-op.
+`host`. It never writes `power_role`.
+
+**Rock 5B+ exception [PARTIAL].** With confirmed back power only, the policy
+prefers source and can briefly request `port_type=source` then restore `dual`.
+It skips this cycle while the data port is starting as a host or has a USB
+device, even before the Type-C partner appears. A controller interrupt during
+the half-second check also defers the cycle.
+The timer tries up to three times at empty boot. Later controller activity
+can trigger another attempt if no partner appears. A temporary failure to
+read the switch or IRQ counter leaves that attempt pending. Time alone never
+refills the retry budget.
+See [limits and hardware checks](docs/agents/key-facts.md#rock-camera-recovery).
 
 > **The earlier `port_type=source` pin is retired, and it is not coming back.**
 > Forcing the port to source made both ends present Rp, so no attachment could form
@@ -1483,7 +1492,7 @@ with no Type-C class at all, or a port that never appears, is a clean no-op.
 > can never be a sink. Leaving the port dual is what makes one policy correct for
 > both peer populations, with no peer-type special-casing anywhere in the script.
 
-### Dual use — one policy, two peer populations
+### Historical bench results (August 2026, before the Rock exception)
 
 | Peer | What happens | Verified |
 |---|---|---|
@@ -1520,11 +1529,10 @@ problem that this work does not touch, address, or fix. It was already known to 
 spontaneously even at complete idle. Role policy is about which end wins arbitration;
 it says nothing about the CC lines dropping out later.
 
-Both deployments used locally built, bench-labelled artifacts: nothing was published
-to apt or R2, and **no shipped image carries this policy yet**. Per-board verdicts,
+Both August deployments used locally built, bench-labelled artifacts. Per-board verdicts,
 the retired mechanism's full post-mortem, and the udev-vs-oneshot reasoning are in
-`docs/agents/key-facts.md`. Guards: `tests/runtime-services.bats` §18d ("typec policy: …", 10
-cases). The hardware-only drill that produced the peer, DR_SWAP, PR_SWAP and
+`docs/agents/key-facts.md`. Guards: `tests/runtime-services.bats` §18d ("typec policy").
+The hardware-only drill that produced the peer, DR_SWAP, PR_SWAP and
 charging verdicts is `tests/realhw-typec-matrix.sh`; it is never run by CI.
 ## Fan Curve
 
@@ -1739,8 +1747,11 @@ probed with no signal at all, ACP can describe no input profile, the card parks 
 is re-enumerated. The image installs the root-owned, mode-0755 helper
 `/usr/libexec/ceralive/ceralive-audio-reprobe` for the engine to request this when
 the operator selects a kernel card with no PipeWire node. It accepts only an exact
-ALSA card id, sends remove then add for that card, and limits attempts to one per
-card per 30 seconds, including failures. Each udev command has a one-second limit.
+ALSA card id, sends remove, add and then change for that card, and limits attempts
+to one per card per 30 seconds, including failures. The change is required: udev
+marks a card `SOUND_INITIALIZED` only on a change event, and PipeWire skips a card
+without it, so remove and add alone take the card out of PipeWire until its next
+change event, normally the next boot. Each udev command has a one-second limit.
 The engine must still observe a usable node; helper success alone proves no audio.
 Host tests cover the helper and installation; boot-without-signal recovery on a
 physical receiver remains unqualified. The `pro-audio` floor that

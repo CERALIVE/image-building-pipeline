@@ -1395,6 +1395,295 @@ EOF
   [ "$(cut -d' ' -f1 "$root/run/nopartner")" = 3 ]
 }
 
+rock_tick() {
+  mkdir -p "$root/proc"
+  printf '%s.50 0.00\n' "$1" >"$root/proc/uptime"
+  printf ' 91: 1 %s 0 0 GPIO Level fsc_interrupt_int_n\n' "$2" >"$root/proc/interrupts"
+  printf ' 91: 1 %s 0 0 GPIO Level fsc_interrupt_int_n\n' "$(($2 + 1))" >"$root/proc/reset"
+  export TYPEC_TEST_NOW="$((1700000000 + $1))" CERALIVE_TYPEC_MODE="${3:-recheck}"
+  run run_typec_rock
+  [ "$status" -eq 0 ]
+}
+
+rock_exhaust_boot() {
+  typec_rock_fixture "$root"
+  rmdir "$root/typec/port0-partner"
+  rock_tick 8 0
+  rock_tick 38 1
+  rock_tick 68 2
+  [ "$(cat "$root/run/irq")" = 4 ]
+}
+
+@test "typec policy: Rock retains a late retry after the second IRQ read fails" {
+  local root="$BATS_TEST_TMPDIR/rock"
+  rock_exhaust_boot
+  export TYPEC_TEST_ATTACH=unreadable
+  rock_tick 128 10
+  unset TYPEC_TEST_ATTACH
+  [ ! -e "$root/proc/interrupts" ]
+  [ "$(cat "$root/run/nopartner")" = "3 68" ]
+  rock_tick 138 10
+  [ "$(cat "$root/run/nopartner")" = "1 138" ]
+  rock_tick 238 11
+  [ "$(grep -c '^source$' "$root/iio/writes")" -eq 4 ]
+}
+
+@test "typec policy: Rock retains a late retry while the switch is unavailable" {
+  local root="$BATS_TEST_TMPDIR/rock"
+  local role="$root/usb_role/fc000000.usb-role-switch/role"
+  rock_exhaust_boot
+  rm "$role"
+  rock_tick 128 10
+  [ "$(cat "$root/run/nopartner")" = "3 68" ]
+  echo device >"$role"
+  rock_tick 138 10
+  [ "$(cat "$root/run/nopartner")" = "1 138" ]
+  [ "$(grep -c '^source$' "$root/iio/writes")" -eq 4 ]
+}
+
+@test "typec policy: Rock rebaselines a lower counter and accepts the next edge" {
+  local root="$BATS_TEST_TMPDIR/rock"
+  rock_exhaust_boot
+  echo 4294967295 >"$root/run/irq"
+  rock_tick 128 10
+  rock_tick 138 10
+  [ "$(grep -c '^source$' "$root/iio/writes")" -eq 3 ]
+  rock_tick 148 11
+  [ "$(cat "$root/run/nopartner")" = "1 148" ]
+  [ "$(grep -c '^source$' "$root/iio/writes")" -eq 4 ]
+}
+
+@test "typec policy: Rock accepts the first new edge after a wrap during settlement" {
+  local root="$BATS_TEST_TMPDIR/rock"
+  rock_exhaust_boot
+  export TYPEC_TEST_ATTACH=wrap
+  rock_tick 128 10
+  unset TYPEC_TEST_ATTACH
+  [ "$(cat "$root/run/nopartner")" = "3 68" ]
+  rock_tick 138 1
+  [ "$(cat "$root/run/nopartner")" = "1 138" ]
+  [ "$(grep -c '^source$' "$root/iio/writes")" -eq 4 ]
+}
+
+@test "typec policy: Rock defers a missing initial IRQ after boot without refilling on time" {
+  local root="$BATS_TEST_TMPDIR/rock"
+  rock_exhaust_boot
+  rm "$root/proc/interrupts"
+  echo '128.50 0.00' >"$root/proc/uptime"
+  run run_typec_rock
+  [ "$status" -eq 0 ]
+  [ "$(cat "$root/run/irq")" = 4 ]
+  rock_tick 138 3
+  [ "$(grep -c '^source$' "$root/iio/writes")" -eq 3 ]
+  rock_tick 148 4
+  [ "$(grep -c '^source$' "$root/iio/writes")" -eq 4 ]
+}
+
+@test "typec policy: Rock protects a departing USB child even without IRQ readings" {
+  local root="$BATS_TEST_TMPDIR/rock"
+  local device="$root/platform/fc000000.usb/xhci-hcd.10.auto/usb9/9-1"
+  typec_rock_fixture "$root"
+  rmdir "$root/typec/port0-partner"
+  mkdir -p "$device" "$root/proc"
+  echo '8.50 0.00' >"$root/proc/uptime"
+  export CERALIVE_TYPEC_MODE=recheck TYPEC_TEST_ATTACH=detach
+  run run_typec_rock
+  [ "$status" -eq 0 ]
+  [ ! -e "$root/iio/writes" ]
+  [ ! -e "$root/run/nopartner" ]
+}
+
+@test "typec policy: Rock leaves a starting host alone before enumeration" {
+  local root="$BATS_TEST_TMPDIR/rock"
+  local role="$root/usb_role/fc000000.usb-role-switch/role"
+  typec_rock_fixture "$root"
+  rmdir "$root/typec/port0-partner"
+  mkdir -p "$root/platform/fc000000.usb/xhci-hcd.10.auto"/usb{9,10}
+  echo host >"$role"
+  rock_tick 8 1
+  rock_tick 48 2
+  [ ! -e "$root/iio/writes" ]
+  rm "$role"
+  rock_tick 58 2
+  [ ! -e "$root/run/nopartner" ]
+  echo device >"$role"
+  echo '[host] device' >"$root/typec/port0/data_role"
+  rock_tick 68 2
+  [ "$(cat "$root/iio/writes")" = $'source\ndual' ]
+}
+
+@test "typec policy: Rock defers a late retry if attach starts during settlement" {
+  local root event
+  for event in irq host usb; do
+    root="$BATS_TEST_TMPDIR/$event"
+    typec_rock_fixture "$root"
+    rmdir "$root/typec/port0-partner"
+    rock_tick 8 0
+    rock_tick 38 1
+    rock_tick 68 2
+    export TYPEC_TEST_ATTACH="$event"
+    rock_tick 128 10
+    unset TYPEC_TEST_ATTACH
+    [ "$(grep -c '^source$' "$root/iio/writes")" -eq 3 ]
+    [ "$(cat "$root/run/nopartner")" = "3 68" ]
+    if [[ "$event" == irq ]]; then
+      rock_tick 138 11
+      [ "$(cat "$root/run/nopartner")" = "1 138" ]
+      [ "$(grep -c '^source$' "$root/iio/writes")" -eq 4 ]
+    fi
+  done
+}
+
+@test "typec policy: Rock preserves enumerated USB before partner registration and after replug" {
+  local root="$BATS_TEST_TMPDIR/rock"
+  local bus="$root/platform/fc000000.usb/xhci-hcd.10.auto/usb9"
+  typec_rock_fixture "$root"
+  rmdir "$root/typec/port0-partner"
+  mkdir -p "$bus/9-0:1.0" "$root/platform/fcd00000.usb/xhci-hcd.7.auto/usb8/8-1"
+  rock_tick 8 0
+  [ "$(cat "$root/iio/writes")" = $'source\ndual' ]
+
+  mkdir "$bus/9-1"
+  rock_tick 38 0
+  [ "$(cat "$root/iio/writes")" = $'source\ndual' ]
+  rock_tick 78 10
+  [ "$(cat "$root/iio/writes")" = $'source\ndual' ]
+  [ "$(cat "$root/run/nopartner")" = "1 8" ]
+
+  rmdir "$bus/9-1"
+  rock_tick 88 11
+  [ "$(cat "$root/iio/writes")" = $'source\ndual\nsource\ndual' ]
+  mkdir -p "$root/platform/fc000000.usb/xhci-hcd.17.auto/usb12/12-1"
+  rock_tick 128 20
+  [ "$(cat "$root/iio/writes")" = $'source\ndual\nsource\ndual' ]
+  [ "$(cat "$root/run/nopartner")" = "2 88" ]
+}
+
+@test "typec policy: Rock protects late USB after three tries and re-arms on the first partner" {
+  local root="$BATS_TEST_TMPDIR/rock"
+  local device="$root/platform/fc000000.usb/xhci-hcd.10.auto/usb10/10-1"
+  typec_rock_fixture "$root"
+  rmdir "$root/typec/port0-partner"
+  rock_tick 8 0
+  rock_tick 38 1
+  rock_tick 68 2
+  mkdir -p "$device"
+  rock_tick 98 5
+  rock_tick 128 5
+  rock_tick 188 6
+  [ "$(grep -c '^source$' "$root/iio/writes")" -eq 3 ]
+  [ "$(cat "$root/run/nopartner")" = "3 68" ]
+
+  mkdir "$root/typec/port0-partner"
+  rock_tick 190 7 normal
+  [ ! -e "$root/run/nopartner" ]
+  rmdir "$device" "$root/typec/port0-partner"
+  rock_tick 200 7
+  [ "$(grep -c '^source$' "$root/iio/writes")" -eq 3 ]
+  rock_tick 210 8
+  [ "$(cat "$root/run/nopartner")" = "1 210" ]
+  [ "$(grep -c '^source$' "$root/iio/writes")" -eq 4 ]
+}
+
+@test "typec policy: Rock skips sink correction only while the controller has a USB device" {
+  local root="$BATS_TEST_TMPDIR/rock"
+  local device="$root/platform/fc000000.usb/xhci-hcd.10.auto/usb9/9-1"
+  typec_rock_fixture "$root"
+  mkdir -p "$device"
+  rock_tick 100 7 normal
+  [ "$(cat "$root/typec/port0/data_role")" = 'host [device]' ]
+  rock_tick 110 8
+  [ ! -e "$root/iio/writes" ]
+  rmdir "$device"
+  rock_tick 120 9
+  [ "$(cat "$root/iio/writes")" = $'source\ndual' ]
+}
+
+@test "typec policy: Rock never treats an attached correction or rejected restore IRQ as a new plug" {
+  local root fault expected
+  for fault in detach reject-dual-twice; do
+    root="$BATS_TEST_TMPDIR/$fault"
+    typec_rock_fixture "$root"
+    touch "$root/iio/detach" "$root/iio/$fault"
+    rock_tick 100 7 normal
+    expected=$'source\ndual'
+    if [[ "$fault" == reject-dual-twice ]]; then
+      expected+=$'\ndual\ndual'
+      [[ "$output" != *DR_SWAP* ]]
+    fi
+    [ ! -e "$root/typec/port0-partner" ]
+    [ "$(cat "$root/run/failed")" = unknown ]
+    rock_tick 110 8
+    rock_tick 200 8
+    [ "$(cat "$root/iio/writes")" = "$expected" ]
+    rock_tick 210 9
+    [ "$(cat "$root/iio/writes")" = "$expected"$'\nsource\ndual' ]
+  done
+}
+
+@test "typec policy: Rock handles 20 replugs including a partnerless tenth attach" {
+  local root="$BATS_TEST_TMPDIR/rock" n t=70 irq=0 expected
+  typec_rock_fixture "$root"
+  printf '[source] sink\n' >"$root/typec/port0/power_role"
+  rm -r "$root/typec/port0-partner"
+  rock_tick 8 0
+  rock_tick 38 1
+  rock_tick 68 2
+  expected=$'source\ndual\nsource\ndual\nsource\ndual'
+  for n in {1..20}; do
+    t=$((t + 5))
+    irq=$((irq + 10))
+    mkdir -p "$root/typec/port0-partner"
+    rock_tick "$t" "$irq" normal
+    rm -r "$root/typec/port0-partner"
+    rock_tick "$((t + 1))" "$((irq + 1))" normal
+    if (( n == 10 )); then
+      rock_tick 128 "$((irq + 3))"
+      expected+=$'\nsource\ndual'
+      [ "$(cat "$root/iio/writes")" = "$expected" ]
+      t=128
+    fi
+    mkdir -p "$root/typec/port0-partner"
+    rock_tick "$((t + 3))" "$((irq + 5))" normal
+    [[ "$output" != *"cycling port_type"* ]]
+  done
+  [ "$(cat "$root/iio/writes")" = "$expected" ]
+}
+
+@test "typec policy: Rock stops at three empty boot cycles but handles fresh activity hours later" {
+  local root="$BATS_TEST_TMPDIR/rock"
+  typec_rock_fixture "$root"
+  rm -r "$root/typec/port0-partner"
+  rock_tick 8 0
+  [ "$(cat "$root/iio/writes")" = $'source\ndual' ]
+  rock_tick 37 1
+  [ "$(grep -c '^source$' "$root/iio/writes")" -eq 1 ]
+  rock_tick 38 1
+  rock_tick 68 2
+  rock_tick 72000 3
+  rock_tick 72001 4 normal
+  [ "$(grep -c '^source$' "$root/iio/writes")" -eq 3 ]
+  rock_tick 72010 4
+  [ "$(grep -c '^source$' "$root/iio/writes")" -eq 4 ]
+  rock_tick 72100 5
+  rock_tick 72200 5
+  [ "$(grep -c '^source$' "$root/iio/writes")" -eq 4 ]
+}
+
+@test "typec policy: Rock coalesces interrupt flaps but retains the last pending event" {
+  local root="$BATS_TEST_TMPDIR/rock" n
+  typec_rock_fixture "$root"
+  rm -r "$root/typec/port0-partner"
+  for n in {100..210..10}; do
+    rock_tick "$n" "$n"
+  done
+  [ "$(grep -c '^source$' "$root/iio/writes")" -eq 3 ]
+  rock_tick 220 210
+  [ "$(grep -c '^source$' "$root/iio/writes")" -eq 4 ]
+  rock_tick 400 211
+  [ "$(grep -c '^source$' "$root/iio/writes")" -eq 4 ]
+}
+
 @test "typec policy: Rock no-partner recheck without back power performs zero connector writes" {
   local root="$BATS_TEST_TMPDIR/rock"
   typec_rock_fixture "$root"

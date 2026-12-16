@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Offline runtime boundary: only the selected card may receive remove/add events.
+# Offline runtime boundary: only the selected card may receive remove/add/change events.
 set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -18,6 +18,7 @@ printf '%s\n' "$*" >>"${AUDIO_CALLS}"
 case "${AUDIO_STUB_MODE:-ok}" in
   fail-remove) [[ "$*" != *--action=remove* ]] ;;
   fail-add) [[ "$*" != *--action=add* ]] ;;
+  fail-change) [[ "$*" != *--action=change* ]] ;;
   misleading) printf 'success\n'; exit 1 ;;
   hung) exec tail -f /dev/null ;;
 esac
@@ -42,8 +43,8 @@ reset_state() {
 reset_state
 run_helper Capture_1
 assert_eq "selected card reprobe succeeds" 0 "$?"
-expected=$'trigger --action=remove --subsystem-match=sound --sysname-match=card7\ntrigger --action=add --subsystem-match=sound --sysname-match=card7'
-assert_eq "matching card gets remove then add only" "${expected}" "$(<"${TMP}/calls")"
+expected=$'trigger --action=remove --subsystem-match=sound --sysname-match=card7\ntrigger --action=add --subsystem-match=sound --sysname-match=card7\ntrigger --action=change --subsystem-match=sound --sysname-match=card7'
+assert_eq "matching card gets remove, add, then change only" "${expected}" "$(<"${TMP}/calls")"
 [[ -f "${TMP}/run/audio-reprobe-Capture_1.stamp" ]] \
   && ok "attempt creates the per-card volatile stamp" || bad "attempt stamp missing"
 assert_eq "stamp is private to root" 600 "$(stat -c %a "${TMP}/run/audio-reprobe-Capture_1.stamp")"
@@ -54,8 +55,8 @@ run_helper Capture_1
 assert_eq "rate limit makes no udevadm call" "" "$(<"${TMP}/calls")"
 run_helper Other
 assert_eq "another card has an independent rate limit" 0 "$?"
-assert_eq "another card receives only its own remove/add" \
-  $'trigger --action=remove --subsystem-match=sound --sysname-match=card0\ntrigger --action=add --subsystem-match=sound --sysname-match=card0' \
+assert_eq "another card receives only its own remove/add/change" \
+  $'trigger --action=remove --subsystem-match=sound --sysname-match=card0\ntrigger --action=add --subsystem-match=sound --sysname-match=card0\ntrigger --action=change --subsystem-match=sound --sysname-match=card0' \
   "$(<"${TMP}/calls")"
 
 reset_state
@@ -102,15 +103,22 @@ for stamp in corrupt 999999999999; do
   assert_eq "unsafe stamp triggers nothing" "" "$(<"${TMP}/calls")"
 done
 
-for mode in fail-remove fail-add misleading hung; do
+for mode in fail-remove fail-add fail-change misleading hung; do
   reset_state
   MODE="${mode}"
   run_helper Capture_1
   [[ "$?" -ne 0 ]] && ok "${mode} is a failure" || bad "${mode} was reported as success"
-  if [[ "${mode}" != fail-add ]]; then
-    assert_eq "${mode} never sends add after failed remove" \
-      "trigger --action=remove --subsystem-match=sound --sysname-match=card7" "$(<"${TMP}/calls")"
-  fi
+  case "${mode}" in
+    fail-add)
+      assert_eq "failed add never sends change" \
+        $'trigger --action=remove --subsystem-match=sound --sysname-match=card7\ntrigger --action=add --subsystem-match=sound --sysname-match=card7' \
+        "$(<"${TMP}/calls")" ;;
+    fail-change)
+      assert_eq "failed change is the last event" "${expected}" "$(<"${TMP}/calls")" ;;
+    *)
+      assert_eq "${mode} never sends add after failed remove" \
+        "trigger --action=remove --subsystem-match=sound --sysname-match=card7" "$(<"${TMP}/calls")" ;;
+  esac
   : >"${TMP}/calls"
   run_helper Capture_1
   [[ "$?" -ne 0 ]] && ok "failed attempt remains rate limited" || bad "failed attempt bypassed limit"

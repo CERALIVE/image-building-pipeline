@@ -38,3 +38,6 @@ timeout --signal=KILL 1s udevadm trigger --action=remove \
   --subsystem-match=sound "--sysname-match=${card_name}" || die "remove trigger failed"
 timeout --signal=KILL 1s udevadm trigger --action=add \
   --subsystem-match=sound "--sysname-match=${card_name}" || die "add trigger failed"
+# udev marks a card SOUND_INITIALIZED only on change, and PipeWire skips a card without it.
+timeout --signal=KILL 1s udevadm trigger --action=change \
+  --subsystem-match=sound "--sysname-match=${card_name}" || die "change trigger failed"
