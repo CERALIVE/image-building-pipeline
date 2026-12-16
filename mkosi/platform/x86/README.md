@@ -71,12 +71,19 @@ bootloader — least custom glue, zero `repart/` diff, RK3588 path untouched.
 | **rootfs slot** | `/etc/rauc/system.conf` (`bootloader=grub`, `grubenv=` on ESP), `/etc/fstab` (ESP → `/boot/efi`) | none | `install-x86-grub.sh rootfs` (platform/mkosi.finalize, chroot) |
 | **EFI System Partition** | `EFI/BOOT/BOOTX64.EFI` (removable-path GRUB), `EFI/BOOT/grub.cfg` (RAUC `ORDER`/`<slot>_OK`/`<slot>_TRY` selector), `EFI/BOOT/grubenv` (seed) | `grub-mkstandalone` / `grub-editenv` | `assemble-disk-x86.sh` → `install-x86-grub.sh esp` (disk assembly) |
 
+Set `grubenv` in `[system]`, not `[streaming]`. The native GRUB backend uses
+the slot flags below instead of a `boot-attempts` setting.
 The grubenv lives on the **ESP** (never a rootfs slot): a RAUC update rewrites the
 inactive rootfs slot and would destroy the boot-selection state (EC5). RAUC's grub
 backend rewrites `ORDER`/`<slot>_OK`/`<slot>_TRY` via `grub-editenv` on install +
 `mark-good`; `grub-ab.cfg` is the boot-time selector twin. Build prereq on the host:
 `grub-efi-amd64-bin` + `grub-common` (absent → a placeholder `BOOTX64.EFI` is staged
 and the ESP layout is otherwise complete; a grub-equipped builder fills the binary).
+
+The factory A/B build puts the same system tree in both slots with distinct labels
+and UUIDs. GRUB can select B after just one interrupted start. Both slots use the
+same pending `grow.dat` on the ESP. The test harness expands a private disk copy
+to at least 16 GiB before boot; the original 10 GiB artifact stays unchanged.
 
 ### 2.1 RETAINED reference — `bootloader=custom` countdown engine (offline harness)
 
@@ -169,7 +176,7 @@ DTB / no U-Boot** (ACPI + UEFI) — those fields are intentionally unused here.
 |---|---|
 | `grub-ab.cfg` | RAUC `ORDER`/`<slot>_OK`/`<slot>_TRY` GRUB selector template (→ rendered `EFI/BOOT/grub.cfg`) |
 | `install-x86-grub.sh` | build-time installer (`rootfs` = `bootloader=grub` system.conf + ESP fstab; `esp` = grub.cfg + grubenv + `grub-mkstandalone` BOOTX64.EFI; `grubenv-set`) |
-| `10-esp.conf` | x86 ESP repart def (`Type=esp`, 256 MB) — staged by `lib/assemble-disk-x86.sh` alongside the FROZEN slot defs; `repart/` stays zero-diff |
+| `10-esp.conf` | x86 ESP (`Type=esp`, 256 MiB). The A/B assembler stages the [factory data floor](../../../docs/factory-storage.md) and writes `grow.dat` on this ESP, not in the OTA payload. |
 | `test-x86-grub.sh` | offline proof of `bootloader=grub` system.conf + grub.cfg selector + grubenv slot-switch (no GRUB/qemu/root) |
 | `x86-encode.sh` | x86 encode setup (VA driver + QSV/x264 selection + pipeline link) |
 | `README.md` | this file |

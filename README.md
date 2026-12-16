@@ -1,5 +1,10 @@
 # CeraLive Image Building Pipeline
 
+**Factory storage [PARTIAL].** The [10 GiB factory profile](docs/factory-storage.md)
+keeps both 4 GiB roots. Only marked fresh flashes expand the trailing data
+partition. Existing systems do not need a reflash for OTA. Physical interruption,
+update and rollback qualification is pending; this is not a release notice.
+
 The [UVC package migration](docs/uvc-package-migration.md) is [EXISTS]: the pipeline
 pins the released, APT-served `gstreamer1.0-libuvcsrc=2026.9.0` on both architectures.
 This is an input migration, not a claim that a new image was built or flashed.

@@ -69,10 +69,86 @@ setup_data_persistence() {
 
   log "persisting CeraLive state on ${data_root} (config/logs/wifi/srtla)"
 
+  local grow_order="" boot_mount=/boot boot_unit=boot.mount
+  if [[ "${SINGLE_SLOT_FALLBACK:-false}" == false ]]; then
+    grow_order=",x-systemd.after=ceralive-grow-data.service,x-systemd.requires=ceralive-grow-data.service"
+    if [[ "${FAMILY:-}" == x86_64 || "${ARCH:-}" == amd64 ]]; then
+      boot_mount=/boot/efi
+      boot_unit=boot-efi.mount
+    fi
+  fi
   if ! grep -qE "^[^#]*[[:space:]]${data_root}[[:space:]]" /etc/fstab 2>/dev/null; then
     mkdir -p "${data_root}"
-    printf 'PARTLABEL=%s\t%s\text4\tdefaults,noatime,nofail,x-systemd.growfs\t0\t2\n' \
-      "${data_partlabel}" "${data_root}" >>/etc/fstab
+    printf 'PARTLABEL=%s\t%s\text4\tdefaults,noatime,nofail,x-systemd.growfs%s\t0\t2\n' \
+      "${data_partlabel}" "${data_root}" "$grow_order" >>/etc/fstab
+  fi
+
+  if [[ -n "$grow_order" ]]; then
+    mkdir -p /etc/systemd/system/ceralive-migrate-data.service.d
+    install -D -m 0755 "${CERALIVE_RUNTIME_SRC:?}/ceralive-grow-data.sh" /usr/libexec/ceralive/ceralive-grow-data
+    cat >/etc/systemd/system/ceralive-grow-data.service <<UNIT
+[Unit]
+Description=Grow persistent data partition to the boot disk capacity
+DefaultDependencies=no
+Wants=systemd-udev-settle.service
+After=systemd-udev-settle.service
+Requires=${boot_unit}
+After=${boot_unit}
+Before=data.mount
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/ceralive/ceralive-grow-data ${data_partlabel} ${boot_mount}
+RemainAfterExit=yes
+UNIT
+    cat >/etc/systemd/system/ceralive-migrate-data.service.d/data-growth.conf <<UNIT
+[Unit]
+Requires=systemd-growfs@data.service
+After=systemd-growfs@data.service
+
+[Service]
+ExecStartPre=/usr/libexec/ceralive/ceralive-data-ready --finish ${boot_mount}
+UNIT
+
+    install -D -m 0644 "${CERALIVE_RUNTIME_SRC:?}/ceralive-data-capacity-lib.sh" /usr/libexec/ceralive/ceralive-data-capacity-lib.sh
+    install -D -m 0755 "${CERALIVE_RUNTIME_SRC:?}/ceralive-data-ready.sh" /usr/libexec/ceralive/ceralive-data-ready
+    cat >/etc/systemd/system/ceralive-data-ready.service <<UNIT
+[Unit]
+Description=Verify persistent data readiness for health and updates
+Wants=ceralive-grow-data.service data.mount systemd-growfs@data.service
+After=ceralive-grow-data.service data.mount systemd-growfs@data.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/ceralive/ceralive-data-ready --check ${boot_mount}
+TimeoutStartSec=30s
+Restart=no
+RemainAfterExit=yes
+UNIT
+    # fstab starts fsck as a sibling of the mount. It must not repair-write a
+    # refused card while the mount itself is still waiting for partition growth.
+    local data_fsck
+    data_fsck=$(systemd-escape --path --template=systemd-fsck@.service "/dev/disk/by-partlabel/${data_partlabel}")
+    mkdir -p "/etc/systemd/system/${data_fsck}.d"
+    cat >"/etc/systemd/system/${data_fsck}.d/data-growth.conf" <<'UNIT'
+[Unit]
+Requires=ceralive-grow-data.service
+After=ceralive-grow-data.service
+UNIT
+    # Gate update owners without adding a hard SSH/rescue dependency.
+    # SSH still requires enablement and a successful persistent-identity guard.
+    local consumer
+    for consumer in ceralive-healthcheck ceralive rauc rauc-hawkbit-updater; do
+      mkdir -p "/etc/systemd/system/${consumer}.service.d"
+      cat >"/etc/systemd/system/${consumer}.service.d/data-ready.conf" <<'UNIT'
+[Unit]
+Requires=ceralive-data-ready.service
+After=ceralive-data-ready.service
+
+[Service]
+ExecStartPre=/usr/libexec/ceralive/ceralive-data-ready
+UNIT
+    done
   fi
 
   mkdir -p /usr/local/sbin
@@ -320,6 +396,9 @@ EOF
 
 die() { echo "ceralive-update: $*" >&2; exit 1; }
 
+if [[ -x /usr/libexec/ceralive/ceralive-data-ready ]]; then
+  /usr/libexec/ceralive/ceralive-data-ready --update || die "persistent data is not ready"
+fi
 command -v rauc >/dev/null 2>&1 || die "rauc is not installed"
 mountpoint -q "$DATA" || die "$DATA is not mounted; refusing to update"
 [ -f "$CONF" ] || die "no $CONF; OTA is not provisioned on this device"

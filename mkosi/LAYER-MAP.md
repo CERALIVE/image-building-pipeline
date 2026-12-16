@@ -171,8 +171,11 @@ the actual flashable, partitioned disk per the FROZEN
 
 ```
 (16 MB raw gap, no GPT entry) | boot vfat 256M | rootfs_a ext4 4096M
-                              | rootfs_b ext4 4096M | data ext4 remainder >=2048M
+                              | rootfs_b ext4 4096M | data ext4 remainder (v2 >=2048M)
 ```
+
+For marked fresh A/B images the assemblers stage the [v3 factory data floor](../docs/factory-storage.md)
+instead. The two fixed root partitions keep their v2 geometry.
 
 | Contents | Source |
 |---|---|

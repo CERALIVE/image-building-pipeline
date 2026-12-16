@@ -7,7 +7,8 @@
 >
 > Tasks 25, 26, and 30 depend on this contract being frozen before Stage 1 builds begin.
 >
-> Contract version: **v2** · A/B production activation: 2026-07-11
+> Contract version: **v2** for installed systems; **v3** for marked factory
+> images only [PARTIAL], as scoped in §8. A/B production activation: 2026-07-11
 
 ---
 
@@ -209,6 +210,19 @@ required state, perform a full re-flash with the v2 A/B image, and restore/provi
 ---
 
 ## 8. CHANGE CONTROL
+
+**v3 fresh-flash exception [PARTIAL].** For ROCK 5B+, Orange Pi 5+ and x86 mini-PC A/B factory images,
+the raw image is 10,240 MiB. The initial data floor is 1,775 MiB, not the
+v2 2,048 MiB. A physical card must measure at least 15,000,000,000 bytes.
+The data start, fixed partitions, labels, root images and selector do not
+change. Only the end of the final partition moves, before first use. See
+[growth and recovery](factory-storage.md). The v2 capacities described above
+remain the contract for unmarked installations. Without the marker, both the
+pre-mount check and boot confirmation require a data partition of at least
+2,048 MiB, regardless of free space. No OTA adds a growth marker.
+There is no automatic migration of existing media. To opt into v3, back up,
+flash the entire new image and reprovision. Single-slot conversion is still
+reflash-only. The following rule continues to apply to installed layouts:
 
 Any change to a size, label, slot role, the threshold N, or the `/data` contract is a
 **breaking, fleet-wide re-flash** event. Such a change MUST:

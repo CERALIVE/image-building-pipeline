@@ -185,6 +185,16 @@ fi
 if ! grep -Fq 'Found ordering cycle' <<<"$probe_out"; then
   fail 'ordering probe did not observe activation After=rauc.service'
 fi
+# Removing the actual ordering edge must remove the probe cycle. This keeps
+# an unrelated fixture cycle from satisfying the positive control above.
+sed -i 's/^After=rauc.service dbus.service$/After=dbus.service/' \
+  "$TMP/root/etc/systemd/system/ceralive-rauc-activate.service"
+systemd-analyze verify --root "$TMP/root" multi-user.target >"$TMP/probe-negative" 2>&1 \
+  || { command cat "$TMP/probe-negative"; fail 'negative ordering probe failed'; }
+if grep -Fq 'Found ordering cycle' "$TMP/probe-negative"; then
+  command cat "$TMP/probe-negative"
+  fail 'ordering probe still reports a cycle without activation After=rauc.service'
+fi
 ok 'dynamic ordering probe: activation is after RAUC'
 
 printf 'rauc activation contract: PASS\n'

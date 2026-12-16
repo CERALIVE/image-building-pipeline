@@ -1,11 +1,13 @@
 # CeraLive v2 — `repart/` (Stage 4 disk partition layout)
 
 systemd-repart partition definitions that implement the **FROZEN** A/B layout from
-[`../../../docs/partition-contract.md`](../../../docs/partition-contract.md) §3 (contract
+[`../../docs/partition-contract.md`](../../docs/partition-contract.md) §3 (contract
 **v2**). One `*.conf` per GPT partition; files are applied in sort order.
 
 > These numbers are FROZEN. Changing a size, label, FS, or the partition count is a
-> breaking, fleet-wide **re-flash** event — see the contract's Change Control §7.
+> breaking, fleet-wide **re-flash** event for installed layouts. See §8 for
+> the v3 factory exception: only the staged data minimum changes to 1,775 MiB.
+> A factory-only marker authorizes expansion. Unmarked OTA disks never run repart.
 
 ## Layout (A/B, storage ≥ 16 GB — the default for both current boards)
 
@@ -81,3 +83,32 @@ ext4.
   FAT-backed bootcount selector in `platform/boot/`.
 - Signed `format=verity` `*.raucb` bundles are emitted by `lib/build-bundle.sh`.
 - **`/var` + WiFi bind-mounts onto `data`** → task 30.
+
+### First-boot data growth safety
+
+The runtime growth helper explicitly sorts the inventory numerically by partition
+number before validating labels, types, sizes and physical START/non-overlap.
+Inventory display order is not a partition geometry guarantee. Invalid layouts
+refuse mutation before invoking repart.
+
+Growth uses `systemd-repart --empty=refuse --discard=no` with fixed boot/root
+sizes and no formatting, copying or relabeling directives. The discard option
+preserves the raw Rockchip bootloader area before partition 1. In systemd 257,
+`context_discard_gap_after()` otherwise discards this area even when every
+partition already exists; the option disables that path. Existing partitions
+skip new-partition wiping/formatting. GPT metadata must still be rewritten to
+extend data and relocate the backup GPT; no extra GPT option is needed in the
+257.13 loop regression, which verifies sectors 34..32767 byte-for-byte.
+See [systemd v257.13 repart source](https://github.com/systemd/systemd/blob/v257.13/src/repart/repart.c).
+
+The default entrypoint test checks shuffled inventories and fail-closed guards.
+`tests/grow-data-257.test.sh` tests every inventory permutation for ROCK A/B,
+single-slot and bench-label layouts using an existing builder selected
+by `CERALIVE_REPART_TEST_IMAGE`. The privileged opt-in
+`tests/grow-data-loop-257.test.sh` takes `CERALIVE_REPART_TEST_BINARY`, an absolute
+path to a systemd 257 executable (or wrapper for the extracted builder libraries).
+Run it as root with the normal assembler prerequisites on PATH. It uses only
+its own temporary file and loop device, seeds a nonzero bootloader gap and
+partition sentinels, and verifies full boot/root hashes and GPT entries, gap
+hash, backup GPT validity, full-disk data growth and repeat idempotence. This
+is software evidence; a real first boot and subsequent reboot remain required.
