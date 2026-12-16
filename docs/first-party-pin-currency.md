@@ -406,8 +406,8 @@ already on the base branch and unchanged by that pin.
 
 ## CeraUI and cerastream pin receipt (2026-11-28)
 
-The CeraUI pin is unchanged. The engine rows below are historical; see the
-[December 5 receipt](#cerastream-and-srtla-pin-receipt-2026-12-05) for the newer pin.
+Both pins below are historical; see the
+[December 16 receipt](#ceraui-and-cerastream-pin-receipt-2026-12-16).
 
 The retained signed stable ARM64 index dated 2026-11-27 lists the new
 `ceralive-device` build but no longer lists
@@ -440,7 +440,7 @@ changed. This verifies package selection, not a build, boot, or media test.
 
 ## cerastream and srtla pin receipt (2026-12-05)
 
-The pipeline selects `cerastream=2026.11.2` and Rust sender `srtla=4.3.0`
+The pipeline selected `cerastream=2026.11.2` and Rust sender `srtla=4.3.0`
 on amd64 and arm64, with provenance tags `v2026.11.2` and `v4.3.0`.
 The catalog is the byte-for-byte authenticated snapshot checked at
 `2026-12-05T16:56:42.427930+00:00`. Before the bump, it reported those two
@@ -461,6 +461,27 @@ verified the served archives and stable index signatures for both architectures.
 These dated publisher receipts are not an independent read of the live APT
 index. No package was installed, no image was built or published, and the
 combined runtime was not tested on hardware.
+
+## CeraUI and cerastream pin receipt (2026-12-16)
+
+Both [CeraUI v2026.12.0](https://github.com/CERALIVE/CeraUI/releases/tag/v2026.12.0)
+packages require `cerastream (>= 2026.12.0)` and `cerastream-ipc-1`.
+Both [cerastream v2026.12.0](https://github.com/CERALIVE/cerastream/releases/tag/v2026.12.0)
+packages provide that IPC interface. Debian control fields confirmed the
+package names, architectures, versions and dependencies.
+
+| Package | Architecture | Exact Debian version | SHA-256 |
+|---|---|---|---|
+| `ceralive-device` | arm64 | `2026.12.0-20261216T011108.9f892b2` | `db7b7b6091f3e003d7ca7baebb3426fe3a1d7b7106dab20045d6a17af8ac4c64` |
+| `ceralive-device` | amd64 | `2026.12.0-20261216T011218.9f892b2` | `2995decd011dbfc4eed69d31a2017a6d2111522290db74e2d7a75bd89088fb18` |
+| `cerastream` | arm64 | `2026.12.0` | `7b5be46d2bee56a22a08f96ee8b41db19eeec798de27277b51651c9eed8572bb` |
+| `cerastream` | amd64 | `2026.12.0` | `d0b7826fc784d0195fd72f142333f3fa8f024ea0dbfd3699973ecef1c635dddd` |
+
+The downloaded archives matched their SHA-256 sidecars, GitHub asset digests
+and stable APT serving records for [CeraUI](https://github.com/CERALIVE/apt-worker/actions/runs/49691165585)
+and [cerastream](https://github.com/CERALIVE/apt-worker/actions/runs/49456584186).
+The publisher verified both index signatures. This is not an independent
+live index read, an image build or a board test.
 
 ## Intentional rollback
 
