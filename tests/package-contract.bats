@@ -860,7 +860,7 @@ PY
 }
 
 @test "fetch-debs cerastream registry and both architectures select the exact runtime release" {
-  local expected_engine_version="2026.11.2"
+  local expected_engine_version="2026.12.0"
   local arch engine_version
 
   [ "$(get_pin cerastream)" = "v${expected_engine_version}" ]
@@ -871,20 +871,20 @@ PY
 }
 
 @test "fetch-debs CeraUI registry and exact device pins match the served release on both architectures" {
-  local expected_ceraui_pin="v2026.11.7"
+  local expected_ceraui_pin="v2026.12.0"
   local arch expected_device_version device_version filename digest size index
 
   for arch in arm64 amd64; do
     case "$arch" in
       arm64)
-        expected_device_version="2026.11.7-20261127T200436.3c400b3"
-        digest="9842f019a2d673f87eaae5d20546cd98c56857631fe2511ef0fdeab30f6b5448"
-        size=108717304
+        expected_device_version="2026.12.0-20261216T011108.9f892b2"
+        digest="db7b7b6091f3e003d7ca7baebb3426fe3a1d7b7106dab20045d6a17af8ac4c64"
+        size=108917586
         ;;
       amd64)
-        expected_device_version="2026.11.7-20261127T200549.3c400b3"
-        digest="d477abe6511f277d06a132da0e5145f7dcddfd85ee3d0a91ecd0f8f3fb6f0e6b"
-        size=108942096
+        expected_device_version="2026.12.0-20261216T011218.9f892b2"
+        digest="2995decd011dbfc4eed69d31a2017a6d2111522290db74e2d7a75bd89088fb18"
+        size=109140444
         ;;
     esac
     # Model the decoded index from the reviewed serving receipt, not from the pin.

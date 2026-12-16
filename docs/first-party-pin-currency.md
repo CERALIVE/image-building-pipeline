@@ -462,6 +462,24 @@ These dated publisher receipts are not an independent read of the live APT
 index. No package was installed, no image was built or published, and the
 combined runtime was not tested on hardware.
 
+## CeraUI and cerastream pin receipt 2026-12-16
+
+Both [CeraUI](https://github.com/CERALIVE/CeraUI/releases/tag/v2026.12.0)
+packages require `cerastream (>= 2026.12.0)` and `cerastream-ipc-1`.
+The [engine release](https://github.com/CERALIVE/cerastream/releases/tag/v2026.12.0)
+provides both. The downloaded release assets match their checksum files and
+the served SHA-256 values in the stable APT reindex logs for
+[CeraUI](https://github.com/CERALIVE/apt-worker/actions/runs/49691165585) and
+[cerastream](https://github.com/CERALIVE/apt-worker/actions/runs/49456584186).
+Both runs verified both index signatures. Sizes are release asset bytes.
+
+| Package | Arch | Debian version | Bytes | SHA-256 |
+|---|---|---|---:|---|
+| `ceralive-device` | arm64 | `2026.12.0-20261216T011108.9f892b2` | 108917586 | `db7b7b6091f3e003d7ca7baebb3426fe3a1d7b7106dab20045d6a17af8ac4c64` |
+| `ceralive-device` | amd64 | `2026.12.0-20261216T011218.9f892b2` | 109140444 | `2995decd011dbfc4eed69d31a2017a6d2111522290db74e2d7a75bd89088fb18` |
+| `cerastream` | arm64 | `2026.12.0` | 5813470 | `7b5be46d2bee56a22a08f96ee8b41db19eeec798de27277b51651c9eed8572bb` |
+| `cerastream` | amd64 | `2026.12.0` | 6334200 | `d0b7826fc784d0195fd72f142333f3fa8f024ea0dbfd3699973ecef1c635dddd` |
+
 ## Intentional rollback
 
 Edit `manifests/first-party-pin-overrides.json` in the **same reviewed PR** as
