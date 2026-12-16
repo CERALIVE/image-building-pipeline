@@ -190,7 +190,7 @@ that file is absent), so the image does not trust the approved signer.
 
 ## 2. Stage + activate on the board (REQUIRED)
 
-The pinned CeraUI v2026.12.0 manager discovers descriptors under
+The CeraUI add-on manager discovers descriptors under
 `/usr/share/ceralive/addons`. It rejects the repository Cog descriptor's
 `conditions` and `boardVariants` fields. Its URL resolver substitutes
 `{os_version}` but not `{board}`. This repository does not install

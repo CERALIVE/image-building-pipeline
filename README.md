@@ -876,8 +876,8 @@ architecture, `package[amd64]=version` and `package[arm64]=version` override tha
 generic entry. Resolution remains exact: the selected version is matched against
 the GPG-verified architecture index before its `.deb` is downloaded.
 
-The engine pin `cerastream=2026.12.0` meets CeraUI v2026.12.0's minimum
-engine version. The engine still provides
+The engine pin is `cerastream=2026.12.0`, the minimum version required by
+CeraUI v2026.12.0. The engine provides
 `cerastream-ipc-1` and depends on `gstreamer1.0-libuvcsrc`. The Rust sender is
 pinned to `srtla=4.3.0`; see the
 [December 5 pin receipt](docs/first-party-pin-currency.md#cerastream-and-srtla-pin-receipt-2026-12-05).
@@ -898,8 +898,9 @@ built, flashed or hardware-qualified.
 
 CeraUI is pinned to stable release v2026.12.0 (tag commit `9f892b2`) using its exact
 per-architecture Debian versions, `2026.12.0-20261216T011218.9f892b2` (amd64) and
-`2026.12.0-20261216T011108.9f892b2` (arm64). It retains the unified device update orchestrator.
-See the [CeraUI and cerastream pin receipt](docs/first-party-pin-currency.md#ceraui-and-cerastream-pin-receipt-2026-12-16).
+`2026.12.0-20261216T011108.9f892b2` (arm64). The
+[CeraUI and cerastream pin receipt](docs/first-party-pin-currency.md#ceraui-and-cerastream-pin-receipt-2026-12-16)
+compares the release assets with the stable APT publisher records.
 This pin update does not build or qualify an image, or authorize an OS release.
 Full override-free image boot, amd64 hardware and media
 qualification remain separate gates;
