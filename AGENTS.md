@@ -56,6 +56,7 @@ Keep [physical bench-label verification](docs/DEFERRED.md) item 12 open without 
 ## WHERE TO LOOK
 | Code path or task | Contract |
 |---|---|
+| Rock 5B+ Type-C recovery and active USB guard | [Rock camera recovery](docs/agents/key-facts.md#rock-camera-recovery) |
 | Before changing anything else here, open docs/agents/README.md and read the contract for the subsystem you touch | [Reference index](docs/agents/README.md) |
 | Repository scope and legacy context | [Overview (preamble)](docs/agents/overview.md) |
 | Role and ownership | [ROLE IN THE GROUP](docs/agents/role-in-the-group.md) |

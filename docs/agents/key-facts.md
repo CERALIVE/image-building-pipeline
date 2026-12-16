@@ -5983,13 +5983,33 @@ cycle when the back input is confirmed and no partner exists, at most
 (30 s) apart. Normal mode never cycles blind. Only two confirmed back-input
 samples permit correction. Never use a camera to power Rock or switch supplies.
 
+Before either a timer probe or a sink correction, check for a USB device under
+`/sys/devices/platform/fc000000.usb/xhci-hcd.*/usb*/`. On Rock the DJI receiver
+appeared as `usb9/9-1` before `port0-partner` appeared. A child on a nonzero
+port blocks the cycle without spending a try. Bus numbers can change. Neither
+a root hub interface (`9-0:1.0`) nor a device on another controller counts.
+
+The host can start before a child appears. Require `device` from
+`/sys/class/usb_role/fc000000.usb-role-switch/role` and no child both before
+and after a 500 ms wait. The switch showed `device` at idle even when Type-C
+still reported `host`. On one replug the policy reset xHCI 106 ms after it
+started. After restart, enumeration began about 251 ms later. Defer if the
+switch is unreadable or the IRQ total changes during the wait. This narrows
+the race but cannot make a sysfs check and a role write atomic.
+
 The port and partner add rules inspect current sysfs roles. A partner ends blind
 probing. TCPM does not expose `SNK_DEBOUNCED` in Rock's Type-C class. The timer
 compares the FUSB302 `fsc_interrupt_int_n` total in `/proc/interrupts` with
 the last partner or reset sample. Activity with no partner allows one more
 cycle, not a fresh series. After three tries, wait at least 60 s from the last
 try. Time alone earns no cycle. Pending interrupts coalesce during cooldown.
-With no counter, boot probes stay bounded. Never drain the TCPM debug log.
+An IRQ-gated retry needs two valid, equal counts and both USB checks to pass.
+An unreadable switch or incomplete sample leaves the edge pending. The next
+healthy tick can use it without another interrupt. A counter decrease at
+either reading sets a new baseline without cycling. Only a later increase
+can re-arm recovery. If both readings are absent, only bounded boot probes
+and attached sink corrections remain possible, still subject to both USB
+checks. Never drain the TCPM debug log.
 
 An IRQ can mean detach or noise, not necessarily a plug. Activity during
 the half-second reset settling window can coalesce with the reset itself.

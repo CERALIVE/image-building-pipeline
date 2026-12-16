@@ -1475,8 +1475,13 @@ inspects the port's current settled state and, when it has settled `power_role=s
 
 **Rock 5B+ exception [PARTIAL].** With confirmed back power only, the policy
 prefers source and can briefly request `port_type=source` then restore `dual`.
+It skips this cycle while the data port is starting as a host or has a USB
+device, even before the Type-C partner appears. A controller interrupt during
+the half-second check also defers the cycle.
 The timer tries up to three times at empty boot. Later controller activity
-can trigger another attempt if no partner appears. A quiet port stays quiet.
+can trigger another attempt if no partner appears. A temporary failure to
+read the switch or IRQ counter leaves that attempt pending. Time alone never
+refills the retry budget.
 See [limits and hardware checks](docs/agents/key-facts.md#rock-camera-recovery).
 
 > **The earlier `port_type=source` pin is retired, and it is not coming back.**
