@@ -57,6 +57,7 @@ Keep [physical bench-label verification](docs/DEFERRED.md) item 12 open without 
 | Code path or task | Contract |
 |---|---|
 | Hostname reconcile and Rock recheck logging | [Polling services](docs/agents/key-facts.md#polling-services); `tests/runtime-services.bats` |
+| CeraUI build stamps across OTA, APT and rollback | [Migration contract](docs/agents/key-facts.md); `tests/ceraui-build-stamps.test.sh` |
 | Rock 5B+ Type-C recovery and active USB guard | [Rock camera recovery](docs/agents/key-facts.md#rock-camera-recovery) |
 | Before changing anything else here, open docs/agents/README.md and read the contract for the subsystem you touch | [Reference index](docs/agents/README.md) |
 | Repository scope and legacy context | [Overview (preamble)](docs/agents/overview.md) |

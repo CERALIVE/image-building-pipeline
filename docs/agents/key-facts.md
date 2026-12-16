@@ -4415,17 +4415,22 @@ from (`package-version`). Each capture removes the old marker, then every old
 copy, and writes the new marker last, so a new marker only covers that capture's
 copies. Failures log a warning and the build goes on; a failed capture leaves no
 new marker, and if an old marker cannot be removed it stays and capture is
-skipped. `ceralive-migrate-data` links `/data/ceralive/{revision,version}` to the
-kept copies on every boot while the slot's installed `ceralive-device` is still
-that version. Both slots use the same link target, so otherwise (an in-place
-package upgrade) the links are removed, and each regular file is checked against
+skipped. On every boot `ceralive-migrate-data` checks `revision` and `version`
+independently. It links each name under `/data/ceralive` to its kept copy only
+if that copy exists and the slot's installed `ceralive-device` matches the marker.
+Both slots use the same link targets. For a missing copy or a package mismatch
+(such as an in-place upgrade), migration removes links into the stamp directory
+and checks regular files against
 the md5sums of the installed package instance (`dpkg-query --control-show
 ceralive-device md5sums`): the package's own file stays, a different one (a stale
 seed, another slot's upgrade) goes. A stale file with the same bytes stays, which
-is harmless. When dpkg cannot name one installed instance, or its md5sums have no
-single valid entry for the file, regular files are left alone and the row may
+is harmless. If a query fails, dpkg cannot name one installed instance, or its
+md5sums have no single valid entry for the exact path, regular files are left alone and the row may
 still show an older stamp. With that metadata present, the row shows the
 installed build or falls back to the dpkg version. The boot side is non-fatal.
+After rollback removes a stale revision, the next boot can try the legacy
+`revision` seed again. A failed revision copy warns and continues to `public`
+and stamp reconciliation. A failed JSON or `public` copy still stops migration.
 Limit: rolling back to an image without this change leaves the links dangling
 there (its seed loop keeps an existing link), and CeraUI falls back to the dpkg
 version.

@@ -1268,6 +1268,12 @@ at `images.ceralive.tv/channels/<channel>/<board>.json`; the signed metadata
 selects the immutable release bytes, not a guessed bundle URL. Legacy images
 without the required capabilities keep their restricted package-update path.
 
+On boot, Settings > Device Versions gets the CeraUI revision and version from the
+booted slot when its saved stamps match the installed package. After an APT
+upgrade or a partial capture, migration checks each remaining regular stamp
+against the installed package's checksums. Without usable checksums an old
+stamp can remain. See the [partition contract](docs/partition-contract.md).
+
 Boot health confirmation runs on every new kernel boot, including ordinary
 same-slot reboots. The persistent `.slot-marked-good` marker suppresses only
 repeat invocations within the boot whose ID it records. Old markers cannot

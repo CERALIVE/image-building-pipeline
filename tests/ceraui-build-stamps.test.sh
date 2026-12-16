@@ -14,7 +14,7 @@
 # together with the ceralive-device version they came from
 # (keep_ceraui_build_stamps, non-fatal, old copies cleared, marker written
 # last). On every boot ceralive-migrate-data links /data/ceralive/{revision,version}
-# to them while the slot's installed ceralive-device is still that version.
+# to each available copy while the installed ceralive-device is that version.
 # Otherwise (in-place package upgrade) links to the kept stamps are removed, and
 # regular files are kept or removed by the md5sums dpkg-query reports for the
 # installed instance; without one valid entry, or when dpkg cannot name the
@@ -52,9 +52,11 @@ printf '%s\n' "$*" >>"${STUB_DPKG_LOG:-/dev/null}"
 # --control-show: the md5sums of the installed instance, as dpkg resolves it.
 if [[ " $* " == *" --control-show ceralive-device md5sums "* ]]; then
   [[ -f "${STUB_MD5SUMS:-}" ]] || exit 2
-  exec cat "${STUB_MD5SUMS}"
+  cat "${STUB_MD5SUMS}" || exit 2
+  exit "${STUB_SUMS_RC:-0}"
 fi
 printf '%s' "${STUB_DPKG_VERSION}"
+exit "${STUB_VERSION_RC:-0}"
 STUB
 chmod +x "${TMP}/bin/dpkg-query"
 
@@ -156,16 +158,26 @@ echo "ceraui-build-stamps: A7 a reused directory keeps only this capture's copie
 # ---------------------------------------------------------------------------
 # Part B — the migrate-data block
 # ---------------------------------------------------------------------------
-block="$(awk '
-  index($0, "CERAUI_STAMPS=/usr/libexec/ceralive/ceraui-stamps") { f=1 }
-  f { print }
-  f && $0 ~ /^fi$/ { exit }
+# Extract both snippets only from the generated script. Materialize it first:
+# a short-circuiting grep reader can give the writer SIGPIPE under pipefail.
+migration="$(awk '
+  /^[[:space:]]*cat[[:space:]]*>>[[:space:]]*\/usr\/local\/sbin\/ceralive-migrate-data[[:space:]]*<<[[:space:]]*[\047"]EOF[\047"]$/ { on=1; next }
+  on && /^EOF$/ { exit }
+  on
 ' "${PERSISTENCE}")"
-[[ -n "${block}" ]] || fail "could not extract the CeraUI stamp block from ${PERSISTENCE}"
-# It must sit in the generated ceralive-migrate-data, not around it.
-awk '/cat >>\/usr\/local\/sbin\/ceralive-migrate-data <<.EOF./{on=1; next} on && /^EOF$/{exit} on' "${PERSISTENCE}" \
-  | grep -Fq 'CERAUI_STAMPS=/usr/libexec/ceralive/ceraui-stamps' \
-  || fail "the stamp block is not part of the generated ceralive-migrate-data"
+[[ -n "${migration}" ]] || fail "could not extract the generated ceralive-migrate-data body"
+seed="$(awk '
+  /^if[[:space:]]/ && /WORKDIR/ && /mountpoint/ { f=1 }
+  f { print }
+  f && /^fi$/ { exit }
+' <<<"${migration}")"
+[[ -n "${seed}" ]] || fail "could not extract the WORKDIR seed loop"
+block="$(awk '
+  /^CERAUI_STAMPS=/ { f=1 }
+  f { print }
+  f && /^done$/ { complete=1; exit }
+  END { if (!complete) exit 1 }
+' <<<"${migration}")" || fail "missing CeraUI stamp block in ceralive-migrate-data"
 
 run_block() { # $1=box [env...]
   local box="$1"; shift
@@ -174,7 +186,14 @@ run_block() { # $1=box [env...]
     echo 'set -euo pipefail'
     echo 'log() { :; }'
     printf 'DATA=%q\n' "${box}/data"
-    printf '%s\n' "${block/CERAUI_STAMPS=\/usr\/libexec\/ceralive\/ceraui-stamps/CERAUI_STAMPS=${box}/${STAMPS_REL}}"
+    printf 'WORKDIR=%q\n' "${box}/opt/ceralive"
+    echo 'mountpoint() { return 1; }'
+    printf '%s\n' "${seed}"
+    # Check the real assignment before redirecting it into the fixture.
+    printf '%s\n' "${block%%$'\n'*}"
+    printf '[[ "$CERAUI_STAMPS" == %q ]] || exit 1\n' "/${STAMPS_REL}"
+    printf 'CERAUI_STAMPS=%q\n' "${box}/${STAMPS_REL}"
+    printf '%s\n' "${block#*$'\n'}"
   } >"${runner}"
   env PATH="${TMP}/bin:${PATH}" STUB_MD5SUMS="${box}/dpkg-info/ceralive-device.md5sums" "$@" bash "${runner}"
 }
@@ -280,6 +299,11 @@ run_block "${B7}" STUB_DPKG_VERSION="${PKG4}" || fail "B7: an unlinkable entry s
 [[ ! -e "${B7}/data/ceralive/revision.stamp-link" && ! -L "${B7}/data/ceralive/revision.stamp-link" ]] \
   || fail "B7: a temporary link was left behind"
 [[ -L "${B7}/data/ceralive/version" ]] || fail "B7: one failing stamp stopped the other"
+B7b="${TMP}/b7b"; new_box "${B7b}"
+mkdir "${B7b}/data/ceralive/revision.stamp-link"
+run_block "${B7b}" STUB_DPKG_VERSION="${PKG4}"
+[[ -d "${B7b}/data/ceralive/revision.stamp-link" && ! -e "${B7b}/data/ceralive/revision" &&
+   -L "${B7b}/data/ceralive/version" ]] || fail "B7: temporary directory moved into the revision path"
 echo "ceraui-build-stamps: B7 a failure is non-fatal OK"
 
 # B8: two slots on one /data. Both slots keep their stamps at the same path, so
@@ -299,6 +323,9 @@ PKG5=2026.11.5-20261201T100000.5555555
 PKG6=2026.11.6-20261210T100000.6666666
 PKG7=2026.11.7-20261220T100000.7777777
 B8="${TMP}/b8"; new_box "${B8}"
+# The image's revision is still under the bind after APT writes through it.
+mkdir -p "${B8}/opt/ceralive"
+printf '4444444\n' >"${B8}/opt/ceralive/revision"
 # Slot A runs the image with CeraUI 4.
 run_block "${B8}" STUB_DPKG_VERSION="${PKG4}"
 [[ "$(reads "${B8}")" == '4444444|2026.11.4' ]] || fail "B8 step 1: slot A reads $(reads "${B8}")"
@@ -311,11 +338,13 @@ run_block "${B8}" STUB_DPKG_VERSION="${PKG5}"
 [[ "$(reads "${B8}")" == '5555555|2026.11.5' ]] || fail "B8 step 2: upgraded slot A reads $(reads "${B8}")"
 # OTA to slot B, whose image carries CeraUI 6.
 slot_stamps "${B8}" 6666666 2026.11.6 "${PKG6}"; pkg_sums "${B8}" 6666666 2026.11.6
+printf '6666666\n' >"${B8}/opt/ceralive/revision"
 run_block "${B8}" STUB_DPKG_VERSION="${PKG6}"
 [[ "$(reads "${B8}")" == '6666666|2026.11.6' ]] || fail "B8 step 3: slot B reads $(reads "${B8}")"
 # Rollback to slot A: its image kept CeraUI 4, but CeraUI 5 is installed. The
 # links must not name 4 (nor 6); with no stamps CeraUI shows the dpkg version.
 slot_stamps "${B8}" 4444444 2026.11.4 "${PKG4}"; pkg_sums "${B8}" 5555555 2026.11.5
+printf '4444444\n' >"${B8}/opt/ceralive/revision"
 run_block "${B8}" STUB_DPKG_VERSION="${PKG5}"
 [[ "$(reads "${B8}")" == '-|-' ]] || fail "B8 step 4: rolled-back slot A reads $(reads "${B8}") with ${PKG5} installed"
 [[ ! -L "${B8}/data/ceralive/revision" && ! -L "${B8}/data/ceralive/version" ]] \
@@ -324,6 +353,35 @@ run_block "${B8}" STUB_DPKG_VERSION="${PKG5}"
 run_block "${B8}" STUB_DPKG_VERSION="${PKG5}"
 [[ "$(reads "${B8}")" == '-|-' ]] || fail "B8 step 5: reboot after rollback reads $(reads "${B8}")"
 echo "ceraui-build-stamps: B8 upgrade, OTA, rollback never names another build OK"
+
+# After rollback removes the stale revision, the next boot tries to seed it
+# again. Only that optional copy may fail without aborting migration.
+cat >"${TMP}/bin/cp" <<'STUB'
+#!/usr/bin/env bash
+if [[ -n "${FAIL_SEED:-}" && "${@: -1}" == "${FAIL_SEED}" ]]; then
+  printf '%s\n' "${FAIL_SEED}" >"${FAIL_SEED}.attempt"
+  exit 73
+fi
+exec /bin/cp "$@"
+STUB
+chmod +x "${TMP}/bin/cp"
+for required in setup.json public; do
+  box="${TMP}/required-${required}"; new_box "${box}"
+  mkdir -p "${box}/opt/ceralive"
+  printf '{}\n' >"${box}/opt/ceralive/setup.json"
+  ln -s /var/www/ceralive "${box}/opt/ceralive/public"
+  rc=0
+  run_block "${box}" STUB_DPKG_VERSION="${PKG4}" FAIL_SEED="${box}/data/ceralive/${required}" || rc=$?
+  [[ "${rc}" == 73 ]] || fail "B8: ${required} seed failure returned ${rc}, expected 73"
+done
+ln -s /var/www/ceralive "${B8}/opt/ceralive/public"
+printf '2026.11.4\n' >"${B8}/data/ceralive/version"
+run_block "${B8}" STUB_DPKG_VERSION="${PKG5}" FAIL_SEED="${B8}/data/ceralive/revision" \
+  || fail "B8: revision seed failure stopped rollback migration (rc=$?)"
+[[ -f "${B8}/data/ceralive/revision.attempt" ]] || fail "B8: did not exercise revision copy failure"
+[[ -L "${B8}/data/ceralive/public" && "$(reads "${B8}")" == '-|-' ]] \
+  || fail "B8: revision failure skipped public seeding or stale version cleanup"
+echo "ceraui-build-stamps: B8 only revision seed failure is non-fatal OK"
 
 # B9: the other slot's in-place upgrade wrote files; after switching to a slot
 # whose own package was also upgraded, they are not this slot's: removed.
@@ -387,23 +445,71 @@ printf 'not-a-digest  opt/ceralive/revision\n' >"${B12}/dpkg-info/ceralive-devic
 run_block "${B12}" STUB_DPKG_VERSION="${PKG5}"
 [[ "$(reads "${B12}")" == '3333333|2026.11.5' ]] || fail "B12: an invalid digest removed a file: $(reads "${B12}")"
 d="$(printf 'x\n' | md5sum | awk '{print $1}')"
+printf '%s  opt/ceralive/revision backup\n' "$d" >"${B12}/dpkg-info/ceralive-device.md5sums"
+run_block "${B12}" STUB_DPKG_VERSION="${PKG5}"
+[[ "$(reads "${B12}")" == '3333333|2026.11.5' ]] || fail "B12: a longer filename decided revision"
 printf '%s  opt/ceralive/revision\n%s  opt/ceralive/revision\n' "$d" "$d" >"${B12}/dpkg-info/ceralive-device.md5sums"
 run_block "${B12}" STUB_DPKG_VERSION="${PKG5}"
 [[ "$(reads "${B12}")" == '3333333|2026.11.5' ]] || fail "B12: a duplicated entry removed a file: $(reads "${B12}")"
 echo "ceraui-build-stamps: B12 only one valid entry of the installed instance decides OK"
 
+# B13: APT left two regular files on shared data. An OTA image kept only
+# one stamp. Check the other independently, including the matching-file case.
+for kept in revision version; do
+  box="${TMP}/partial-${kept}"
+  new_box "${box}"
+  mkdir -p "${box}/opt/ceralive"
+  cp "${box}/${STAMPS_REL}/${kept}" "${box}/opt/ceralive/"
+  run_keep "${box}" STUB_DPKG_VERSION="${PKG4}"
+  printf '5555555\n' >"${box}/data/ceralive/revision"
+  printf '2026.11.5\n' >"${box}/data/ceralive/version"
+  if [[ "${kept}" == revision ]]; then
+    other=version matching=2026.11.4 expected='4444444|-'
+  else
+    other=revision matching=4444444 expected='-|2026.11.4'
+  fi
+  run_block "${box}" STUB_DPKG_VERSION="${PKG4}"
+  [[ -L "${box}/data/ceralive/${kept}" && "$(reads "${box}")" == "${expected}" ]] \
+    || fail "B13: ${kept}-only capture reads $(reads "${box}"), expected ${expected}"
+  printf '%s\n' "${matching}" >"${box}/data/ceralive/${other}"
+  run_block "${box}" STUB_DPKG_VERSION="${PKG4}"
+  [[ ! -L "${box}/data/ceralive/${other}" && "$(reads "${box}")" == '4444444|2026.11.4' ]] \
+    || fail "B13: ${kept}-only capture lost the package's ${other}"
+  rm "${box}/data/ceralive/${other}"
+  ln -s "${box}/${STAMPS_REL}/${other}" "${box}/data/ceralive/${other}"
+  run_block "${box}" STUB_DPKG_VERSION="${PKG4}"
+  [[ ! -L "${box}/data/ceralive/${other}" ]] || fail "B13: dangling ${other} link survived"
+done
+echo "ceraui-build-stamps: B13 partial OTA capture reconciles each stamp independently OK"
+
+# A failed query may have produced output before failing. Neither that version
+# nor that checksum authorizes replacing an existing regular file.
+B14="${TMP}/b14"; new_box "${B14}"
+printf '5555555\n' >"${B14}/data/ceralive/revision"
+run_block "${B14}" STUB_DPKG_VERSION="${PKG4}" STUB_VERSION_RC=1
+[[ "$(reads "${B14}")" == '5555555|-' ]] || fail "B14: failed version query authorized image stamps"
+run_block "${B14}" STUB_DPKG_VERSION="${PKG5}" STUB_SUMS_RC=2
+[[ "$(reads "${B14}")" == '5555555|-' ]] || fail "B14: failed checksum query removed a stamp"
+echo "ceraui-build-stamps: B14 failed queries cannot authorize changes to regular files OK"
+
 # ---------------------------------------------------------------------------
 # Part C — both halves agree
 # ---------------------------------------------------------------------------
-grep -Fq "CERAUI_BUILD_STAMPS_DIR=\"/${STAMPS_REL}\"" "${APP_POSTINST}" \
-  || fail "C: the app layer no longer keeps stamps in /${STAMPS_REL}"
-grep -Fxq 'CERAUI_BUILD_STAMPS=(revision version)' "${APP_POSTINST}" \
-  || fail "C: the app layer's stamp list changed; update the migrate-data loop with it"
-grep -Fq 'for name in revision version; do' <<<"${block}" \
+# Check the evaluated settings and Bash's parsed main without running the chroot.
+app_main="$(bash -c '
+  source "$1"
+  [[ "$CERAUI_BUILD_STAMPS_DIR" == "$2" ]] || exit 1
+  [[ ${#CERAUI_BUILD_STAMPS[@]} == 2 && ${CERAUI_BUILD_STAMPS[0]} == revision &&
+     ${CERAUI_BUILD_STAMPS[1]} == version ]] || exit 1
+  declare -f main
+' _ "${APP_POSTINST}" "/${STAMPS_REL}")" || fail "C: wrong app stamp directory, stamp list or missing main"
+grep -Eq '^[[:blank:]]*for +[[:alnum:]_]+ +in +revision +version *; *do([[:blank:]]|$)' <<<"${block}" \
   || fail "C: the migrate-data loop no longer links revision and version"
-awk '/^main\(\) \{/{m=1} m && /install_first_party_apps$/{getline; print; exit}' "${APP_POSTINST}" \
-  | grep -Fq 'keep_ceraui_build_stamps' \
-  || fail "C: main() no longer keeps the stamps right after installing the first-party apps"
+awk '
+  after_install { capture=($1 == "keep_ceraui_build_stamps"); exit }
+  $1 == "install_first_party_apps;" { after_install=1 }
+  END { if (!capture) exit 1 }
+' <<<"${app_main}" || fail "C: main() no longer keeps the stamps right after installing the first-party apps"
 echo "ceraui-build-stamps: C both halves agree OK"
 
 echo "ceraui-build-stamps regression: PASS"
