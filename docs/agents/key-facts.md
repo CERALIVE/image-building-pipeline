@@ -5972,6 +5972,18 @@ protocol-level throughout — VBUS enabled, PD contract accepted to `SRC_READY`,
 regulator enabled — and `tcpm-source-psy-*/online` reads `0` while sourcing and is
 never asserted as sourcing proof.
 
+### Polling services
+
+**[PARTIAL: host fixtures].** Only the periodic hostname reconcile and
+Rock Type-C recheck services cap logging at notice and default untagged
+output to notice. Keep failures visible and leave boot units uncapped.
+The hostname helper records registration deferrals in
+`/run/ceralive-hostname/registering-since` under the hostname lock.
+Warn once after 300 seconds. Before that warning, a missing or invalid
+clock gets one notice and timing restarts on recovery. After the warning,
+retain `reported` through clock failures so going offline or observing
+a non-registering state still logs the end of the deferral.
+
 ### Rock camera recovery
 
 **Rock 5B+, back power confirmed [PARTIAL].** A camera

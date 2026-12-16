@@ -1384,6 +1384,12 @@ claims the same candidate when a link appears. An unreachable hawkBit enrollment
 endpoint likewise returns success, leaves a mode-0600 pending marker, and retries
 every 30 seconds without putting the system into `degraded`.
 
+The hostname reconcile and Rock USB-C recheck timers filter routine info
+messages. Decisions and failures remain visible. If Avahi keeps registering
+for 300 seconds, reconciliation logs one warning and a notice when the
+deferral ends. If uptime is unavailable before the warning, it logs one
+notice and starts timing when the clock returns.
+
 The x86 QEMU acceptance engine requires `systemctl is-system-running` to equal
 `running`; a synthetic `degraded` transcript must fail. Follow-up unit ordering in
 the sibling repos is recorded, not edited here: cerastream expects
