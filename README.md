@@ -1498,9 +1498,11 @@ the half-second check also defers the cycle.
 The timer tries up to three times at empty boot. Later controller activity
 can trigger another attempt if no partner appears. A temporary failure to
 read the switch or IRQ counter leaves that attempt pending. Time alone never
-refills the retry budget. A failed correction applies only to that attachment.
+refills the retry budget. A failed empty probe does not suppress charging
+for a camera plugged in while the probe settles.
 For up to a minute the timer can finish a deferred host request on rear power.
-It can also restore dual role after an interrupted correction.
+If a correction is interrupted, the next activation restores dual role
+even when rear power is gone or USB is active.
 See [limits and hardware checks](docs/agents/key-facts.md#rock-camera-recovery).
 
 > **The earlier `port_type=source` pin is retired, and it is not coming back.**

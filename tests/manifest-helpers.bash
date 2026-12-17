@@ -1102,7 +1102,24 @@ typec_rock_fixture() {
 # detach and ADC changes, which regular files cannot produce themselves.
 run_typec_rock() {
   bash -c '
+    peer="$CERALIVE_TYPEC_CLASS_DIR/port0-partner"
+    switch="$CERALIVE_TYPEC_CLASS_DIR/../usb_role/fc000000.usb-role-switch/role"
+    # Advance the real policy deadlines, with one add inside the requested wait.
     sleep() {
+      case "${TYPEC_DURING:-}:$1" in
+        adc:0.1|retry:1|settle:0.25)
+          if [[ ! -e "$CERALIVE_TYPEC_IIO_DIR/added" ]]; then
+            if [[ -d "$peer" ]]; then mv "$peer" "$peer-old"; fi
+            mkdir -p "$peer/identity"
+            echo 0x22222222 >"$peer/identity/id_header"
+            touch "$CERALIVE_TYPEC_IIO_DIR/added"
+          fi ;;
+        veto:0.1)
+          if [[ -e "$CERALIVE_TYPEC_RUN_DIR/restore" ]]; then rm -f "$switch"; fi ;;
+      esac
+      if [[ -n "${TYPEC_DURING:-}" && ( "$1" == 1 || "$1" == 0.25 ) ]]; then
+        SECONDS=$((SECONDS + 1))
+      fi
       if [[ "$1" == 0.5 ]]; then
         case "${TYPEC_TEST_ATTACH:-}" in
           power-loss) echo 3 >"$CERALIVE_TYPEC_IIO_DIR/iio:device7/in_voltage6_raw" ;;
@@ -1140,7 +1157,7 @@ run_typec_rock() {
           if [[ "$2" == source ]]; then
             case "${TYPEC_TEST_SOURCE:-}" in
               reject) echo dual >"$target"; return 1 ;;
-              interrupt) builtin printf "$@"; exit 77 ;;
+              interrupt) echo host >"$switch"; builtin printf "$@"; exit 77 ;;
               power-loss) echo 3 >"$CERALIVE_TYPEC_IIO_DIR/iio:device7/in_voltage6_raw" ;;
             esac
           fi
@@ -1190,6 +1207,14 @@ run_typec_rock() {
         command cat "$@"
       fi
     }
+    # Keep wall time and mtimes aligned with uptime if wall-clock logic returns.
+    if [[ -n "${TYPEC_WALL:-}" ]]; then
+      date() { echo "$TYPEC_WALL"; }
+      touch() { command touch -d "@$TYPEC_WALL" "$@"; }
+    fi
+    if [[ -n "${TYPEC_LOCK_BUSY:-}" ]]; then
+      flock() { command flock -n "${@: -1}"; }
+    fi
     source "$1"
   ' bash "$PIPELINE_DIR/mkosi/runtime/ceralive-typec-policy.sh"
 }

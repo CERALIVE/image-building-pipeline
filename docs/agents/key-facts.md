@@ -5891,7 +5891,8 @@ systemd oneshot installed by `postinst-lib.sh::setup_typec_policy` (called from
 `ceralive-typec-policy.service`, and `99-ceralive-typec-policy.rules`. It inspects
 the port's CURRENT settled state and, when the port has settled `power_role=sink`
 AND `data_role=device`, requests a bounded (≤2 attempt) **DR_SWAP** to `host`. That
-is the whole generic write surface. Rock also installs the recheck service and timer.
+is the whole generic write surface. The recheck service and timer are installed
+on all boards but run only on Rock.
 
 - **`port_type` normally stays dual.** Only a rear-powered Rock may briefly
   select source and then restore dual. See [Rock camera recovery](#rock-camera-recovery).
@@ -6022,19 +6023,28 @@ cycle when the back input is confirmed and no partner exists, at most
 (30 s) apart. Normal mode never cycles blind. Only two confirmed back-input
 samples permit correction. Never use a camera to power Rock or switch supplies.
 
-Both Rock units hold the same lock through the last write. A failed cycle
-suppresses only the registered sysfs partner, never an empty port. Uptime
-spaces attached corrections by 10 s. Three unsuccessful attached attempts
-across replacements impose a five-minute cooldown. Only 60 s of the same
-partner resets the separate blind budget. A late IRQ never refills it.
+Both Rock units hold the same lock through the last write. A blind probe
+cannot mark a sink that arrives during settlement as failed. An attached
+failure suppresses that sysfs registration. Uptime spaces corrections for
+the same peer by 10 s. Three failures impose a five-minute cooldown for
+that peer. A nonzero PD identity header groups repeated registrations;
+without one, use the sysfs generation. Headers are not serial numbers.
+Only 60 s of the same registration resets the separate blind budget.
+A late IRQ never refills it. Spend it only after the final safety checks.
 
-The timer may finish a normal host request for that attachment within 60 s
-on confirmed rear power. Each request allows two writes total, with fresh
-partner, role and USB checks. On front or uncertain power only normal mode
-may request host. Neither mode writes `power_role`. A pending restoration
-precedes both budgets: after interruption, allow up to three powered, idle
-activations to repair source-only state. Repeated errors are limited to one
-per diagnostic per five minutes. Switch loss and recovery log on transition.
+Normal mode checks the current partner after sampling power and again before
+host work because systemd can coalesce adds. A lock timeout queues the add
+separately from the lock holder's work. On confirmed rear power the timer
+may finish a pending request within 60 s. Each request allows two writes,
+with fresh partner, role and USB checks. On front or uncertain power only
+normal mode may request host, with one extra quiet check after a deferral.
+Neither mode writes `power_role`. Only repeated source preference errors
+and swap refusals are throttled. Switch loss and recovery log on transition.
+
+Write `dual` immediately after `source`, without another ADC wait. If interrupted,
+repair source-only state under the lock before power or USB checks. In v7.2
+TCPM, restoring dual does not reset a connected port. A disconnected port
+resumes toggling. This exception does not authorize a new source cycle.
 
 Before either a timer probe or a sink correction, check for a USB device under
 `/sys/devices/platform/fc000000.usb/xhci-hcd.*/usb*/`. On Rock the DJI receiver
