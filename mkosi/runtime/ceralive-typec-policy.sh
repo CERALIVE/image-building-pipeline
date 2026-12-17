@@ -272,8 +272,8 @@ rock_presence() {
   fi
 }
 
-# A blind cycle owns no attachment. For an attached cycle, only attribute
-# failure to the original registration or a reset rebind, never a late arrival.
+# A blind cycle owns no attachment. An attached reset can re-register its
+# partner late with no identity. Treat that as a rebind unless proven otherwise.
 rock_settle() {
   local deadline=$((SECONDS + WAIT_SECONDS)) current header
   local settled_power="${CERALIVE_TYPEC_SETTLED_POWER_ROLE:-${POWER_ROLE}}"
@@ -282,7 +282,7 @@ rock_settle() {
     if [[ -e "$PARTNER_DIR" && -r "$settled_power" &&
           "$(active_role "$settled_power")" == source ]]; then
       rock_settled_source=1
-      if [[ -n "$partner" ]]; then printf '%s 0 %s\n' "$now" "$3" >"$RUN_DIR/corrected"; fi
+      if [[ -n "$partner" ]]; then printf '%s 0 %s\n' "$now" "$2" >"$RUN_DIR/corrected"; fi
       return 0
     fi
     (( SECONDS < deadline )) || break
@@ -290,9 +290,9 @@ rock_settle() {
   done
   [[ -n "$partner" ]] || return 0
   current="$(generation)" || return 0
-  header="$(pd_header)"
   if [[ "$current" != "$partner" ]]; then
-    if [[ "$header" != "$1" || ( "$header" == unknown && "$current" != "$2" ) ]]; then
+    header="$(pd_header)"
+    if [[ "$1" != unknown && "$header" != unknown && "$header" != "$1" ]]; then
       log "INFO: partner changed during correction; dropping previous host request"
       pending=0
       rm -f "$RUN_DIR/request"
@@ -322,7 +322,7 @@ attached_budget() {
 
 rock_back_power_correction() {
   local decision previous="" retry deadline
-  local original_port_type header rebound key=""
+  local original_port_type header key=""
   local blind=0 tries=0 last=0 irq seen="" restore_failed=0 failures=0
   retry="${CERALIVE_TYPEC_ADC_RETRY:-15}"
   [[ "${MODE}" != recheck ]] || retry=0
@@ -508,7 +508,6 @@ rock_back_power_correction() {
     fi
   fi
   if (( ! restore_failed )); then rm -f "$RUN_DIR/restore"; fi
-  rebound="$(generation)"
 
   if [[ -e "${RUN_DIR}/irq" ]] || (( tries + 1 >= NOPARTNER_MAX )); then
     # Let the controller restart toggling, then listen again even during
@@ -521,7 +520,7 @@ rock_back_power_correction() {
   fi
   (( restore_failed == 0 )) || return 1
 
-  rock_settle "$header" "$rebound" "$key"
+  rock_settle "$header" "$key"
 }
 
 # Check the board before creating state or opening a lock: non-Rock runs retain

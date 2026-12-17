@@ -1155,7 +1155,7 @@ EOF
   done
 }
 
-@test "typec review: temporary sysfs write faults cannot permanently block dual repair" {
+@test "typec policy: dual repair resumes after temporary sysfs write faults" {
   local root="$BATS_TEST_TMPDIR/rock"
   typec_rock_fixture "$root"
   printf '[sink] source dual\n' >"$root/typec/port0/port_type"
@@ -1346,7 +1346,7 @@ rock_tick() {
   [ "$status" -eq 0 ]
 }
 
-@test "typec review: a sink arriving during blind settlement still gets one attached cycle" {
+@test "typec lifecycle: a sink arriving during blind settlement still gets one attached cycle" {
   local root="$BATS_TEST_TMPDIR/rock"
   typec_rock_fixture "$root"
   rmdir "$root/typec/port0-partner"
@@ -1359,7 +1359,7 @@ rock_tick() {
   [ "$(cat "$root/iio/swaps")" = host ]
 }
 
-@test "typec review: a different PD peer arriving in settlement inherits neither failure nor timer swap" {
+@test "typec lifecycle: a different PD peer arriving in settlement inherits neither failure nor timer swap" {
   local root="$BATS_TEST_TMPDIR/rock"
   typec_rock_fixture "$root"
   mkdir "$root/typec/port0-partner/identity"
@@ -1376,7 +1376,7 @@ rock_tick() {
   [ "$(cat "$root/iio/swaps")" = host ]
 }
 
-@test "typec review: one normal activation handles coalesced adds during ADC and unknown retries" {
+@test "typec lifecycle: one normal activation handles coalesced adds during ADC and unknown retries" {
   local root value
   for value in 3 910 unknown; do
     root="$BATS_TEST_TMPDIR/$value"
@@ -1399,7 +1399,7 @@ rock_tick() {
   done
 }
 
-@test "typec review: front power gets one more quiet check after transient activity" {
+@test "typec policy: front power gets one more quiet check after transient activity" {
   local root="$BATS_TEST_TMPDIR/rock"
   typec_rock_fixture "$root"
   echo 3 >"$root/iio/iio:device7/in_voltage6_raw"
@@ -1457,14 +1457,43 @@ rock_tick() {
   done
 }
 
+@test "typec lifecycle: a delayed headerless sink rebind stops after one source write" {
+  local root="$BATS_TEST_TMPDIR/rock"
+  typec_rock_fixture "$root"
+  export TYPEC_DURING=rebind CERALIVE_TYPEC_WAIT=10 TYPEC_TEST_SWAP=reject
+  rock_tick 100 1
+  [ -d "$root/typec/port0-partner" ]
+  [ ! -e "$root/typec/port0-partner/identity/id_header" ]
+  rock_tick 111 2 normal
+  rock_tick 122 3
+  rock_tick 133 4
+  run grep -c '^source$' "$root/iio/writes"
+  [ "$output" = 1 ]
+  [ "$(cat "$root/iio/writes")" = $'source\ndual' ]
+}
+
 @test "typec lifecycle: cycle re-registration preserves a host request until the switch returns" {
   local root="$BATS_TEST_TMPDIR/rock"
   typec_rock_fixture "$root"
-  export TYPEC_TEST_SOURCE=rebind
+  export TYPEC_DURING=rebind-offline CERALIVE_TYPEC_WAIT=10
   rock_tick 100 1 normal
   [ ! -e "$root/iio/swaps" ]
   echo device >"$root/usb_role/fc000000.usb-role-switch/role"
-  rock_tick 110 2
+  rock_tick 111 2
+  [ "$(cat "$root/iio/swaps")" = host ]
+  [ "$(cat "$root/iio/writes")" = $'source\ndual' ]
+}
+
+@test "typec lifecycle: timer carries a deferred host request through a delayed headerless rebind" {
+  local root="$BATS_TEST_TMPDIR/rock"
+  typec_rock_fixture "$root"
+  export TYPEC_TEST_ATTACH=irq
+  rock_tick 100 1 normal
+  [ ! -e "$root/iio/swaps" ]
+  unset TYPEC_TEST_ATTACH
+  export TYPEC_DURING=rebind CERALIVE_TYPEC_WAIT=10
+  rock_tick 111 2
+  rock_tick 122 3
   [ "$(cat "$root/iio/swaps")" = host ]
   [ "$(cat "$root/iio/writes")" = $'source\ndual' ]
 }
@@ -1497,7 +1526,6 @@ rock_tick() {
   rock_tick 111 4
   rock_tick 180 5
   rock_tick 300 10
-  echo "source writes: $(grep -c '^source$' "$root/iio/writes")"
   [ "$(cat "$root/iio/writes")" = source ]
 }
 
@@ -1512,7 +1540,6 @@ rock_tick() {
     rock_tick "$((n+10))" "$((n+1))" normal
     mkdir "$root/typec/port0-partner"
   done
-  echo "source writes: $(grep -c '^source$' "$root/iio/writes")"
   [ "$(cat "$root/iio/writes")" = $'source\ndual\nsource\ndual\nsource\ndual' ]
   mkdir "$root/typec/port0-partner/identity"
   echo 0x11111111 >"$root/typec/port0-partner/identity/id_header"
@@ -1522,7 +1549,7 @@ rock_tick() {
   [ "$(grep -c '^source$' "$root/iio/writes")" -eq 4 ]
 }
 
-@test "typec review: three charger failures do not put the next camera on cooldown" {
+@test "typec lifecycle: three charger failures do not put the next camera on cooldown" {
   local root="$BATS_TEST_TMPDIR/rock" n
   typec_rock_fixture "$root"
   for n in 100 120 140; do
@@ -1539,7 +1566,7 @@ rock_tick() {
   [ "$(cat "$root/iio/swaps")" = host ]
 }
 
-@test "typec review: final switch veto preserves the same late IRQ and spends no cycle" {
+@test "typec policy: final switch veto preserves the same late IRQ and spends no cycle" {
   local root="$BATS_TEST_TMPDIR/rock"
   rock_exhaust_boot
   export TYPEC_DURING=veto
@@ -1552,7 +1579,7 @@ rock_tick() {
   [ "$(grep -c '^source$' "$root/iio/writes")" -eq 4 ]
 }
 
-@test "typec review: timed-out normal lock hands off without writing through contention" {
+@test "typec lifecycle: timed-out normal lock hands off without writing through contention" {
   local root="$BATS_TEST_TMPDIR/rock" lock
   typec_rock_fixture "$root"
   mkdir "$root/run"
@@ -1611,7 +1638,7 @@ rock_tick() {
   done
 }
 
-@test "typec review: interrupted source is restored even on active host without rear power" {
+@test "typec policy: interrupted source is restored even on active host without rear power" {
   local root="$BATS_TEST_TMPDIR/rock"
   typec_rock_fixture "$root"
   export TYPEC_TEST_SOURCE=interrupt CERALIVE_TYPEC_MODE=recheck
@@ -1630,7 +1657,7 @@ rock_tick() {
   [ "$(cat "$root/typec/port0/port_type")" = dual ]
 }
 
-@test "typec review: rear loss after source never delays dual" {
+@test "typec policy: rear loss after source never delays dual" {
   local root="$BATS_TEST_TMPDIR/rock"
   typec_rock_fixture "$root"
   export TYPEC_TEST_SOURCE=power-loss

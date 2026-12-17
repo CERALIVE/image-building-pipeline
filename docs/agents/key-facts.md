@@ -6025,10 +6025,15 @@ samples permit correction. Never use a camera to power Rock or switch supplies.
 
 Both Rock units hold the same lock through the last write. A blind probe
 cannot mark a sink that arrives during settlement as failed. An attached
-failure suppresses that sysfs registration. Uptime spaces corrections for
-the same peer by 10 s. Three failures impose a five-minute cooldown for
-that peer. A nonzero PD identity header groups repeated registrations;
-without one, use the sysfs generation. Headers are not serial numbers.
+failure suppresses the registration that returns during the reset unless
+both PD identity headers are nonzero and differ. An ambiguous replacement
+within that window may therefore need a replug for charging.
+
+The last correction receipt spaces attempts for the same peer by 10 s and
+imposes a five-minute cooldown after three failures. A nonzero PD header
+groups consecutive reattachments of a flapping charger; without one, use
+the sysfs generation. Headers are not serial numbers. Correcting another
+peer replaces the receipt.
 Only 60 s of the same registration resets the separate blind budget.
 A late IRQ never refills it. Spend it only after the final safety checks.
 

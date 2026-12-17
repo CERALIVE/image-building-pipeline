@@ -1107,6 +1107,12 @@ run_typec_rock() {
     # Advance the real policy deadlines, with one add inside the requested wait.
     sleep() {
       case "${TYPEC_DURING:-}:$1" in
+        rebind:0.25|rebind-offline:0.25)
+          # TCPM registers a fresh partner only after reset and negotiation.
+          if [[ ! -d "$peer" ]]; then
+            mkdir "$peer"
+            if [[ "$TYPEC_DURING" == rebind-offline ]]; then rm "$switch"; fi
+          fi ;;
         adc:0.1|retry:1|settle:0.25)
           if [[ ! -e "$CERALIVE_TYPEC_IIO_DIR/added" ]]; then
             if [[ -d "$peer" ]]; then mv "$peer" "$peer-old"; fi
@@ -1155,6 +1161,7 @@ run_typec_rock() {
         "$CERALIVE_TYPEC_CLASS_DIR/port0/port_type")
           builtin printf "%s\n" "$2" >>"$CERALIVE_TYPEC_IIO_DIR/writes"
           if [[ "$2" == source ]]; then
+            if [[ "${TYPEC_DURING:-}" == rebind* ]]; then mv "$peer" "$peer-old-$$"; fi
             case "${TYPEC_TEST_SOURCE:-}" in
               reject) echo dual >"$target"; return 1 ;;
               interrupt) echo host >"$switch"; builtin printf "$@"; exit 77 ;;
@@ -1163,11 +1170,6 @@ run_typec_rock() {
           fi
           if [[ "$2" == dual && -f "$CERALIVE_TYPEC_PROC/reset" ]]; then
             cp "$CERALIVE_TYPEC_PROC/reset" "$CERALIVE_TYPEC_PROC/interrupts"
-          fi
-          if [[ "$2" == dual && "${TYPEC_TEST_SOURCE:-}" == rebind ]]; then
-            mv "$CERALIVE_TYPEC_CLASS_DIR/port0-partner" "$CERALIVE_TYPEC_CLASS_DIR/old"
-            mkdir "$CERALIVE_TYPEC_CLASS_DIR/port0-partner"
-            rm "$CERALIVE_TYPEC_CLASS_DIR/../usb_role/fc000000.usb-role-switch/role"
           fi
           if [[ "$2" == dual && -e "$CERALIVE_TYPEC_IIO_DIR/reject-dual-twice" ]] &&
               (( $(grep -c "^dual$" "$CERALIVE_TYPEC_IIO_DIR/writes") <= 2 )); then
