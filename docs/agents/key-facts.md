@@ -5891,14 +5891,10 @@ systemd oneshot installed by `postinst-lib.sh::setup_typec_policy` (called from
 `ceralive-typec-policy.service`, and `99-ceralive-typec-policy.rules`. It inspects
 the port's CURRENT settled state and, when the port has settled `power_role=sink`
 AND `data_role=device`, requests a bounded (≤2 attempt) **DR_SWAP** to `host`. That
-is the whole of its write surface.
+is the whole generic write surface. Rock also installs the recheck service and timer.
 
-**Everything else is deliberately never written**, and each omission is a decision
-backed by hardware evidence rather than caution:
-
-- **`port_type` is NEVER written.** This is the headline change from the retired
-  mechanism. Leaving the port `dual` is what preserves the charger/power-bank *sink*
-  population — the second peer type the owner actually uses.
+- **`port_type` normally stays dual.** Only a rear-powered Rock may briefly
+  select source and then restore dual. See [Rock camera recovery](#rock-camera-recovery).
 - **`power_role` is NEVER written** — the script contains no PR_SWAP path at all,
   omitted entirely rather than left dormant behind a flag. A PR_SWAP is a runtime
   role-swap *request*, and the campaign's own pre-registered rule routes a `MIXED`
@@ -5908,9 +5904,8 @@ backed by hardware evidence rather than caution:
   attempts across the whole session — 1 clean success, 1 timeout into
   `ERROR_RECOVERY`, 2 rejected** with `EPROTO` on the sysfs write. Capable, not
   reliable, so the shipped policy never asks.
-- **`preferred_role` is NEVER written.** The DT's own Try preference is the board's
-  to state, and (see the charging section below) it is exactly the knob that made
-  the difference — but as a device-tree fact, not a runtime write.
+- **`preferred_role=source` is requested on Rock with confirmed rear power**
+  since #227, even without a partner. The boot device tree stays sink-first.
 
 **Why udev + a policy oneshot now WINS the argument that the boot oneshot used to
 win.** The retired `ceralive-typec-source.service` was a plain boot oneshot, and the
@@ -5965,8 +5960,7 @@ published):
 | (5) charger/power-bank peer | **PASS** — board attached as SINK (`power_role: source [sink]`), the bounded DR_SWAP was refused `Operation not supported` twice and stopped, and `power_role` was never a write target. Dual use preserved with **no peer-type special-casing** in the script. |
 | (6) Orange Pi 5 Plus re-check | **PASS** — migration clean, `port_type` `[dual]`, and the port settled `power_role=source data_role=host` on first attach with **no swap needed at all** (`no data-role swap needed` in the journal). |
 
-**Charging is a DEVICE-TREE question, not a policy question — and the answer is
-per-board and edge-kernel-scoped.** Arms (4) and (6) are the same camera, the same
+**Historical charging results before the runtime preference.** Arms (4) and (6) are the same camera, the same
 policy script (byte-identical sha256), and opposite outcomes, which isolates the
 variable to the boards' DT `try-power-role`:
 
@@ -6027,6 +6021,20 @@ cycle when the back input is confirmed and no partner exists, at most
 `CERALIVE_TYPEC_NOPARTNER_MAX` (3) times at empty boot and `CERALIVE_TYPEC_NOPARTNER_SPACING`
 (30 s) apart. Normal mode never cycles blind. Only two confirmed back-input
 samples permit correction. Never use a camera to power Rock or switch supplies.
+
+Both Rock units hold the same lock through the last write. A failed cycle
+suppresses only the registered sysfs partner, never an empty port. Uptime
+spaces attached corrections by 10 s. Three unsuccessful attached attempts
+across replacements impose a five-minute cooldown. Only 60 s of the same
+partner resets the separate blind budget. A late IRQ never refills it.
+
+The timer may finish a normal host request for that attachment within 60 s
+on confirmed rear power. Each request allows two writes total, with fresh
+partner, role and USB checks. On front or uncertain power only normal mode
+may request host. Neither mode writes `power_role`. A pending restoration
+precedes both budgets: after interruption, allow up to three powered, idle
+activations to repair source-only state. Repeated errors are limited to one
+per diagnostic per five minutes. Switch loss and recovery log on transition.
 
 Before either a timer probe or a sink correction, check for a USB device under
 `/sys/devices/platform/fc000000.usb/xhci-hcd.*/usb*/`. On Rock the DJI receiver

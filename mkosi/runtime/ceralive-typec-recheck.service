@@ -5,6 +5,7 @@ ConditionFirmware=device-tree-compatible(radxa,rock-5b-plus)
 [Service]
 Type=oneshot
 Environment=CERALIVE_TYPEC_MODE=recheck
+# May finish a guarded normal request or repair an interrupted source cycle.
 ExecStart=/usr/local/sbin/ceralive-typec-policy
 TimeoutStartSec=60
 # Six starts a minute would otherwise journal three systemd info lines each

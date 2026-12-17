@@ -1498,7 +1498,9 @@ the half-second check also defers the cycle.
 The timer tries up to three times at empty boot. Later controller activity
 can trigger another attempt if no partner appears. A temporary failure to
 read the switch or IRQ counter leaves that attempt pending. Time alone never
-refills the retry budget.
+refills the retry budget. A failed correction applies only to that attachment.
+For up to a minute the timer can finish a deferred host request on rear power.
+It can also restore dual role after an interrupted correction.
 See [limits and hardware checks](docs/agents/key-facts.md#rock-camera-recovery).
 
 > **The earlier `port_type=source` pin is retired, and it is not coming back.**
@@ -1518,9 +1520,8 @@ See [limits and hardware checks](docs/agents/key-facts.md#rock-camera-recovery).
 
 ### Charging
 
-Charging is decided by the board's device tree, not by this policy — the policy
-never writes a power role at all. Two boards, the same camera and the same policy
-script, give opposite answers, which is what isolates the variable:
+These August results predate the Rock runtime preference. At the time, two
+boards with the same camera and script isolated the device tree preference:
 
 | Board / kernel | `try-power-role` | Charging behaviour | Scope of the claim |
 |---|---|---|---|

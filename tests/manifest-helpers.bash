@@ -1105,6 +1105,7 @@ run_typec_rock() {
     sleep() {
       if [[ "$1" == 0.5 ]]; then
         case "${TYPEC_TEST_ATTACH:-}" in
+          power-loss) echo 3 >"$CERALIVE_TYPEC_IIO_DIR/iio:device7/in_voltage6_raw" ;;
           unreadable) rm -f "$CERALIVE_TYPEC_PROC/interrupts" ;;
           wrap) echo " 91: 1 0 0 0 GPIO Level fsc_interrupt_int_n" >"$CERALIVE_TYPEC_PROC/interrupts" ;;
           detach) rmdir "$CERALIVE_TYPEC_PLATFORM_DIR/fc000000.usb/xhci-hcd.10.auto/usb9/9-1" ;;
@@ -1115,21 +1116,41 @@ run_typec_rock() {
       fi
       if [[ ! -f "$CERALIVE_TYPEC_PROC/uptime" ]]; then command sleep "$@"; fi
     }
-    date() {
-      if [[ "$*" == +%s && -n "${TYPEC_TEST_NOW:-}" ]]; then
-        builtin printf "%s\n" "$TYPEC_TEST_NOW"
-      else
-        command date "$@"
-      fi
-    }
     printf() {
       local target
       target="$(readlink "/proc/$$/fd/1")"
       case "$target" in
+        "$CERALIVE_TYPEC_CLASS_DIR/port0/data_role")
+          builtin printf "%s\n" "$2" >>"$CERALIVE_TYPEC_IIO_DIR/swaps"
+          case "${TYPEC_TEST_SWAP:-}" in
+            replace)
+              mv "$CERALIVE_TYPEC_CLASS_DIR/port0-partner" "$CERALIVE_TYPEC_CLASS_DIR/old"
+              mkdir "$CERALIVE_TYPEC_CLASS_DIR/port0-partner" ;;
+            source) echo source >"$CERALIVE_TYPEC_CLASS_DIR/port0/power_role" ;;
+            host) echo host >"$target"; return 1 ;;
+            usb) mkdir -p "$CERALIVE_TYPEC_PLATFORM_DIR/fc000000.usb/xhci-hcd.10.auto/usb9/9-1" ;;
+            reject) ;;
+            *) builtin printf "$@"; return ;;
+          esac
+          echo device >"$target"
+          return 1
+          ;;
         "$CERALIVE_TYPEC_CLASS_DIR/port0/port_type")
           builtin printf "%s\n" "$2" >>"$CERALIVE_TYPEC_IIO_DIR/writes"
+          if [[ "$2" == source ]]; then
+            case "${TYPEC_TEST_SOURCE:-}" in
+              reject) echo dual >"$target"; return 1 ;;
+              interrupt) builtin printf "$@"; exit 77 ;;
+              power-loss) echo 3 >"$CERALIVE_TYPEC_IIO_DIR/iio:device7/in_voltage6_raw" ;;
+            esac
+          fi
           if [[ "$2" == dual && -f "$CERALIVE_TYPEC_PROC/reset" ]]; then
             cp "$CERALIVE_TYPEC_PROC/reset" "$CERALIVE_TYPEC_PROC/interrupts"
+          fi
+          if [[ "$2" == dual && "${TYPEC_TEST_SOURCE:-}" == rebind ]]; then
+            mv "$CERALIVE_TYPEC_CLASS_DIR/port0-partner" "$CERALIVE_TYPEC_CLASS_DIR/old"
+            mkdir "$CERALIVE_TYPEC_CLASS_DIR/port0-partner"
+            rm "$CERALIVE_TYPEC_CLASS_DIR/../usb_role/fc000000.usb-role-switch/role"
           fi
           if [[ "$2" == dual && -e "$CERALIVE_TYPEC_IIO_DIR/reject-dual-twice" ]] &&
               (( $(grep -c "^dual$" "$CERALIVE_TYPEC_IIO_DIR/writes") <= 2 )); then
