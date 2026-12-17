@@ -1102,9 +1102,33 @@ typec_rock_fixture() {
 # detach and ADC changes, which regular files cannot produce themselves.
 run_typec_rock() {
   bash -c '
+    peer="$CERALIVE_TYPEC_CLASS_DIR/port0-partner"
+    switch="$CERALIVE_TYPEC_CLASS_DIR/../usb_role/fc000000.usb-role-switch/role"
+    # Advance the real policy deadlines, with one add inside the requested wait.
     sleep() {
+      case "${TYPEC_DURING:-}:$1" in
+        rebind:0.25|rebind-offline:0.25)
+          # TCPM registers a fresh partner only after reset and negotiation.
+          if [[ ! -d "$peer" ]]; then
+            mkdir "$peer"
+            if [[ "$TYPEC_DURING" == rebind-offline ]]; then rm "$switch"; fi
+          fi ;;
+        adc:0.1|retry:1|settle:0.25)
+          if [[ ! -e "$CERALIVE_TYPEC_IIO_DIR/added" ]]; then
+            if [[ -d "$peer" ]]; then mv "$peer" "$peer-old"; fi
+            mkdir -p "$peer/identity"
+            echo 0x22222222 >"$peer/identity/id_header"
+            touch "$CERALIVE_TYPEC_IIO_DIR/added"
+          fi ;;
+        veto:0.1)
+          if [[ -e "$CERALIVE_TYPEC_RUN_DIR/restore" ]]; then rm -f "$switch"; fi ;;
+      esac
+      if [[ -n "${TYPEC_DURING:-}" && ( "$1" == 1 || "$1" == 0.25 ) ]]; then
+        SECONDS=$((SECONDS + 1))
+      fi
       if [[ "$1" == 0.5 ]]; then
         case "${TYPEC_TEST_ATTACH:-}" in
+          power-loss) echo 3 >"$CERALIVE_TYPEC_IIO_DIR/iio:device7/in_voltage6_raw" ;;
           unreadable) rm -f "$CERALIVE_TYPEC_PROC/interrupts" ;;
           wrap) echo " 91: 1 0 0 0 GPIO Level fsc_interrupt_int_n" >"$CERALIVE_TYPEC_PROC/interrupts" ;;
           detach) rmdir "$CERALIVE_TYPEC_PLATFORM_DIR/fc000000.usb/xhci-hcd.10.auto/usb9/9-1" ;;
@@ -1115,19 +1139,35 @@ run_typec_rock() {
       fi
       if [[ ! -f "$CERALIVE_TYPEC_PROC/uptime" ]]; then command sleep "$@"; fi
     }
-    date() {
-      if [[ "$*" == +%s && -n "${TYPEC_TEST_NOW:-}" ]]; then
-        builtin printf "%s\n" "$TYPEC_TEST_NOW"
-      else
-        command date "$@"
-      fi
-    }
     printf() {
       local target
       target="$(readlink "/proc/$$/fd/1")"
       case "$target" in
+        "$CERALIVE_TYPEC_CLASS_DIR/port0/data_role")
+          builtin printf "%s\n" "$2" >>"$CERALIVE_TYPEC_IIO_DIR/swaps"
+          case "${TYPEC_TEST_SWAP:-}" in
+            replace)
+              mv "$CERALIVE_TYPEC_CLASS_DIR/port0-partner" "$CERALIVE_TYPEC_CLASS_DIR/old"
+              mkdir "$CERALIVE_TYPEC_CLASS_DIR/port0-partner" ;;
+            source) echo source >"$CERALIVE_TYPEC_CLASS_DIR/port0/power_role" ;;
+            host) echo host >"$target"; return 1 ;;
+            usb) mkdir -p "$CERALIVE_TYPEC_PLATFORM_DIR/fc000000.usb/xhci-hcd.10.auto/usb9/9-1" ;;
+            reject) ;;
+            *) builtin printf "$@"; return ;;
+          esac
+          echo device >"$target"
+          return 1
+          ;;
         "$CERALIVE_TYPEC_CLASS_DIR/port0/port_type")
           builtin printf "%s\n" "$2" >>"$CERALIVE_TYPEC_IIO_DIR/writes"
+          if [[ "$2" == source ]]; then
+            if [[ "${TYPEC_DURING:-}" == rebind* ]]; then mv "$peer" "$peer-old-$$"; fi
+            case "${TYPEC_TEST_SOURCE:-}" in
+              reject) echo dual >"$target"; return 1 ;;
+              interrupt) echo host >"$switch"; builtin printf "$@"; exit 77 ;;
+              power-loss) echo 3 >"$CERALIVE_TYPEC_IIO_DIR/iio:device7/in_voltage6_raw" ;;
+            esac
+          fi
           if [[ "$2" == dual && -f "$CERALIVE_TYPEC_PROC/reset" ]]; then
             cp "$CERALIVE_TYPEC_PROC/reset" "$CERALIVE_TYPEC_PROC/interrupts"
           fi
@@ -1169,6 +1209,14 @@ run_typec_rock() {
         command cat "$@"
       fi
     }
+    # Keep wall time and mtimes aligned with uptime if wall-clock logic returns.
+    if [[ -n "${TYPEC_WALL:-}" ]]; then
+      date() { echo "$TYPEC_WALL"; }
+      touch() { command touch -d "@$TYPEC_WALL" "$@"; }
+    fi
+    if [[ -n "${TYPEC_LOCK_BUSY:-}" ]]; then
+      flock() { command flock -n "${@: -1}"; }
+    fi
     source "$1"
   ' bash "$PIPELINE_DIR/mkosi/runtime/ceralive-typec-policy.sh"
 }

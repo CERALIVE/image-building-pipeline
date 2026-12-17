@@ -5891,14 +5891,11 @@ systemd oneshot installed by `postinst-lib.sh::setup_typec_policy` (called from
 `ceralive-typec-policy.service`, and `99-ceralive-typec-policy.rules`. It inspects
 the port's CURRENT settled state and, when the port has settled `power_role=sink`
 AND `data_role=device`, requests a bounded (≤2 attempt) **DR_SWAP** to `host`. That
-is the whole of its write surface.
+is the whole generic write surface. The recheck service and timer are installed
+on all boards but run only on Rock.
 
-**Everything else is deliberately never written**, and each omission is a decision
-backed by hardware evidence rather than caution:
-
-- **`port_type` is NEVER written.** This is the headline change from the retired
-  mechanism. Leaving the port `dual` is what preserves the charger/power-bank *sink*
-  population — the second peer type the owner actually uses.
+- **`port_type` normally stays dual.** Only a rear-powered Rock may briefly
+  select source and then restore dual. See [Rock camera recovery](#rock-camera-recovery).
 - **`power_role` is NEVER written** — the script contains no PR_SWAP path at all,
   omitted entirely rather than left dormant behind a flag. A PR_SWAP is a runtime
   role-swap *request*, and the campaign's own pre-registered rule routes a `MIXED`
@@ -5908,9 +5905,8 @@ backed by hardware evidence rather than caution:
   attempts across the whole session — 1 clean success, 1 timeout into
   `ERROR_RECOVERY`, 2 rejected** with `EPROTO` on the sysfs write. Capable, not
   reliable, so the shipped policy never asks.
-- **`preferred_role` is NEVER written.** The DT's own Try preference is the board's
-  to state, and (see the charging section below) it is exactly the knob that made
-  the difference — but as a device-tree fact, not a runtime write.
+- **`preferred_role=source` is requested on Rock with confirmed rear power**
+  since #227, even without a partner. The boot device tree stays sink-first.
 
 **Why udev + a policy oneshot now WINS the argument that the boot oneshot used to
 win.** The retired `ceralive-typec-source.service` was a plain boot oneshot, and the
@@ -5965,8 +5961,7 @@ published):
 | (5) charger/power-bank peer | **PASS** — board attached as SINK (`power_role: source [sink]`), the bounded DR_SWAP was refused `Operation not supported` twice and stopped, and `power_role` was never a write target. Dual use preserved with **no peer-type special-casing** in the script. |
 | (6) Orange Pi 5 Plus re-check | **PASS** — migration clean, `port_type` `[dual]`, and the port settled `power_role=source data_role=host` on first attach with **no swap needed at all** (`no data-role swap needed` in the journal). |
 
-**Charging is a DEVICE-TREE question, not a policy question — and the answer is
-per-board and edge-kernel-scoped.** Arms (4) and (6) are the same camera, the same
+**Historical charging results before the runtime preference.** Arms (4) and (6) are the same camera, the same
 policy script (byte-identical sha256), and opposite outcomes, which isolates the
 variable to the boards' DT `try-power-role`:
 
@@ -6027,6 +6022,34 @@ cycle when the back input is confirmed and no partner exists, at most
 `CERALIVE_TYPEC_NOPARTNER_MAX` (3) times at empty boot and `CERALIVE_TYPEC_NOPARTNER_SPACING`
 (30 s) apart. Normal mode never cycles blind. Only two confirmed back-input
 samples permit correction. Never use a camera to power Rock or switch supplies.
+
+Both Rock units hold the same lock through the last write. A blind probe
+cannot mark a sink that arrives during settlement as failed. An attached
+failure suppresses the registration that returns during the reset unless
+both PD identity headers are nonzero and differ. An ambiguous replacement
+within that window may therefore need a replug for charging.
+
+The last correction receipt spaces attempts for the same peer by 10 s and
+imposes a five-minute cooldown after three failures. A nonzero PD header
+groups consecutive reattachments of a flapping charger; without one, use
+the sysfs generation. Headers are not serial numbers. Correcting another
+peer replaces the receipt.
+Only 60 s of the same registration resets the separate blind budget.
+A late IRQ never refills it. Spend it only after the final safety checks.
+
+Normal mode checks the current partner after sampling power and again before
+host work because systemd can coalesce adds. A lock timeout queues the add
+separately from the lock holder's work. On confirmed rear power the timer
+may finish a pending request within 60 s. Each request allows two writes,
+with fresh partner, role and USB checks. On front or uncertain power only
+normal mode may request host, with one extra quiet check after a deferral.
+Neither mode writes `power_role`. Only repeated source preference errors
+and swap refusals are throttled. Switch loss and recovery log on transition.
+
+Write `dual` immediately after `source`, without another ADC wait. If interrupted,
+repair source-only state under the lock before power or USB checks. In v7.2
+TCPM, restoring dual does not reset a connected port. A disconnected port
+resumes toggling. This exception does not authorize a new source cycle.
 
 Before either a timer probe or a sink correction, check for a USB device under
 `/sys/devices/platform/fc000000.usb/xhci-hcd.*/usb*/`. On Rock the DJI receiver
