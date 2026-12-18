@@ -81,6 +81,10 @@
 4	tests/resolv-conf-bind-mount.test.sh
 4	tests/ceraui-build-stamps.test.sh
 4	tests/interface-naming-path-match.test.sh
+4	tests/wifi-select.test.sh
+4	tests/parity-wlan-rule.test.sh
+4	tests/parity-smoke.test.sh
+4	tests/parity-input-links.test.sh
 4	tests/board-quirk-udev-rules.test.sh
 4	mkosi/customize/test-quirks.sh
 4	tests/apt-preferences-baked.test.sh

@@ -68,7 +68,7 @@ cerastream:
   # (byte-identical tree, zero behavior change), tag v2026.9.8 ->
   # cbfae2f3b166203a73cfb14870eef7b5a3ecba94, confirmed serving on both
   # apt.ceralive.tv stable indexes. See ceralive/docs/RELIABILITY-FINDINGS.md C4.
-  # CeraUI v2026.12.0 requires cerastream >= 2026.12.0 and cerastream-ipc-1.
+  # CeraUI v2026.12.2 requires cerastream >= 2026.12.0 and cerastream-ipc-1.
   pin: v2026.12.0
   # Device deb: cerastream 2026.12.0 (amd64 + arm64); see first-party-deb-versions.txt.
   # Tag commit: 42554c40601383c7114d77f3389a65b4ccdbb9b0.
@@ -118,12 +118,12 @@ CeraUI:
   # v2026.11.1: refreshes a stale healthy-state record before a kernel stage.
   # v2026.11.2: update consent, kernel-stage failure reporting and hotspot UI fixes.
   # v2026.11.4: hotspot radio identity safety and software update progress fixes.
-  pin: v2026.12.0
-  # Device deb: ceralive-device 2026.12.0-20261216T011218.9f892b2 (amd64) /
-  #   2026.12.0-20261216T011108.9f892b2 (arm64); see first-party-deb-versions.txt.
-  # Tag commit: 9f892b295a52ec50a92db3322fd3784d8a84ebf8.
+  pin: v2026.12.2
+  # Device deb: ceralive-device 2026.12.2-20261218T225550.1881ba7 (amd64) /
+  #   2026.12.2-20261218T225431.1881ba7 (arm64); see first-party-deb-versions.txt.
+  # Tag commit: 1881ba7416caecc166fea86b41f1d8860b2a991f.
   # Stable signed-index and release-asset evidence: docs/first-party-pin-currency.md.
-  # Published assets: https://github.com/CERALIVE/CeraUI/releases/tag/v2026.12.0
+  # Published assets: https://github.com/CERALIVE/CeraUI/releases/tag/v2026.12.2
   # Historical receipt for 2026.11.1 follows (not the active artifact):
   # Device deb: ceralive-device 2026.11.1-20261106T235637.77fae5e (amd64) /
   #   2026.11.1-20261106T235641.77fae5e (arm64); see first-party-deb-versions.txt.

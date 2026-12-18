@@ -483,6 +483,20 @@ and [cerastream](https://github.com/CERALIVE/apt-worker/actions/runs/49456584186
 The publisher verified both index signatures. This is not an independent
 live index read, an image build or a board test.
 
+## CeraUI pin receipt (2026-12-18)
+
+Both `ceralive-device` packages from [CeraUI v2026.12.2](https://github.com/CERALIVE/CeraUI/releases/tag/v2026.12.2)
+require `cerastream (>= 2026.12.0)` and `cerastream-ipc-1`. The engine in the
+[December 16 receipt](#ceraui-and-cerastream-pin-receipt-2026-12-16) satisfies both.
+
+| Architecture | Exact Debian version | Bytes | SHA-256 |
+|---|---|---:|---|
+| arm64 | `2026.12.2-20261218T225431.1881ba7` | 108924856 | `b4bf1a8433bbc9e8d28d79f7223f18ec3e1c745b035edabcdb5c00f91ff59315` |
+| amd64 | `2026.12.2-20261218T225550.1881ba7` | 109148216 | `5c136f784faa3501e1b086e2cd23a7a852916ae5098a9fdc697d8dcafa962479` |
+
+The downloaded packages matched their SHA-256 sidecars, GitHub asset digests
+and the served hashes in [stable APT reindex run 50406386326](https://github.com/CERALIVE/apt-worker/actions/runs/50406386326).
+
 ## Intentional rollback
 
 Edit `manifests/first-party-pin-overrides.json` in the **same reviewed PR** as
