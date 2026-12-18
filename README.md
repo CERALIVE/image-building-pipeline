@@ -882,7 +882,7 @@ generic entry. Resolution remains exact: the selected version is matched against
 the GPG-verified architecture index before its `.deb` is downloaded.
 
 The engine pin is `cerastream=2026.12.0`, the minimum version required by
-CeraUI v2026.12.0. The engine provides
+CeraUI v2026.12.2. The engine provides
 `cerastream-ipc-1` and depends on `gstreamer1.0-libuvcsrc`. The Rust sender is
 pinned to `srtla=4.3.0`; see the
 [December 5 pin receipt](docs/first-party-pin-currency.md#cerastream-and-srtla-pin-receipt-2026-12-05).
@@ -901,10 +901,10 @@ Exact serving proof for the preceding `.6` plugin and `2026.9.4` engine pins:
 These are package-pin updates, not a claim that a new device image has been
 built, flashed or hardware-qualified.
 
-CeraUI is pinned to stable release v2026.12.0 (tag commit `9f892b2`) using its exact
-per-architecture Debian versions, `2026.12.0-20261216T011218.9f892b2` (amd64) and
-`2026.12.0-20261216T011108.9f892b2` (arm64). The
-[CeraUI and cerastream pin receipt](docs/first-party-pin-currency.md#ceraui-and-cerastream-pin-receipt-2026-12-16)
+CeraUI is pinned to stable release v2026.12.2 (tag commit `1881ba7`) using its exact
+per-architecture Debian versions, `2026.12.2-20261218T225550.1881ba7` (amd64) and
+`2026.12.2-20261218T225431.1881ba7` (arm64). The
+[CeraUI pin receipt](docs/first-party-pin-currency.md#ceraui-pin-receipt-2026-12-18)
 compares the release assets with the stable APT publisher records.
 This pin update does not build or qualify an image, or authorize an OS release.
 Full override-free image boot, amd64 hardware and media
@@ -1267,7 +1267,7 @@ hardware gate ([`docs/DEFERRED.md`](docs/DEFERRED.md) item 11).
 
 ## Update Paths — unified orchestrator, image qualification [PARTIAL]
 
-The pinned stable CeraUI v2026.12.0 drives both APT package updates and RAUC OS
+The pinned stable CeraUI v2026.12.2 drives both APT package updates and RAUC OS
 updates on capability-bearing images. OS discovery uses signed channel manifests
 at `images.ceralive.tv/channels/<channel>/<board>.json`; the signed metadata
 selects the immutable release bytes, not a guessed bundle URL. Legacy images
