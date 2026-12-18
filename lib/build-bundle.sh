@@ -337,6 +337,7 @@ build-bundle() {
   local board="$1" rootfs_tree="$2" compatible version ts out_dir out content
   [[ -n "${board}" && -d "${rootfs_tree}" ]] \
     || die "board and a rootfs directory are required (tar/plain input is not an ext4 slot image)"
+  local BOARD_ID="$board"
   assert_pki
   compatible="${COMPATIBLE_STRING:-}"
   [[ -n "${compatible}" ]] || die "COMPATIBLE_STRING is unset/empty — refusing a bundle the device would reject"
@@ -351,10 +352,19 @@ build-bundle() {
   content="$(mktemp -d "${out_dir}/.bundle-content.XXXXXX")"
   trap 'rm -rf "${content}"' RETURN
   out="${out_dir}/${ts}.raucb"
-  SLOT_IMAGE_LABEL=rootfs make_slot_image "${rootfs_tree}" "${content}/rootfs.ext4" \
-    || die "failed to make 4096 MiB ext4 rootfs slot image"
+  BOARD_ID="${board}" SLOT_IMAGE_LABEL=rootfs make_slot_image "${rootfs_tree}" "${content}/rootfs.ext4" \
+    || die "failed to make ext4 rootfs slot image"
   write_manifest "${content}/manifest.raucm" "${compatible}" "${version}"
   stage_rk_boot_admission "${board}" "${content}" "${compatible}" || die "failed to stage RK3588 boot admission"
+  if ceralive_factory_ab "$BOARD_ID" "${SINGLE_SLOT_FALLBACK:-false}"; then
+    install -m 0755 "${PIPELINE_DIR}/mkosi/runtime/ceralive-layout-install-check.sh" "${content}/layout-check"
+    # RAUC dispatches one signed install-check. On RK, require both gates.
+    if [[ -f "${content}/install-check.sh" ]]; then
+      printf '\nexec "${here}/layout-check" "$@"\n' >>"${content}/install-check.sh"
+    else
+      printf '\n[hooks]\nfilename=layout-check\nhooks=install-check\n' >>"${content}/manifest.raucm"
+    fi
+  fi
   bundle_with_rauc "${content}" "${out}"
   ( cd "${out_dir}" && sha256sum "$(basename "${out}")" >"$(basename "${out}").sha256" )
   log_success "verity adaptive bundle: ${out}"

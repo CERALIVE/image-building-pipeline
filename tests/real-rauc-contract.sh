@@ -290,26 +290,6 @@ cp -a "${generated_root}/." "${WORK}/update-tree/"
 printf 'PARTLABEL=data /data ext4 defaults,noatime,nofail,x-systemd.growfs 0 2\n' >>"${WORK}/update-tree/etc/fstab"
 SERIAL_CONSOLE=ttyS2:1500000 DTB_NAME=rk3588-rock-5b-plus.dtb BOARD_ID=rock-5b-plus \
   bash "${PIPELINE_DIR}/mkosi/platform/boot/install-boot.sh" boot-partition "${WORK}/fat" >/dev/null
-# This service fixture runs from the CI host's root, not the synthetic GPT.
-# Model only the admission hook's exact inventory requests; RAUC itself still
-# mounts and installs its signed bundle and exercises the configured handlers.
-cat >"${WORK}/bin/findmnt" <<'EOF'
-#!/bin/bash
-case "$*" in
-  "-rn -o MAJ:MIN,FSTYPE,FSROOT -M ${CERALIVE_BOOT_DIR}") echo '179:1 vfat /' ;;
-  '-rn -o MAJ:MIN,FSTYPE,FSROOT -M /') echo '179:2 ext4 /' ;;
-  *) exec /usr/bin/findmnt "$@" ;;
-esac
-EOF
-cat >"${WORK}/bin/lsblk" <<'EOF'
-#!/bin/bash
-if [[ "$*" == '-rno MAJ:MIN,TYPE,PKNAME,PARTN,PARTLABEL' ]]; then
-  printf '179:1 part mmcblk0 1 boot\n179:2 part mmcblk0 2 rootfs_a\n179:3 part mmcblk0 3 rootfs_b\n'
-else
-  exec /usr/bin/lsblk "$@"
-fi
-EOF
-chmod +x "${WORK}/bin/"{findmnt,lsblk}
 sed -e "s|^data-directory=/data/ceralive/rauc$|data-directory=${WORK}/data/rauc|" \
   -e "s|^bootloader-custom-backend=.*$|bootloader-custom-backend=${WORK}/backend.sh|" \
   -e "s|^path=/etc/rauc/ceralive-keyring.pem$|path=${WORK}/pki/root-ca.pem|" \
@@ -347,7 +327,7 @@ COMPATIBLE_STRING=ceralive-rock-5b-plus BUNDLE_VERSION=runtime-contract BUNDLE_O
   # shellcheck source=../lib/build-bundle.sh
   source "${PIPELINE_DIR}/lib/build-bundle.sh"
   rauc --keyring="${RAUC_ROOT_CA}" extract "${BUNDLE}" "${WORK}/legacy-content"
-  rm -- "${WORK}/legacy-content/"{install-check.sh,boot-script-abi.sh,ceralive-boot-state.sh,boot-state-core.sh}
+  rm -- "${WORK}/legacy-content/"{install-check.sh,layout-check,boot-script-abi.sh,ceralive-boot-state.sh,boot-state-core.sh}
   write_manifest "${WORK}/legacy-content/manifest.raucm" ceralive-rock-5b-plus runtime-contract-pre-v2
   bundle_with_rauc "${WORK}/legacy-content" "${LEGACY_BUNDLE}"
 ) >"${WORK}/legacy-bundle.log" 2>&1

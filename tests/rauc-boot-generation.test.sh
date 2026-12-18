@@ -51,20 +51,14 @@ SINGLE_SLOT_FALLBACK=true capture_bundle rk-single "${BOARD_ID}" "${work}/single
 COMPATIBLE_STRING=ceralive-x86-minipc capture_bundle x86 x86-minipc "${work}/x86" \
   || { cat "${work}/x86.build.log"; exit 1; }
 
-cat >"${work}/bin/findmnt" <<'EOF'
-#!/usr/bin/env bash
-case "${*: -1}" in
-  /) printf '%s ext4 /\n' "$TEST_ROOT" ;;
-  "$CERALIVE_BOOT_DIR") printf '%s\n' "$TEST_FAT" ;;
-  *) exit 1 ;;
-esac
-EOF
-cat >"${work}/bin/lsblk" <<'EOF'
-#!/usr/bin/env bash
-[[ "${TEST_NO_PARTN:-0}" != 1 ]] || exit 1
-cat "$TEST_INVENTORY"
-EOF
-chmod +x "${work}/bin/"*
+SINGLE_SLOT_FALLBACK=true COMPATIBLE_STRING=ceralive-x86-minipc capture_bundle x86-single x86-minipc "${work}/x86" \
+  || { cat "${work}/x86-single.build.log"; exit 1; }
+# shellcheck source=tests/real-rauc-fixture-lib.sh
+source "${repo}/tests/real-rauc-fixture-lib.sh"
+rauc_fixture_slot_images "$work"
+rauc_fixture_device_map "$work" "$work/slot-a.ext4" "$work/slot-b.ext4"
+ln -s rootfs_a "$work/partlabels/xrootfs_a"
+ln -s rootfs_b "$work/partlabels/xrootfs_b"
 export PATH="${work}/bin:${PATH}" TEST_INVENTORY="${work}/disk"
 export CERALIVE_BOOT_DIR="${work}/media"
 
@@ -304,7 +298,10 @@ run_case() {
   export TEST_FAT='179:1 vfat /' TEST_ROOT='179:2'
   unset TEST_NO_PARTN
   inventory "${layout}"
+  local -x FIXTURE_PREFIX='' FIXTURE_SLOT=a FIXTURE_PARENT_B=fixture
+  if [[ "${layout}" == single ]]; then content="${work}/rk-single.content"; fi
   case "${name}" in
+    wrong-geometry) FIXTURE_PARENT_B=other ;;
     legacy-record) printf 'BOOT_ORDER=A B\nBOOT_A_LEFT=3\nBOOT_B_LEFT=3\n' >"${CERALIVE_BOOT_DIR}/boot_state.txt" ;;
     legacy-selector) cp "${work}/legacy.scr" "${CERALIVE_BOOT_DIR}/boot.scr" ;;
     missing-record) rm "${CERALIVE_BOOT_DIR}/boot_state.txt" ;;
@@ -319,8 +316,8 @@ run_case() {
       local order=B unlisted=A
       case "${name}" in
         unlisted-b) TEST_ROOT='179:3'; order=A; unlisted=B ;;
-        listed-b) TEST_ROOT='179:3' ;;
-        bench-b) TEST_ROOT='179:3'; sed -i -E 's/(boot|rootfs_[ab])$/x\1/' "${TEST_INVENTORY}" ;;
+        listed-b) TEST_ROOT='179:3'; FIXTURE_SLOT=b ;;
+        bench-b) TEST_ROOT='179:3'; FIXTURE_SLOT=b; FIXTURE_PREFIX=x; sed -i -E 's/(boot|rootfs_[ab])$/x\1/' "${TEST_INVENTORY}" ;;
       esac
       CERALIVE_BOOT_STATE_FILE="${CERALIVE_BOOT_DIR}/boot_state.txt" \
         bash "${repo}/mkosi/platform/boot/ceralive-boot-state.sh" set-primary "${order}" >/dev/null &&
@@ -360,6 +357,7 @@ run_case old-bundle single is13_bundle_generation_refused
 run_case mixed-bundle ab is13_bundle_generation_refused
 run_case cert-rotation ab ''
 run_case fresh ab ''
+run_case wrong-geometry ab 'Unsupported root partition geometry'
 run_case fresh single ''
 run_case unlisted-a ab is13_booted_slot_not_admitted
 run_case unlisted-b ab is13_booted_slot_not_admitted
@@ -367,6 +365,12 @@ run_case listed-b ab ''
 run_case bench-b ab ''
 
 manifest="${work}/x86.content/manifest.raucm"
+[[ "$(field "${manifest}" hooks hooks)" == install-check &&
+   "$(field "${manifest}" hooks filename)" == layout-check &&
+   -z "$(field "${manifest}" meta.ceralive boot-state-version)" ]] &&
+  cmp "${work}/x86.content/layout-check" "${repo}/mkosi/runtime/ceralive-layout-install-check.sh" \
+  && ok 'factory x86 runs only the layout check' || bad 'unexpected factory x86 admission'
+manifest="${work}/x86-single.content/manifest.raucm"
 [[ -z "$(field "${manifest}" hooks hooks)" &&
    -z "$(field "${manifest}" meta.ceralive boot-state-version)" ]] \
   && ok 'x86 has no RK3588 admission hook or generation metadata' || bad 'x86 entered the RK3588 lane'

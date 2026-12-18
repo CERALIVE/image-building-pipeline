@@ -56,6 +56,7 @@
 3	tests/rauc-transition-contract.test.sh
 3	tests/verity-bundle.test.sh
 3	tests/rauc-bundle-arch.test.sh
+3	tests/rauc-boot-generation.test.sh
 3	tests/rauc-post-install-label.test.sh
 3	tests/slot-image-identity.test.sh
 3	tests/update-capabilities.test.sh
