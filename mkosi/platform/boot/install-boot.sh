@@ -80,11 +80,13 @@ resolve_partlabel() {
   printf '%s%s' "$(partlabel_prefix)" "${1:?resolve_partlabel needs a partition role}"
 }
 
-# relabel_selector <src> <dest> — copy a U-Boot selector source, rewriting the
+# render_selector <src> [label_a label_b] — print a U-Boot selector source, rewriting the
 # rootfs PARTLABEL it assigns. `setenv cera_root <label>` is the ONLY place a
 # selector names one; the bootargs line reads ${cera_root} back out.
-relabel_selector() {
-  sed "s|setenv cera_root rootfs_|setenv cera_root $(partlabel_prefix)rootfs_|g" "$1" >"$2"
+render_selector() {
+  local a="${2:-$(resolve_partlabel rootfs_a)}" b="${3:-$(resolve_partlabel rootfs_b)}"
+  sed -e "s|setenv cera_root rootfs_a\\>|setenv cera_root ${a}|g" \
+      -e "s|setenv cera_root rootfs_b\\>|setenv cera_root ${b}|g" "$1"
 }
 
 # render <template> <dest> — substitute @CONSOLE@/@DTB_NAME@/@BOARD_ID@ placeholders.
@@ -123,6 +125,8 @@ install_rootfs() {
   install -D -m 0755 "${SCRIPT_DIR}/ceralive-boot-state.sh"          "${root}/usr/bin/ceralive-boot-state"
   install -D -m 0755 "${SCRIPT_DIR}/ceralive-rauc-boot-adapter.sh"   "${root}/usr/lib/rauc/ceralive-rauc-boot-adapter"
   install -D -m 0755 "${SCRIPT_DIR}/../../runtime/rauc/ceralive-post-install" "${root}/usr/lib/rauc/ceralive-post-install"
+  install -D -m 0755 "${SCRIPT_DIR}/rauc-pre-install" "${root}/usr/lib/rauc/ceralive-pre-install"
+  install -D -m 0644 "${SCRIPT_DIR}/boot-script-abi.sh" "${root}/usr/lib/ceralive/boot-script-abi.sh"
 
   # RAUC system.conf — bootloader=custom wired to our backend. Slots referenced by
   # PARTLABEL (frozen contract: never FS-UUID). The B slot is omitted for
@@ -154,6 +158,7 @@ send-headers=boot-id;transaction-id
 # BOOT_ORDER and per-slot attempt counters live on the FAT boot partition
 # because the staged vendor U-Boot has no persistent fw_setenv (decision D3).
 bootloader-custom-backend=/usr/lib/rauc/ceralive-rauc-boot-adapter
+pre-install=/usr/lib/rauc/ceralive-pre-install
 post-install=/usr/lib/rauc/ceralive-post-install
 
 [keyring]
@@ -237,8 +242,8 @@ install_boot_partition() {
   if [[ -n "$(partlabel_prefix)" ]]; then
     relabelled="$(mktemp -d)"
     log "bench PARTLABEL overlay active — selectors will boot $(resolve_partlabel rootfs_a)/$(resolve_partlabel rootfs_b)"
-    relabel_selector "${boot_src}"     "${relabelled}/boot.scr.cmd"
-    relabel_selector "${recovery_src}" "${relabelled}/recovery.scr.cmd"
+    render_selector "${boot_src}"     >"${relabelled}/boot.scr.cmd"
+    render_selector "${recovery_src}" >"${relabelled}/recovery.scr.cmd"
     boot_src="${relabelled}/boot.scr.cmd"
     recovery_src="${relabelled}/recovery.scr.cmd"
   fi
@@ -294,6 +299,8 @@ Usage: install-boot.sh <target> [args]
   boot-payload <dir>             compile boot.scr + SHA-256 into <dir> for the rootfs
                                  (ceralive-boot-script-sync ships it to /boot after a
                                  health-confirmed boot)
+  selector-source [label_a label_b]
+                                 print the approved boot.scr body for this label policy
 
 Board specifics come from the environment (manifest-resolved + orchestrator):
   SERIAL_CONSOLE DTB_NAME BOARD_ID SINGLE_SLOT_FALLBACK COMPATIBLE_STRING
@@ -306,6 +313,7 @@ main() {
     rootfs)          install_rootfs ;;
     boot-partition)  install_boot_partition "$@" ;;
     boot-payload)    install_boot_payload "$@" ;;
+    selector-source) render_selector "${SCRIPT_DIR}/boot.scr.cmd" "$@" ;;
     -h|--help|"")    usage; [[ -n "${target}" ]] ;;
     *) usage; die "unknown target '${target}'" ;;
   esac

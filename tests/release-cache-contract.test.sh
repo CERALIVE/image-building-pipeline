@@ -310,15 +310,20 @@ trust_index = step_index(lambda step: step.get("name") == "Materialize release t
 build_index = step_index(lambda step: step.get("name") == "Build exact production candidate")
 census_index = step_index(lambda step: step.get("name") == "Enforce the build-log census")
 preflash_index = step_index(lambda step: step.get("name") == "Verify uncompressed flash image")
+rollback_probe_index = step_index(lambda step: step.get("name") == "Build candidate-bound signed rollback probe")
+seal_index = step_index(lambda step: step.get("name") == "Seal candidate metadata")
 
 # The census gate is only meaningful against a REAL production build log, which
 # exists nowhere else — the PR gate is DRY_RUN=1 and never runs the image layers.
 # So it must sit immediately after the build, and the build must not be able to
 # hide a failure behind the tee that produces that log.
 assert build_index < census_index
-assert census_index < preflash_index
+assert census_index < preflash_index < rollback_probe_index < seal_index
+assert steps[preflash_index].get("continue-on-error", "false") == "false"
+assert "if" not in steps[preflash_index]
 preflash_run = steps[preflash_index]["run"]
 assert "tests/preflash-verify.sh" in preflash_run
+assert "set -euo pipefail" in preflash_run
 assert '--image "${raws[0]}"' in preflash_run
 assert 'stat -c %s "${raws[0]}"' in preflash_run
 assert 'ceralive_min_media_bytes' in preflash_run

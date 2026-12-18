@@ -1,0 +1,51 @@
+#!/bin/bash
+# This signed hook runs on the old root. Its reader and core travel in the bundle.
+set -euo pipefail
+reject() { printf '%s: %s\n' "$1" "$2" >&2; exit 100; }
+media_unverified() { reject is13_boot_media_unverified 'Cannot verify the boot FAT on the running rootfs disk. No update was installed.'; }
+
+[[ "${1:-}" == install-check && -n "${RAUC_SYSTEM_COMPATIBLE:-}" &&
+   "${RAUC_SYSTEM_COMPATIBLE}" == "${RAUC_MF_COMPATIBLE:-}" ]] ||
+  reject is13_bundle_incompatible 'The bundle is not for this board.'
+
+boot="${CERALIVE_BOOT_DIR:-/boot}"
+fat="$(findmnt -rn -o MAJ:MIN,FSTYPE,FSROOT -M "${boot}")" || media_unverified
+root="$(findmnt -rn -o MAJ:MIN,FSTYPE,FSROOT -M /)" || media_unverified
+[[ "${fat}" =~ ^([0-9]+:[0-9]+)[[:blank:]]+vfat[[:blank:]]+/$ ]] || media_unverified
+fat_dev="${BASH_REMATCH[1]}"
+[[ "${root}" =~ ^([0-9]+:[0-9]+)[[:blank:]]+ext4[[:blank:]]+/$ ]] || media_unverified
+root_dev="${BASH_REMATCH[1]}"
+inventory="$(lsblk -rno MAJ:MIN,TYPE,PKNAME,PARTN,PARTLABEL)" || media_unverified
+# Match devices, not fstab entries or path aliases. Reject duplicate labels and
+# partitions off the boot disk; the optional x prefix is the bench GPT overlay.
+booted="$(awk -v fat="${fat_dev}" -v root="${root_dev}" '
+  NF == 5 {
+    seen[$5]++
+    if ($1 == fat && $2 == "part" && $4 == 1 && $5 ~ /^x?boot$/) {
+      fat_count++; disk = $3; label = $5
+    }
+    if ($1 == root && $2 == "part" &&
+        (($4 == 2 && $5 ~ /^x?rootfs_a$/) || ($4 == 3 && $5 ~ /^x?rootfs_b$/))) {
+      root_count++; root_disk = $3; root_label = $5
+    }
+    if ($5 ~ /^x?rootfs_[ab]$/) { disks[$5] = $3; parts[$5] = $4 }
+  }
+  END {
+    prefix = (label == "xboot" ? "x" : "")
+    a = prefix "rootfs_a"; b = prefix "rootfs_b"
+    if (!(fat_count == 1 && root_count == 1 && disk == root_disk &&
+           (root_label == a || root_label == b) && seen[label] == 1 &&
+           seen[a] == 1 && disks[a] == disk && parts[a] == 2 &&
+           (seen[b] == 0 || (seen[b] == 1 && disks[b] == disk && parts[b] == 3)))) exit 1
+    print (root_label == a ? "A" : "B")
+  }
+' <<<"${inventory}")" || media_unverified
+
+here="$(cd -- "$(dirname -- "$0")" && pwd -P)"
+bash "${here}/boot-script-abi.sh" "${boot}/boot.scr" ||
+  reject is13_boot_selector_requires_reflash 'Boot selector is not verified as v2. Back up your settings and fresh-flash the v2 image.'
+order="$(CERALIVE_BOOT_STATE_FILE="${boot}/boot_state.txt" CERALIVE_BOOT_STATE_CORE="${here}/boot-state-core.sh" \
+  bash "${here}/ceralive-boot-state.sh" get-order 2>/dev/null)" ||
+  reject is13_boot_record_requires_reflash 'Boot record is not readable as v2. Back up your settings and fresh-flash the v2 image.'
+[[ " ${order} " == *" ${booted} "* ]] ||
+  reject is13_booted_slot_not_admitted 'The running slot is not listed in the boot record. Boot from an admitted slot before retrying.'

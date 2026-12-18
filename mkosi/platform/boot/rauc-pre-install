@@ -1,0 +1,21 @@
+#!/bin/bash
+# RAUC 1.15.2 runs this before its handler can change slot status or contents.
+[[ "${RAUC_META_CERALIVE_BOOT_STATE_VERSION:-}" == 2 ]] && exit 0
+# Certificate rotation has no OS image and cannot install a selector. Only
+# exempt the existing cert-only handler path, not unknown or mixed payloads.
+if [[ -n "${RAUC_TARGET_SLOTS:-}" ]]; then
+  seen_cert=0
+  for index in ${RAUC_TARGET_SLOTS}; do
+    [[ "${index}" =~ ^[1-9][0-9]*$ ]] || exit 1
+    image_class="RAUC_IMAGE_CLASS_${index}"
+    case "${!image_class:-}" in
+      certs) seen_cert=1 ;;
+      '') ;;
+      *) seen_cert=0; break ;;
+    esac
+  done
+  (( seen_cert == 0 )) || exit 0
+fi
+message='is13_bundle_generation_refused: This device requires a v2 bundle; pre-v2 bundles cannot be installed.'
+printf '<< error %s\n' "${message}"
+exit 1

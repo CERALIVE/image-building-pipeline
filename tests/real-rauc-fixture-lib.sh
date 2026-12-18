@@ -33,12 +33,21 @@ SH
   cat >"${work}/bin/findmnt" <<'SH'
 #!/bin/sh
 if [ "$*" = '-nro SOURCE /' ]; then
-  readlink -f "/dev/disk/by-partlabel/${FIXTURE_PREFIX:-}rootfs_a"
+  readlink -f "/dev/disk/by-partlabel/${FIXTURE_PREFIX:-}rootfs_${FIXTURE_SLOT:-a}"
+elif [ "$*" = "-rn -o MAJ:MIN,FSTYPE,FSROOT -M ${CERALIVE_BOOT_DIR}" ]; then
+  printf '%s\n' "${TEST_FAT-179:1 vfat /}"
+elif [ "$*" = '-rn -o MAJ:MIN,FSTYPE,FSROOT -M /' ]; then
+  printf '%s ext4 /\n' "${TEST_ROOT:-179:2}"
 else exec /usr/bin/findmnt "$@"; fi
 SH
   cat >"${work}/bin/lsblk" <<'SH'
 #!/bin/sh
 case "$1 $2" in
+  '-rno MAJ:MIN,TYPE,PKNAME,PARTN,PARTLABEL')
+    [ "${TEST_NO_PARTN:-0}" != 1 ] || exit 1
+    if [ -n "${TEST_INVENTORY:-}" ]; then exec cat "$TEST_INVENTORY"; fi
+    printf '179:1 part mmcblk0 1 boot\n179:2 part mmcblk0 2 rootfs_a\n179:3 part mmcblk0 3 rootfs_b\n'
+    exit 0 ;;
   '-dnro PKNAME'|'-dnro PARTLABEL')
     for letter in a b; do
       label="${FIXTURE_PREFIX:-}rootfs_$letter"

@@ -3,17 +3,24 @@
 #
 # WHY a boot.scr and not fw_setenv/extlinux alone (decision D3): the vendor U-Boot
 # is ENV_IS_NOWHERE — `fw_setenv` does not persist, so RAUC's stock BOOT_ORDER/
-# bootcount cannot live in U-Boot env. Instead the A/B state is a TEXT FILE on this
-# FAT boot partition (boot_state.txt), which this script reads with `env import`,
-# mutates, and writes back with `fatwrite`. extlinux.conf is static and cannot
-# decrement a counter; this script is what makes failed-boot rollback work.
+# bootcount cannot live in U-Boot env. Instead the A/B state is a checksum-protected
+# record on this FAT boot partition (boot_state.txt), which this script reads with
+# `env import -c`, mutates, and writes back with `env export -c` + `fatwrite`.
+# extlinux.conf is static and cannot decrement a counter; this script is what makes
+# failed-boot rollback work.
 #
 # ALGORITHM (the userspace twin lives in ceralive-boot-state.sh `boot-select`):
 #   1. import board specifics (console, fdtfile) from cera_board.env  [from manifest]
-#   2. import A/B state (BOOT_ORDER, BOOT_A_LEFT, BOOT_B_LEFT) from boot_state.txt
-#   3. pick the first slot in BOOT_ORDER whose *_LEFT > 0   (the "primary")
-#   4. DECREMENT that slot's counter and persist boot_state.txt  (so an OS that
-#      never marks itself good bleeds 3->2->1->0 and the NEXT boot skips it)
+#   2. import the version-2 record (BOOT_STATE_VERSION, BOOT_ORDER, BOOT_A_LEFT,
+#      BOOT_B_LEFT) from boot_state.txt. It is the ONLY admission authority: a
+#      missing, short, bad-CRC, wrong-version or invalid record loads NO rootfs and
+#      writes nothing — automatic selection stops and recovery.scr is the manual way
+#      out. There are no defaults and no backup copy to fall back to.
+#   3. pick the first slot in BOOT_ORDER whose *_LEFT > 0   (the "primary"); a slot
+#      that is not listed is never tried
+#   4. DECREMENT that slot's counter, persist boot_state.txt and READ IT BACK (so an
+#      OS that never marks itself good bleeds 3->2->1->0 and the NEXT boot skips
+#      it); an attempt that cannot be persisted and verified is not booted
 #   5. if every counter is exhausted, last-resort boot the head of BOOT_ORDER
 #   6. boot kernel+DTB+initrd from the chosen rootfs slot's /boot (kernel rides in
 #      the rootfs per the frozen contract), root=PARTLABEL=rootfs_<a|b>
@@ -52,21 +59,33 @@ if load ${devtype} ${devnum}:1 ${loadaddr} cera_board.env; then
   env import -t ${loadaddr} ${filesize}
 fi
 
-# --- A/B boot state (defaults are safe if the file is missing/partial)
-setenv BOOT_ORDER "A B"
-setenv BOOT_A_LEFT 3
-setenv BOOT_B_LEFT 3
-if load ${devtype} ${devnum}:1 ${loadaddr} boot_state.txt; then
-  env import -t ${loadaddr} ${filesize}
-fi
+# --- A/B boot state: the version-2 record (layout in ceralive-boot-state.sh).
+#     `env import -c` verifies the CRC-32 over the whole 4 KiB block, and imports
+#     only the four listed names, so the file cannot set any other variable.
+#     `load` reports ${filesize} in hex without a prefix; ${cera_state_size} is
+#     the same length for `env export -s` and `fatwrite`. Writers detect this
+#     selector by the cera_state_version line.
+setenv cera_state_version 2
+setenv cera_state_size 0x1000
+setenv cera_state_filesize 1000
+# Canonical export scratch, separate from the loaded record and its 4 KiB CRC range.
+setenv cera_state_check_addr 0x00e00000
 
-# U-Boot must reject malformed state before choosing a slot. Userspace cannot
-# repair an interrupted FAT write unless a known-good factory slot boots first.
-setenv cera_state_valid 0
-if test "${BOOT_ORDER}" = "A B"; then setenv cera_state_valid 1; fi
-if test "${BOOT_ORDER}" = "B A"; then setenv cera_state_valid 1; fi
-if test "${BOOT_ORDER}" = "A"; then setenv cera_state_valid 1; fi
-if test "${BOOT_ORDER}" = "B"; then setenv cera_state_valid 1; fi
+# cera_load_state — (re)read the record. Every imported name is deleted first:
+# `env import` keeps the old value of a listed name the record does not carry.
+# One line on purpose: the usual `setenv <cmd> '...'` + `run <cmd>` form.
+setenv cera_load_state 'setenv BOOT_STATE_VERSION; setenv BOOT_ORDER; setenv BOOT_A_LEFT; setenv BOOT_B_LEFT; setenv cera_state_valid 0; if load ${devtype} ${devnum}:1 ${loadaddr} boot_state.txt; then if test "${filesize}" = "${cera_state_filesize}"; then if env import -c ${loadaddr} ${filesize} BOOT_STATE_VERSION BOOT_ORDER BOOT_A_LEFT BOOT_B_LEFT; then setenv cera_state_valid 1; fi; fi; fi'
+run cera_load_state
+
+# A CRC only proves the bytes are the ones a writer meant: the fields must still be
+# exactly what both writers produce.
+if test "${BOOT_STATE_VERSION}" != "${cera_state_version}"; then setenv cera_state_valid 0; fi
+setenv cera_order_valid 0
+if test "${BOOT_ORDER}" = "A B"; then setenv cera_order_valid 1; fi
+if test "${BOOT_ORDER}" = "B A"; then setenv cera_order_valid 1; fi
+if test "${BOOT_ORDER}" = "A"; then setenv cera_order_valid 1; fi
+if test "${BOOT_ORDER}" = "B"; then setenv cera_order_valid 1; fi
+if test "${cera_order_valid}" = "0"; then setenv cera_state_valid 0; fi
 setenv cera_a_valid 0
 setenv cera_b_valid 0
 for n in 0 1 2 3; do
@@ -75,17 +94,23 @@ for n in 0 1 2 3; do
 done
 if test "${cera_a_valid}" = "0"; then setenv cera_state_valid 0; fi
 if test "${cera_b_valid}" = "0"; then setenv cera_state_valid 0; fi
-if test "${cera_state_valid}" = "0"; then
-  echo "CeraLive: invalid boot state — restoring factory-safe A/B defaults"
-  setenv BOOT_ORDER "A B"
-  setenv BOOT_A_LEFT 3
-  setenv BOOT_B_LEFT 3
-  env export -t ${loadaddr} BOOT_ORDER BOOT_A_LEFT BOOT_B_LEFT
-  if fatwrite ${devtype} ${devnum}:1 ${loadaddr} boot_state.txt ${filesize}; then
-    echo "CeraLive: repaired boot_state.txt"
+# Import projects the four names; a byte-for-byte canonical export additionally
+# rejects duplicate/extra entries, escapes, reordered fields and nonzero padding.
+if test "${cera_state_valid}" = "1"; then
+  if env export -c -s ${cera_state_size} ${cera_state_check_addr} BOOT_A_LEFT BOOT_B_LEFT BOOT_ORDER BOOT_STATE_VERSION; then
+    if cmp.b ${loadaddr} ${cera_state_check_addr} ${cera_state_size}; then
+      setenv cera_state_valid 1
+    else
+      setenv cera_state_valid 0
+    fi
   else
-    echo "CeraLive: WARNING could not persist repaired boot_state.txt"
+    setenv cera_state_valid 0
   fi
+fi
+if test "${cera_state_valid}" = "0"; then
+  echo "CeraLive: boot state record missing, damaged or not version ${cera_state_version} — no slot is booted"
+  echo "CeraLive: automatic slot selection stopped; recovery.scr boots a chosen slot by hand"
+  exit
 fi
 echo "BOOT_ORDER=${BOOT_ORDER} A_LEFT=${BOOT_A_LEFT} B_LEFT=${BOOT_B_LEFT}"
 
@@ -134,12 +159,26 @@ if test "${cera_exhausted}" = "0"; then
   if test "${cera_cur}" = "1"; then setenv cera_next 0; fi
   if test "${cera_slot}" = "A"; then setenv BOOT_A_LEFT "${cera_next}"; fi
   if test "${cera_slot}" = "B"; then setenv BOOT_B_LEFT "${cera_next}"; fi
-  env export -t ${loadaddr} BOOT_ORDER BOOT_A_LEFT BOOT_B_LEFT
-  if fatwrite ${devtype} ${devnum}:1 ${loadaddr} boot_state.txt ${filesize}; then
-    echo "CeraLive: ${cera_slot} attempts now A=${BOOT_A_LEFT} B=${BOOT_B_LEFT} (persisted)"
-  else
-    echo "CeraLive: WARNING could not persist boot_state.txt"
+  # The spent attempt only counts once it reads back from the medium. A write that
+  # fails, or lands but reads back different, must not boot this attempt: the next
+  # boot would otherwise find the same budget and retry without end.
+  setenv cera_expect "${cera_state_version}|${BOOT_ORDER}|${BOOT_A_LEFT}|${BOOT_B_LEFT}"
+  setenv cera_persisted 0
+  if env export -c -s ${cera_state_size} ${loadaddr} BOOT_A_LEFT BOOT_B_LEFT BOOT_ORDER BOOT_STATE_VERSION; then
+    if fatwrite ${devtype} ${devnum}:1 ${loadaddr} boot_state.txt ${cera_state_size}; then
+      run cera_load_state
+      if test "${cera_state_valid}|${BOOT_STATE_VERSION}|${BOOT_ORDER}|${BOOT_A_LEFT}|${BOOT_B_LEFT}" = "1|${cera_expect}"; then
+        if env export -c -s ${cera_state_size} ${cera_state_check_addr} BOOT_A_LEFT BOOT_B_LEFT BOOT_ORDER BOOT_STATE_VERSION; then
+          if cmp.b ${loadaddr} ${cera_state_check_addr} ${cera_state_size}; then setenv cera_persisted 1; fi
+        fi
+      fi
+    fi
   fi
+  if test "${cera_persisted}" = "0"; then
+    echo "CeraLive: could not persist and read back the spent attempt — not booting slot ${cera_slot}"
+    exit
+  fi
+  echo "CeraLive: ${cera_slot} attempts now A=${BOOT_A_LEFT} B=${BOOT_B_LEFT} (persisted, read back)"
 fi
 
 # --- boot the chosen slot. Kernel/DTB/initrd ride INSIDE the rootfs slot's /boot

@@ -1317,6 +1317,9 @@ EOF
   repro_prereqs || skip "rauc/ext4/dev-PKI not available"
   local tree="$BATS_TEST_TMPDIR/repro-vtree"; mkdir -p "$tree/etc"
   printf 'x\n' > "$tree/etc/hostname"
+  ROOT="$tree" COMPATIBLE_STRING=ceralive-rock-5b-plus \
+    bash "$PIPELINE_DIR/mkosi/platform/boot/install-boot.sh" rootfs
+  printf 'PARTLABEL=data /data ext4 defaults,noatime,nofail,x-systemd.growfs 0 2\n' >>"$tree/etc/fstab"
   local out="$BATS_TEST_TMPDIR/rv"; mkdir -p "$out"
   run env CERALIVE_RAUC_PKI_DIR="$PIPELINE_DIR/.dev-keys" \
       COMPATIBLE_STRING="ceralive-rock-5b-plus" \
