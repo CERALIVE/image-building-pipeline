@@ -56,6 +56,10 @@ Keep [physical bench-label verification](docs/DEFERRED.md) item 12 open without 
 ## WHERE TO LOOK
 | Code path or task | Contract |
 |---|---|
+| Hostname reconcile and Rock recheck logging | [Polling services](docs/agents/key-facts.md#polling-services); `tests/runtime-services.bats` |
+| CeraUI build stamps across OTA, APT and rollback | [Migration contract](docs/agents/key-facts.md); `tests/ceraui-build-stamps.test.sh` |
+| Factory-only data expansion and existing OTA media [PARTIAL] | [Partition contract](docs/partition-contract.md#8-change-control), [qualification](docs/factory-storage.md) |
+| Rock 5B+ Type-C attachment budgets, active USB guard and dual restoration | [Rock camera recovery](docs/agents/key-facts.md#rock-camera-recovery) |
 | Before changing anything else here, open docs/agents/README.md and read the contract for the subsystem you touch | [Reference index](docs/agents/README.md) |
 | Repository scope and legacy context | [Overview (preamble)](docs/agents/overview.md) |
 | Role and ownership | [ROLE IN THE GROUP](docs/agents/role-in-the-group.md) |
@@ -73,6 +77,7 @@ Keep [physical bench-label verification](docs/DEFERRED.md) item 12 open without 
 | First-boot WiFi provisioning portal [PARTIAL]: brand mark, lock, notice and fail-soft rendering | [Portal contract](docs/agents/add-on-subsystem.md); [flow and brand refresh](docs/wifi-provisioning.md) |
 | Kiosk display and input stack | [KIOSK STACK](docs/agents/kiosk-stack.md) |
 | Selected audio card re-enumeration [PARTIAL: host tests only] | [Audio contract](docs/agents/key-facts.md); `tests/audio-card-reprobe.test.sh` |
+| Rock USB-C camera recovery [PARTIAL] | [Policy and bench limits](docs/agents/key-facts.md#rock-camera-recovery); `tests/runtime-services.bats` |
 | Hardware-class registry, family exclusions, board add-backs, resolver output and kernel exclusions [EXISTS] | [Hardware policy](docs/hardware-policy.md) |
 | Final-rootfs firmware closure after size gate [EXISTS: artifact gate] | [Closure contract](docs/firmware-closure.md); `tests/firmware-closure-gate.test.sh` |
 | Unsafe build/runtime patterns | [ANTI-PATTERNS](docs/agents/anti-patterns.md) |

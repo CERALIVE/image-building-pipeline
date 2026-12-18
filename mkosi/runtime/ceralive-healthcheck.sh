@@ -150,7 +150,9 @@ partlabel_guard() {
   if [[ ! -r "${fstab}" || ! -r "${conf}" ]]; then
     guard_violation "fstab or RAUC system.conf unavailable: ${fstab} ${conf}"; return
   fi
-  for mount in /boot /data; do
+  local boot_mount=/boot
+  if grep -qx 'bootloader=grub' "$conf"; then boot_mount=/boot/efi; fi
+  for mount in "$boot_mount" /data; do
     expected="$(awk -v mount="${mount}" '$1 ~ /^PARTLABEL=/ && $2 == mount {sub(/^PARTLABEL=/,"",$1); print $1}' "${fstab}")"
     [[ -n "${expected}" && "${expected}" != *$'\n'* ]] || {
       guard_violation "fstab ${mount} PARTLABEL missing or ambiguous: ${expected}"; return;
@@ -172,7 +174,7 @@ partlabel_guard() {
       guard_violation "duplicate PARTLABEL=${label} across disks ${labels[${label}]}"; return
     fi
   done
-  for mount in / /boot /data; do
+  for mount in / "$boot_mount" /data; do
     source="$("${findmnt_bin}" -n -o SOURCE "${mount}")" || {
       guard_violation "${mount} mount source unavailable"; return;
     }
@@ -186,7 +188,7 @@ partlabel_guard() {
     fi
     disk="${parent}"
     if [[ "${mount}" != / ]]; then
-      if [[ "${mount}" == /boot ]]; then expected="${refs[0]}"; else expected="${refs[1]}"; fi
+      if [[ "${mount}" == "$boot_mount" ]]; then expected="${refs[0]}"; else expected="${refs[1]}"; fi
       actual="${devices[${source}]:-}"
       [[ "${actual}" == "${expected}" ]] || {
         guard_violation "${mount} source ${source} has PARTLABEL=${actual}, fstab expects ${expected}"; return;
@@ -198,7 +200,7 @@ partlabel_guard() {
       }
     fi
   done
-  log "PARTLABEL guard: /, /boot and /data on ${disk}; referenced labels unique"
+  log "PARTLABEL guard: /, $boot_mount and /data on ${disk}; referenced labels unique"
 }
 
 partlabel_guard_ok() {
@@ -437,7 +439,19 @@ marker_matches_boot() {
     grep -Fxq "boot-id ${BOOT_ID}" "${MARKER}"
 }
 
+data_ready_ok() {
+  local helper="${CERALIVE_DATA_READY_BIN:-/usr/libexec/ceralive/ceralive-data-ready}"
+  if [[ -e /etc/systemd/system/ceralive-data-ready.service && ! -x "$helper" ]]; then
+    fail 'data readiness helper missing; slot left unconfirmed'
+    return 1
+  fi
+  if [[ -x "$helper" ]]; then
+    "$helper" || { fail 'persistent data is not ready; slot left unconfirmed'; return 1; }
+  fi
+}
+
 mark_good() {
+   data_ready_ok || return 1
    partlabel_guard_ok && dpkg_integrity_ok && drill_guard_ok || return 1
    if [[ "${KERNEL_CONFIRM_PENDING:-0}" == 1 ]]; then
      kernel_running_identity_matches || { fail 'kernel identity mismatch'; return 1; }
@@ -475,6 +489,7 @@ mark_good() {
 }
 
 main() {
+   data_ready_ok || exit 1
    partlabel_guard_ok && dpkg_integrity_ok && drill_guard_ok || exit 1
   load_conf
 

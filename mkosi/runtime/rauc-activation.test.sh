@@ -153,7 +153,7 @@ if ! SYSTEMD_UNIT_PATH="$TMP/root/etc/systemd/system:$TMP/root/usr/lib/systemd/s
   command cat "$TMP/manager-dump"
   fail 'offline systemd manager dump'
 fi
-if ! grep -A 65 'ceralive-rauc-activate.service:' "$TMP/manager-dump" | grep -Fq 'Conflicts: shutdown.target'; then
+if ! grep -A 65 'ceralive-rauc-activate.service:' "$TMP/manager-dump" | grep -Fc 'Conflicts: shutdown.target' >/dev/null; then
   fail 'implicit Conflicts=shutdown.target not observed in offline manager dump'
 fi
 ok 'offline systemd manager: implicit Conflicts=shutdown.target'
@@ -175,8 +175,25 @@ EOF
 mkdir -p "$TMP/root/etc/systemd/system/multi-user.target.wants"
 ln -s ../ceralive-rauc-activate.service "$TMP/root/etc/systemd/system/multi-user.target.wants/ceralive-rauc-activate.service"
 ln -s ../zz-activate-probe.service "$TMP/root/etc/systemd/system/multi-user.target.wants/zz-activate-probe.service"
-if ! systemd-analyze verify --root "$TMP/root" multi-user.target 2>&1 | grep -Fq 'Found ordering cycle'; then
+# Capture first: with pipefail, `| grep -q` can exit at the match while
+# systemd-analyze still writes its "deleted to break" line, and the SIGPIPE
+# (141) fails the pipeline even though the cycle was found.
+if ! probe_out="$(systemd-analyze verify --root "$TMP/root" multi-user.target 2>&1)"; then
+  printf '%s\n' "$probe_out"
+  fail 'ordering probe: systemd-analyze verify failed'
+fi
+if ! grep -Fq 'Found ordering cycle' <<<"$probe_out"; then
   fail 'ordering probe did not observe activation After=rauc.service'
+fi
+# Removing the actual ordering edge must remove the probe cycle. This keeps
+# an unrelated fixture cycle from satisfying the positive control above.
+sed -i 's/^After=rauc.service dbus.service$/After=dbus.service/' \
+  "$TMP/root/etc/systemd/system/ceralive-rauc-activate.service"
+systemd-analyze verify --root "$TMP/root" multi-user.target >"$TMP/probe-negative" 2>&1 \
+  || { command cat "$TMP/probe-negative"; fail 'negative ordering probe failed'; }
+if grep -Fq 'Found ordering cycle' "$TMP/probe-negative"; then
+  command cat "$TMP/probe-negative"
+  fail 'ordering probe still reports a cycle without activation After=rauc.service'
 fi
 ok 'dynamic ordering probe: activation is after RAUC'
 

@@ -111,7 +111,10 @@ request:
 
 1. The `POST` handler writes the user's profile: `nmcli connection add … con-name
    ceralive-wifi … wifi-sec.psk <psk>` (credentials → NM storage only). The PSK is passed
-   as quoted argv, never via a shell string or a file.
+   as quoted argv, never via a shell string or a file. The handler discards both
+   output streams from `nmcli` so the HTTP status line comes first and raw
+   diagnostics stay out of the journal. If saving fails, the portal logs the
+   operation and exit code, shows the retry form and starts no handoff.
 2. It answers the browser, then fires a detached worker in its own transient unit:
    `systemd-run --no-block --collect --unit=ceralive-provision-connect
    --property=RuntimeMaxSec=120 ceralive-provision connect ceralive-wifi`. The transient

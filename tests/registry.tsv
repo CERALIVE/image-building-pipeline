@@ -40,6 +40,7 @@ tests/generate-dev-rauc-pki.sh	tool	support	default-fixture	materializes the ign
 # --- bats suites (run order) ---------------------------------------------
 tests/image-route.bats	bats	unit	default-bats	offline image profile, bounded transport, sealed authentication and measurement-purpose contracts
 tests/image_route_test.py	tool	unit	invoked-by-suite	artifact framing and capsule contracts driven by image-route.bats
+tests/firmware_receipt_parity_test.py	tool	unit	invoked-by-suite	firmware sweep receipt parity against pinned master driven by image-route.bats
 tests/image_profile_test.py	tool	unit	invoked-by-suite	Python-child launcher and resource admission contracts driven by image-route.bats
 tests/qemu_launch_test.py	tool	unit	invoked-by-suite	headless VM launch and terminal isolation contracts driven by image-route.bats
 tests/container_engine_test.py	tool	unit	invoked-by-suite	system container socket and host isolation contracts driven by image-route.bats
@@ -140,6 +141,7 @@ tests/ssh-enablement-contract.test.sh	shell	unit	default-shell	production ssh st
 tests/data-persistence-public-symlink.test.sh	shell	unit	default-shell	the /data seeding loop preserves the frontend public symlink
 tests/resolv-conf-symlink.test.sh	shell	unit	default-shell	/etc/resolv.conf ends up the systemd-resolved stub symlink
 tests/resolv-conf-bind-mount.test.sh	shell	unit	default-shell	the resolv.conf bind-mount variant of the same contract
+tests/ceraui-build-stamps.test.sh	shell	unit	default-shell	CeraUI revision/version stamps on /data follow the booted slot after an OTA, package upgrades keep their own
 tests/interface-naming-path-match.test.sh	shell	unit	default-shell	.link Path= matches on both the retired-vendor and mainline ID_PATH spellings
 tests/board-quirk-udev-rules.test.sh	shell	unit	default-shell	the board-manifest-gated M.2 SIM quirk rows reach the LIVE ./build writer via the QUIRKS_* -> CERALIVE_BOARD_QUIRKS -> PassEnvironment plumbing, and reach ONLY boards that declare the quirk
 mkosi/customize/test-quirks.sh	shell	unit	default-shell	hermetic dispatch_quirks unit test: usb_power_optimization + m2_modem_sim_workaround handlers invoked, hdmi_input_emi_shield logged-deferred with no handler, unknown quirk warns-and-continues (exit 0)
@@ -275,3 +277,11 @@ tests/manifests/fixtures/hardware-policy/valid-include.yaml	fixture	support	not-
 tests/manifests/fixtures/production-baseline/orange-pi-5-plus.params	fixture	support	not-executed	frozen production resolve output; a diff here means the production path moved
 tests/manifests/fixtures/production-baseline/rock-5b-plus.params	fixture	support	not-executed	frozen production resolve output; a diff here means the production path moved
 tests/manifests/fixtures/production-baseline/x86-minipc.params	fixture	support	not-executed	frozen production resolve output; a diff here means the production path moved
+tests/rock-layout.test.sh	shell	integration	default-shell	ROCK factory geometry and idempotent data-only partition expansion
+tests/grow-data-257.test.sh	shell	integration	opt-in	Target systemd 257 growth contract using an explicitly selected existing pipeline builder
+tests/grow-data-entrypoint.test.sh	shell	unit	default-shell	Shipped growth main disk discovery, targeting, validation failures and cleanup with external I/O mocked
+tests/bundle-layout-inspect.test.sh	shell	unit	default-shell	Board-specific full-slot bundle inspector and production preflash metadata acceptance/rejection
+tests/grow-data-loop-257.test.sh	shell	integration	opt-in	Privileged target257 loop growth preserves nonzero loader gap and fixed partition bytes
+tests/data-readiness.test.sh	shell	unit	default-shell	ROCK data growth readiness and health refusal
+tests/rock-ota.test.sh	shell	unit	default-shell	Signed update geometry and measured-media policy
+tests/real-rauc-fixture-lib.sh	helper	support	invoked-by-suite	Shared real RAUC slot geometry and isolated service device lookup

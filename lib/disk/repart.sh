@@ -34,6 +34,9 @@ stage_repart_dir() {
     else
       cp "${f}" "${dest}/"
     fi
+    if [[ "${f##*/}" == 40-data.conf ]]; then
+      stage_factory_data_floor "$dest/40-data.conf" "${BOARD_ID:-}" "$single_slot"
+    fi
     copied=$(( copied + 1 ))
   done
   shopt -u nullglob

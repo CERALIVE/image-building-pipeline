@@ -7,6 +7,8 @@ set -Eeuo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PIPELINE_DIR="$(cd "${HERE}/.." && pwd)"
+# shellcheck source=tests/real-rauc-fixture-lib.sh
+source "${HERE}/real-rauc-fixture-lib.sh"
 WORK="$(mktemp -d "${TMPDIR:-/var/tmp}/ceralive-rauc-contract.XXXXXX")"
 CONF="${WORK}/system.conf"
 BUNDLE="${WORK}/bundle/probe.raucb"
@@ -114,6 +116,9 @@ release_harness_mounts() {
     remaining=0
     while read -r loop backing; do
       [[ "${backing}" == "${WORK}"/* ]] || continue
+      if [[ "${keep_slot_loops:-0}" == 1 && ( "${loop}" == "${slot_a_loop:-}" || "${loop}" == "${slot_b_loop:-}" ) ]]; then
+        continue
+      fi
       remaining=1
       sudo -n losetup -d "${loop}" 2>/dev/null || true
     done < <(losetup -l -n -O NAME,BACK-FILE 2>/dev/null || true)
@@ -132,6 +137,7 @@ cleanup() {
   stop_service
   stop_descendants
   remove_priority_fixture || leaked=1
+  keep_slot_loops=0
   release_harness_mounts
   while read -r _ source; do
     [[ "${source}" == "${WORK}"/* ]] && leaked=1
@@ -234,9 +240,14 @@ done
 printf 'factory-slot-a\n' >"${WORK}/slot-a-tree/etc/ceralive-rauc-probe"
 printf 'factory-slot-b\n' >"${WORK}/slot-b-tree/etc/ceralive-rauc-probe"
 printf 'updated-arm64-bundle\n' >"${WORK}/update-tree/etc/ceralive-rauc-probe"
-truncate -s 4096M "${WORK}/slot-a.ext4" "${WORK}/slot-b.ext4"
+rauc_fixture_slot_images "${WORK}"
 mkfs.ext4 -q -F -L rootfs_a -d "${WORK}/slot-a-tree" "${WORK}/slot-a.ext4"
 mkfs.ext4 -q -F -L rootfs_b -d "${WORK}/slot-b-tree" "${WORK}/slot-b.ext4"
+keep_slot_loops=1
+slot_a_loop="$(sudo -n losetup --find --show "${WORK}/slot-a.ext4")"
+slot_b_loop="$(sudo -n losetup --find --show "${WORK}/slot-b.ext4")"
+rauc_fixture_device_map "${WORK}" "${slot_a_loop}" "${slot_b_loop}"
+
 cp "${PIPELINE_DIR}/mkosi/platform/boot/ceralive-boot-state.sh" "${WORK}/ceralive-boot-state.sh"
 # The adapter SOURCES the shared slot-state core, resolving it as a repo-relative
 # sibling or at its installed device path. A mktemp staging dir is neither, so the
@@ -279,26 +290,6 @@ cp -a "${generated_root}/." "${WORK}/update-tree/"
 printf 'PARTLABEL=data /data ext4 defaults,noatime,nofail,x-systemd.growfs 0 2\n' >>"${WORK}/update-tree/etc/fstab"
 SERIAL_CONSOLE=ttyS2:1500000 DTB_NAME=rk3588-rock-5b-plus.dtb BOARD_ID=rock-5b-plus \
   bash "${PIPELINE_DIR}/mkosi/platform/boot/install-boot.sh" boot-partition "${WORK}/fat" >/dev/null
-# This service fixture runs from the CI host's root, not the synthetic GPT.
-# Model only the admission hook's exact inventory requests; RAUC itself still
-# mounts and installs its signed bundle and exercises the configured handlers.
-cat >"${WORK}/bin/findmnt" <<'EOF'
-#!/bin/bash
-case "$*" in
-  "-rn -o MAJ:MIN,FSTYPE,FSROOT -M ${CERALIVE_BOOT_DIR}") echo '179:1 vfat /' ;;
-  '-rn -o MAJ:MIN,FSTYPE,FSROOT -M /') echo '179:2 ext4 /' ;;
-  *) exec /usr/bin/findmnt "$@" ;;
-esac
-EOF
-cat >"${WORK}/bin/lsblk" <<'EOF'
-#!/bin/bash
-if [[ "$*" == '-rno MAJ:MIN,TYPE,PKNAME,PARTN,PARTLABEL' ]]; then
-  printf '179:1 part mmcblk0 1 boot\n179:2 part mmcblk0 2 rootfs_a\n179:3 part mmcblk0 3 rootfs_b\n'
-else
-  exec /usr/bin/lsblk "$@"
-fi
-EOF
-chmod +x "${WORK}/bin/"{findmnt,lsblk}
 sed -e "s|^data-directory=/data/ceralive/rauc$|data-directory=${WORK}/data/rauc|" \
   -e "s|^bootloader-custom-backend=.*$|bootloader-custom-backend=${WORK}/backend.sh|" \
   -e "s|^path=/etc/rauc/ceralive-keyring.pem$|path=${WORK}/pki/root-ca.pem|" \
@@ -336,7 +327,7 @@ COMPATIBLE_STRING=ceralive-rock-5b-plus BUNDLE_VERSION=runtime-contract BUNDLE_O
   # shellcheck source=../lib/build-bundle.sh
   source "${PIPELINE_DIR}/lib/build-bundle.sh"
   rauc --keyring="${RAUC_ROOT_CA}" extract "${BUNDLE}" "${WORK}/legacy-content"
-  rm -- "${WORK}/legacy-content/"{install-check.sh,boot-script-abi.sh,ceralive-boot-state.sh,boot-state-core.sh}
+  rm -- "${WORK}/legacy-content/"{install-check.sh,layout-check,boot-script-abi.sh,ceralive-boot-state.sh,boot-state-core.sh}
   write_manifest "${WORK}/legacy-content/manifest.raucm" ceralive-rock-5b-plus runtime-contract-pre-v2
   bundle_with_rauc "${WORK}/legacy-content" "${LEGACY_BUNDLE}"
 ) >"${WORK}/legacy-bundle.log" 2>&1
@@ -455,8 +446,7 @@ grep -Fq 'Bundle Format:  verity' "${WORK}/rauc-info.txt"
 grep -Fq 'Adaptive:  block-hash-index' "${WORK}/rauc-info.txt"
 printf 'VERITY_INFO=PASS adaptive block-hash-index\n'
 
-truncate -s 8300M "${WORK}/gpt.raw"
-sgdisk -o -n 1:2048:+4096M -c 1:rootfs_a -n 2:0:+4096M -c 2:rootfs_b "${WORK}/gpt.raw" >/dev/null
+rauc_fixture_gpt "${WORK}"
 gpt_loop="$(sudo -n losetup --find --show --partscan "${WORK}/gpt.raw")"
 for _ in $(seq 1 30); do
   [[ -b "${gpt_loop}p1" && -b "${gpt_loop}p2" ]] && break
@@ -491,6 +481,7 @@ sed -e "s|^device=${WORK}/slot-a.ext4$|device=${gpt_loop}p1|" \
     -e "s|^device=${WORK}/slot-b.ext4$|device=${gpt_loop}p2|" \
     -e "s|^post-install=/bin/true$|post-install=${generated_root}/usr/lib/rauc/ceralive-post-install|" \
     "${CONF}" >"${WORK}/gpt-system.conf"
+rauc_fixture_device_map "${WORK}" "${gpt_loop}p1" "${gpt_loop}p2"
 CONF="${WORK}/gpt-system.conf"
 start_service "${WORK}/service-gpt.log"
 timeout 120 rauc -c "${CONF}" install "${BUNDLE}" >"${WORK}/client-gpt.log" 2>&1
@@ -498,6 +489,7 @@ stop_service
 [[ "$(sudo -n e2label "${gpt_loop}p2")" == rootfs_b ]]
 [[ "$(sudo -n lsblk -ndo PARTLABEL "${gpt_loop}p2")" == rootfs_b ]]
 printf 'GPT_LABEL=PASS installed verity rootfs_b has its own GPT PARTLABEL as ext4 label\n'
+rauc_fixture_device_map "${WORK}" "${slot_a_loop}" "${slot_b_loop}"
 sudo -n losetup -d "${gpt_loop}"
 # A runner's udev removes the last by-partlabel entry (and sometimes its
 # directory) after loop detach. Wait for that removal before creating our link.

@@ -69,17 +69,93 @@ setup_data_persistence() {
 
   log "persisting CeraLive state on ${data_root} (config/logs/wifi/srtla)"
 
+  local grow_order="" boot_mount=/boot boot_unit=boot.mount
+  if [[ "${SINGLE_SLOT_FALLBACK:-false}" == false ]]; then
+    grow_order=",x-systemd.after=ceralive-grow-data.service,x-systemd.requires=ceralive-grow-data.service"
+    if [[ "${FAMILY:-}" == x86_64 || "${ARCH:-}" == amd64 ]]; then
+      boot_mount=/boot/efi
+      boot_unit=boot-efi.mount
+    fi
+  fi
   if ! grep -qE "^[^#]*[[:space:]]${data_root}[[:space:]]" /etc/fstab 2>/dev/null; then
     mkdir -p "${data_root}"
-    printf 'PARTLABEL=%s\t%s\text4\tdefaults,noatime,nofail,x-systemd.growfs\t0\t2\n' \
-      "${data_partlabel}" "${data_root}" >>/etc/fstab
+    printf 'PARTLABEL=%s\t%s\text4\tdefaults,noatime,nofail,x-systemd.growfs%s\t0\t2\n' \
+      "${data_partlabel}" "${data_root}" "$grow_order" >>/etc/fstab
+  fi
+
+  if [[ -n "$grow_order" ]]; then
+    mkdir -p /etc/systemd/system/ceralive-migrate-data.service.d
+    install -D -m 0755 "${CERALIVE_RUNTIME_SRC:?}/ceralive-grow-data.sh" /usr/libexec/ceralive/ceralive-grow-data
+    cat >/etc/systemd/system/ceralive-grow-data.service <<UNIT
+[Unit]
+Description=Grow persistent data partition to the boot disk capacity
+DefaultDependencies=no
+Wants=systemd-udev-settle.service
+After=systemd-udev-settle.service
+Requires=${boot_unit}
+After=${boot_unit}
+Before=data.mount
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/ceralive/ceralive-grow-data ${data_partlabel} ${boot_mount}
+RemainAfterExit=yes
+UNIT
+    cat >/etc/systemd/system/ceralive-migrate-data.service.d/data-growth.conf <<UNIT
+[Unit]
+Requires=systemd-growfs@data.service
+After=systemd-growfs@data.service
+
+[Service]
+ExecStartPre=/usr/libexec/ceralive/ceralive-data-ready --finish ${boot_mount}
+UNIT
+
+    install -D -m 0644 "${CERALIVE_RUNTIME_SRC:?}/ceralive-data-capacity-lib.sh" /usr/libexec/ceralive/ceralive-data-capacity-lib.sh
+    install -D -m 0755 "${CERALIVE_RUNTIME_SRC:?}/ceralive-data-ready.sh" /usr/libexec/ceralive/ceralive-data-ready
+    cat >/etc/systemd/system/ceralive-data-ready.service <<UNIT
+[Unit]
+Description=Verify persistent data readiness for health and updates
+Wants=ceralive-grow-data.service data.mount systemd-growfs@data.service
+After=ceralive-grow-data.service data.mount systemd-growfs@data.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/ceralive/ceralive-data-ready --check ${boot_mount}
+TimeoutStartSec=30s
+Restart=no
+RemainAfterExit=yes
+UNIT
+    # fstab starts fsck as a sibling of the mount. It must not repair-write a
+    # refused card while the mount itself is still waiting for partition growth.
+    local data_fsck
+    data_fsck=$(systemd-escape --path --template=systemd-fsck@.service "/dev/disk/by-partlabel/${data_partlabel}")
+    mkdir -p "/etc/systemd/system/${data_fsck}.d"
+    cat >"/etc/systemd/system/${data_fsck}.d/data-growth.conf" <<'UNIT'
+[Unit]
+Requires=ceralive-grow-data.service
+After=ceralive-grow-data.service
+UNIT
+    # Gate update owners without adding a hard SSH/rescue dependency.
+    # SSH still requires enablement and a successful persistent-identity guard.
+    local consumer
+    for consumer in ceralive-healthcheck ceralive rauc rauc-hawkbit-updater; do
+      mkdir -p "/etc/systemd/system/${consumer}.service.d"
+      cat >"/etc/systemd/system/${consumer}.service.d/data-ready.conf" <<'UNIT'
+[Unit]
+Requires=ceralive-data-ready.service
+After=ceralive-data-ready.service
+
+[Service]
+ExecStartPre=/usr/libexec/ceralive/ceralive-data-ready
+UNIT
+    done
   fi
 
   mkdir -p /usr/local/sbin
   cat >/usr/local/sbin/ceralive-migrate-data <<EOF
 #!/bin/bash
 # CeraLive first-boot data migration + /data skeleton. Idempotent; re-runs and
-# A/B slot swaps are no-ops once /data is populated.
+# A/B slot swaps preserve user state but refresh CeraUI build stamps.
 set -euo pipefail
 DATA="${data_root}"
 WORKDIR="${workdir}"
@@ -116,7 +192,7 @@ if [ -f /etc/ceralive/config.json ] && [ ! -e "$DATA/ceralive/config.json" ]; th
 fi
 
 # Seed the CeraUI working dir + /var/log + NM connections before the binds shadow
-# them (first boot only — guarded by mountpoint checks). "public" is the frontend
+# them (missing entries can be seeded again after rollback). "public" is the frontend
 # static-serving symlink ($WORKDIR/public -> /var/www/ceralive) the CeraUI .deb
 # ships; the $DATA/ceralive:$WORKDIR bind below shadows it, so it must be seeded
 # onto /data or the frontend 404s. cp -a copies the symlink itself (never the bulk
@@ -126,7 +202,15 @@ if [ -d "$WORKDIR" ] && ! mountpoint -q "$WORKDIR"; then
     for f in "$WORKDIR"/*.json "$WORKDIR/revision" "$WORKDIR/public"; do
         [ -e "$f" ] || [ -L "$f" ] || continue
         base="$(basename "$f")"
-        [ -e "$DATA/ceralive/$base" ] || [ -L "$DATA/ceralive/$base" ] || cp -a "$f" "$DATA/ceralive/$base"
+        if [ -e "$DATA/ceralive/$base" ] || [ -L "$DATA/ceralive/$base" ]; then
+            continue
+        fi
+        if [ "$base" = revision ]; then
+            # Rollback can leave this label absent. It must not block the binds.
+            cp -a "$f" "$DATA/ceralive/$base" || log "WARN: could not seed CeraUI revision"
+        else
+            cp -a "$f" "$DATA/ceralive/$base"
+        fi
     done
 fi
 if ! mountpoint -q /var/log; then
@@ -135,6 +219,59 @@ fi
 if [ -d "$NM_CONN" ] && ! mountpoint -q "$NM_CONN"; then
     cp -a "$NM_CONN"/. "$DATA/nm/system-connections/" 2>/dev/null || true
 fi
+
+# CeraUI's build stamps (`revision` = its commit, `version` = its CalVer). CeraUI
+# reads them from its working dir, which the bind replaces with $DATA/ceralive, so
+# a copy seeded there once would name the first image's CeraUI forever, even after
+# OTAs. While the installed ceralive-device is the one this slot's image was built
+# with, link both to the copies its app layer kept
+# (mkosi.images/app/mkosi.postinst.chroot::keep_ceraui_build_stamps), replacing
+# any older file. Both slots use the same link target path, so a link is only
+# right on a slot whose installed package matches its kept copies.
+#
+# For each stamp without a matching copy (including partial captures), links
+# to the kept copies are removed. A regular file is checked against the md5sums
+# of the installed package instance, as dpkg-query reports them: dpkg writes the
+# stamps through the bind, so a file that matches is the package's and stays,
+# and one that differs is a stale seed or another slot's and goes. When dpkg
+# cannot name one installed instance, or its md5sums lack a valid entry for the
+# file, regular files are left alone. Without stamps CeraUI shows the dpkg
+# version.
+# NON-FATAL: a problem here costs a version label, never the binds below.
+CERAUI_STAMPS=/usr/libexec/ceralive/ceraui-stamps
+installed="$(dpkg-query -W -f='${Version}' ceralive-device 2>/dev/null)" || installed=""
+stamped_for="$(cat "$CERAUI_STAMPS/package-version" 2>/dev/null)" || stamped_for=""
+unset sums
+for name in revision version; do
+    src="$CERAUI_STAMPS/$name"
+    dest="$DATA/ceralive/$name"
+    if [ -n "$installed" ] && [ "$installed" = "$stamped_for" ] && [ -f "$src" ]; then
+        [ "$(readlink "$dest" 2>/dev/null || true)" != "$src" ] || continue
+        log "pointing $dest at this slot's CeraUI $name stamp"
+        if ! { ln -sfT "$src" "$dest.stamp-link" && mv -fT "$dest.stamp-link" "$dest"; }; then
+            rm -f "$dest.stamp-link" 2>/dev/null || true
+            log "WARN: could not link $dest; CeraUI may show an older $name"
+        fi
+        continue
+    fi
+    case "$(readlink "$dest" 2>/dev/null || true)" in
+        "$CERAUI_STAMPS"/*)
+            log "removing $dest: no matching copy of this slot's $name"
+            rm -f "$dest" 2>/dev/null || log "WARN: could not remove $dest; CeraUI may show another build's $name"
+            continue ;;
+    esac
+    [ -n "$installed" ] && [ -f "$dest" ] && [ ! -L "$dest" ] || continue
+    if [[ ! -v sums ]]; then
+        sums="$(dpkg-query --control-show ceralive-device md5sums 2>/dev/null)" || sums=""
+    fi
+    [ -n "$sums" ] || continue
+    want="$(printf '%s\n' "$sums" | awk -v p="opt/ceralive/$name" 'NF == 2 && $2 == p { n++; d = $1 } END { if (n == 1) print d }' 2>/dev/null)" || continue
+    printf '%s' "$want" | grep -Eqx '[0-9a-f]{32}' || continue
+    have="$(md5sum < "$dest" 2>/dev/null | awk '{ print $1 }')" || continue
+    [ -n "$have" ] && [ "$have" != "$want" ] || continue
+    log "removing $dest: it is not the installed ceralive-device's $name"
+    rm -f "$dest" 2>/dev/null || log "WARN: could not remove $dest; CeraUI may show another build's $name"
+done
 
 # machine-id is NOT handled here. It used to be — an `[ -s ]` seed plus a
 # `mount --bind ... || true`, which accepted systemd's literal `uninitialized`
@@ -259,6 +396,9 @@ EOF
 
 die() { echo "ceralive-update: $*" >&2; exit 1; }
 
+if [[ -x /usr/libexec/ceralive/ceralive-data-ready ]]; then
+  /usr/libexec/ceralive/ceralive-data-ready --update || die "persistent data is not ready"
+fi
 command -v rauc >/dev/null 2>&1 || die "rauc is not installed"
 mountpoint -q "$DATA" || die "$DATA is not mounted; refusing to update"
 [ -f "$CONF" ] || die "no $CONF; OTA is not provisioned on this device"

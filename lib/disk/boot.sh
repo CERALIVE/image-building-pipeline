@@ -46,6 +46,8 @@ populate_boot_partition() {
     DTB_NAME="${DTB_NAME}" SERIAL_CONSOLE="${SERIAL_CONSOLE}" \
     COMPATIBLE_STRING="${COMPATIBLE_STRING}" \
     bash "${INSTALL_BOOT_SH}" boot-partition "${staging}"
+  # Shared by both factory slots, never supplied by an OTA root image.
+  stage_factory_marker "$staging" "$board_id" "$single_slot"
   # -s recurse, -o overwrite without prompt (idempotent), -Q quit on
   # error, -m keep mtimes. Lands the staged tree at the FAT image root.
   mcopy -i "${bootp}" -s -o -Q -m "${staging}"/* ::

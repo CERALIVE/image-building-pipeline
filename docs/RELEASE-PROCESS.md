@@ -292,11 +292,10 @@ versions are published and served on stable. That image pin selected
 repo-local registry. Both release downloads matched their SHA-256 sidecars;
 both bench boards installed the arm64 release through the product.
 
-The stable CeraUI pin remains **v2026.11.7**. Its exact Debian versions and
-signed stable APT evidence are in the
-[November 28 pin receipt](first-party-pin-currency.md#ceraui-and-cerastream-pin-receipt-2026-11-28).
-The runtime pins are now cerastream **v2026.11.2** and Rust sender srtla
-**v4.3.0**. Their exact Debian versions and dated publisher evidence are in the
+The image pins CeraUI and cerastream **v2026.12.0** together. The
+[December 16 pin receipt](first-party-pin-currency.md#ceraui-and-cerastream-pin-receipt-2026-12-16)
+records the exact Debian versions and stable APT publisher evidence.
+The Rust sender remains at srtla **v4.3.0**; see the
 [December 5 pin receipt](first-party-pin-currency.md#cerastream-and-srtla-pin-receipt-2026-12-05).
 Pinning is not image qualification or OS stable/beta authorization; OS
 2026.10.97 remains private-drill only and channel pointers are unchanged.
@@ -474,6 +473,10 @@ uncompressed bytes. After the build-log census, `release-candidate-build.yml`
 runs `preflash-verify.sh` against that uncompressed `.raw`. It checks the actual
 FAT selector's v2 ABI and matches its script body to the production source,
 separately from decoding the v2 record and checking the manual recovery script.
+For a compact factory
+profile the build verifies fit against the declared media floor, not a
+measurement. Physical preflash must still use the actual sector count.
+Complete the [storage qualification matrix](factory-storage.md) before release.
 Only after preflash passes does candidate sealing call `ci/seal-raw-candidate.sh`.
 The sealer uses `xz -T0 -6`: level 6 is
 a deliberate middle ground between download size and the disproportionate CPU

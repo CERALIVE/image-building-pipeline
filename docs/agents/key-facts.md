@@ -4403,6 +4403,39 @@ seeds the exact 0-byte-regular-file bug state, runs the real function, and prove
 the result is the stub symlink — resolves through it, is idempotent, and
 force-replaces a stale link). Wired into `run-tests`.
 
+**CeraUI's `revision`/`version` stamps follow the booted slot** [EXISTS]
+
+CeraUI reads `revision` (its commit) and `version` (its CalVer) from
+`/opt/ceralive`, which the `/data/ceralive` bind replaces on the device. Seeding
+`revision` once left the first image's commit on screen after every OTA, next to
+the new package version, and `version` was never seeded. The app layer
+(`mkosi.images/app/mkosi.postinst.chroot::keep_ceraui_build_stamps`) keeps both in
+`/usr/libexec/ceralive/ceraui-stamps/` with the `ceralive-device` version they came
+from (`package-version`). Each capture removes the old marker, then every old
+copy, and writes the new marker last, so a new marker only covers that capture's
+copies. Failures log a warning and the build goes on; a failed capture leaves no
+new marker, and if an old marker cannot be removed it stays and capture is
+skipped. On every boot `ceralive-migrate-data` checks `revision` and `version`
+independently. It links each name under `/data/ceralive` to its kept copy only
+if that copy exists and the slot's installed `ceralive-device` matches the marker.
+Both slots use the same link targets. For a missing copy or a package mismatch
+(such as an in-place upgrade), migration removes links into the stamp directory
+and checks regular files against
+the md5sums of the installed package instance (`dpkg-query --control-show
+ceralive-device md5sums`): the package's own file stays, a different one (a stale
+seed, another slot's upgrade) goes. A stale file with the same bytes stays, which
+is harmless. If a query fails, dpkg cannot name one installed instance, or its
+md5sums have no single valid entry for the exact path, regular files are left alone and the row may
+still show an older stamp. With that metadata present, the row shows the
+installed build or falls back to the dpkg version. The boot side is non-fatal.
+After rollback removes a stale revision, the next boot can try the legacy
+`revision` seed again. A failed revision copy warns and continues to `public`
+and stamp reconciliation. A failed JSON or `public` copy still stops migration.
+Limit: rolling back to an image without this change leaves the links dangling
+there (its seed loop keeps an existing link), and CeraUI falls back to the dpkg
+version.
+Offline guard: `tests/ceraui-build-stamps.test.sh`.
+
 **Seven stock units must be MASKED (never merely disabled) — wait-online is not
 boot readiness for an appliance that may establish links later** [EXISTS]
 
@@ -5111,11 +5144,16 @@ re-enumerates it. The image now installs
 The root-run installer gives it mode 0755. The coordinated engine caller requests
 one re-enumeration only when a selected kernel card has no live PipeWire node.
 The helper accepts one `^[A-Za-z0-9_-]{1,32}$` id, matches it exactly against
-`/sys/class/sound/card*/id`, and sends sound remove/add events for that card alone.
+`/sys/class/sound/card*/id`, and sends sound remove, add and change events for that
+card alone. The change is what brings the card back: systemd's `78-sound-card.rules`
+sets `SOUND_INITIALIZED=1` only on a card change event, and PipeWire's ALSA monitor
+(`alsa-udev.c`, `get_card_nr`) ignores a card without it, so remove/add alone drops
+the card from PipeWire until its next change event, normally the next boot.
 An exclusive nonblocking card lock and
 `/run/ceralive/audio-reprobe-<id>.stamp` enforce 30 seconds between attempts,
 including failed attempts. Malformed or future stamps refuse the request.
-Each udev command is bounded to one second; a failed remove never sends add.
+Each udev command is bounded to one second; a failed remove never sends add, and a
+failed add never sends change.
 `CERALIVE_AUDIO_SYSFS_ROOT`, `CERALIVE_AUDIO_RUN_DIR`, and installer destination
 `CERALIVE_LIBEXEC_DIR` support offline fixtures. The helper and installer are
 host-tested; physical no-signal-boot recovery still needs receiver qualification.
@@ -5853,14 +5891,11 @@ systemd oneshot installed by `postinst-lib.sh::setup_typec_policy` (called from
 `ceralive-typec-policy.service`, and `99-ceralive-typec-policy.rules`. It inspects
 the port's CURRENT settled state and, when the port has settled `power_role=sink`
 AND `data_role=device`, requests a bounded (≤2 attempt) **DR_SWAP** to `host`. That
-is the whole of its write surface.
+is the whole generic write surface. The recheck service and timer are installed
+on all boards but run only on Rock.
 
-**Everything else is deliberately never written**, and each omission is a decision
-backed by hardware evidence rather than caution:
-
-- **`port_type` is NEVER written.** This is the headline change from the retired
-  mechanism. Leaving the port `dual` is what preserves the charger/power-bank *sink*
-  population — the second peer type the owner actually uses.
+- **`port_type` normally stays dual.** Only a rear-powered Rock may briefly
+  select source and then restore dual. See [Rock camera recovery](#rock-camera-recovery).
 - **`power_role` is NEVER written** — the script contains no PR_SWAP path at all,
   omitted entirely rather than left dormant behind a flag. A PR_SWAP is a runtime
   role-swap *request*, and the campaign's own pre-registered rule routes a `MIXED`
@@ -5870,9 +5905,8 @@ backed by hardware evidence rather than caution:
   attempts across the whole session — 1 clean success, 1 timeout into
   `ERROR_RECOVERY`, 2 rejected** with `EPROTO` on the sysfs write. Capable, not
   reliable, so the shipped policy never asks.
-- **`preferred_role` is NEVER written.** The DT's own Try preference is the board's
-  to state, and (see the charging section below) it is exactly the knob that made
-  the difference — but as a device-tree fact, not a runtime write.
+- **`preferred_role=source` is requested on Rock with confirmed rear power**
+  since #227, even without a partner. The boot device tree stays sink-first.
 
 **Why udev + a policy oneshot now WINS the argument that the boot oneshot used to
 win.** The retired `ceralive-typec-source.service` was a plain boot oneshot, and the
@@ -5927,8 +5961,7 @@ published):
 | (5) charger/power-bank peer | **PASS** — board attached as SINK (`power_role: source [sink]`), the bounded DR_SWAP was refused `Operation not supported` twice and stopped, and `power_role` was never a write target. Dual use preserved with **no peer-type special-casing** in the script. |
 | (6) Orange Pi 5 Plus re-check | **PASS** — migration clean, `port_type` `[dual]`, and the port settled `power_role=source data_role=host` on first attach with **no swap needed at all** (`no data-role swap needed` in the journal). |
 
-**Charging is a DEVICE-TREE question, not a policy question — and the answer is
-per-board and edge-kernel-scoped.** Arms (4) and (6) are the same camera, the same
+**Historical charging results before the runtime preference.** Arms (4) and (6) are the same camera, the same
 policy script (byte-identical sha256), and opposite outcomes, which isolates the
 variable to the boards' DT `try-power-role`:
 
@@ -5967,25 +6000,102 @@ protocol-level throughout — VBUS enabled, PD contract accepted to `SRC_READY`,
 regulator enabled — and `tcpm-source-psy-*/online` reads `0` while sourcing and is
 never asserted as sourcing proof.
 
-**Camera attached at boot with no partner (Rock 5B+, back power confirmed).** A camera
+### Polling services
+
+**[PARTIAL: host fixtures].** Only the periodic hostname reconcile and
+Rock Type-C recheck services cap logging at notice and default untagged
+output to notice. Keep failures visible and leave boot units uncapped.
+The hostname helper records registration deferrals in
+`/run/ceralive-hostname/registering-since` under the hostname lock.
+Warn once after 300 seconds. Before that warning, a missing or invalid
+clock gets one notice and timing restarts on recovery. After the warning,
+retain `reported` through clock failures so going offline or observing
+a non-registering state still logs the end of the deferral.
+
+### Rock camera recovery
+
+**Rock 5B+, back power confirmed [PARTIAL].** A camera
 that advertises Rp but never drives VBUS leaves TCPM waiting in `SNK_DEBOUNCED`; no
 partner object is ever created, so the partner-keyed correction never ran. The ten-second
 recheck (first tick 8 s after boot) now performs the same `port_type=source` then `dual`
 cycle when the back input is confirmed and no partner exists, at most
-`CERALIVE_TYPEC_NOPARTNER_MAX` (3) times per boot and `CERALIVE_TYPEC_NOPARTNER_SPACING`
-(30 s) apart; a partner appearing resets the count. The boot-time run never cycles
-blind. Whether the camera then offers its webcam personality is the camera's own USB-mode
+`CERALIVE_TYPEC_NOPARTNER_MAX` (3) times at empty boot and `CERALIVE_TYPEC_NOPARTNER_SPACING`
+(30 s) apart. Normal mode never cycles blind. Only two confirmed back-input
+samples permit correction. Never use a camera to power Rock or switch supplies.
+
+Both Rock units hold the same lock through the last write. A blind probe
+cannot mark a sink that arrives during settlement as failed. An attached
+failure suppresses the registration that returns during the reset unless
+both PD identity headers are nonzero and differ. An ambiguous replacement
+within that window may therefore need a replug for charging.
+
+The last correction receipt spaces attempts for the same peer by 10 s and
+imposes a five-minute cooldown after three failures. A nonzero PD header
+groups consecutive reattachments of a flapping charger; without one, use
+the sysfs generation. Headers are not serial numbers. Correcting another
+peer replaces the receipt.
+Only 60 s of the same registration resets the separate blind budget.
+A late IRQ never refills it. Spend it only after the final safety checks.
+
+Normal mode checks the current partner after sampling power and again before
+host work because systemd can coalesce adds. A lock timeout queues the add
+separately from the lock holder's work. On confirmed rear power the timer
+may finish a pending request within 60 s. Each request allows two writes,
+with fresh partner, role and USB checks. On front or uncertain power only
+normal mode may request host, with one extra quiet check after a deferral.
+Neither mode writes `power_role`. Only repeated source preference errors
+and swap refusals are throttled. Switch loss and recovery log on transition.
+
+Write `dual` immediately after `source`, without another ADC wait. If interrupted,
+repair source-only state under the lock before power or USB checks. In v7.2
+TCPM, restoring dual does not reset a connected port. A disconnected port
+resumes toggling. This exception does not authorize a new source cycle.
+
+Before either a timer probe or a sink correction, check for a USB device under
+`/sys/devices/platform/fc000000.usb/xhci-hcd.*/usb*/`. On Rock the DJI receiver
+appeared as `usb9/9-1` before `port0-partner` appeared. A child on a nonzero
+port blocks the cycle without spending a try. Bus numbers can change. Neither
+a root hub interface (`9-0:1.0`) nor a device on another controller counts.
+
+The host can start before a child appears. Require `device` from
+`/sys/class/usb_role/fc000000.usb-role-switch/role` and no child both before
+and after a 500 ms wait. The switch showed `device` at idle even when Type-C
+still reported `host`. On one replug the policy reset xHCI 106 ms after it
+started. After restart, enumeration began about 251 ms later. Defer if the
+switch is unreadable or the IRQ total changes during the wait. This narrows
+the race but cannot make a sysfs check and a role write atomic.
+
+The port and partner add rules inspect current sysfs roles. A partner ends blind
+probing. TCPM does not expose `SNK_DEBOUNCED` in Rock's Type-C class. The timer
+compares the FUSB302 `fsc_interrupt_int_n` total in `/proc/interrupts` with
+the last partner or reset sample. Activity with no partner allows one more
+cycle, not a fresh series. After three tries, wait at least 60 s from the last
+try. Time alone earns no cycle. Pending interrupts coalesce during cooldown.
+An IRQ-gated retry needs two valid, equal counts and both USB checks to pass.
+An unreadable switch or incomplete sample leaves the edge pending. The next
+healthy tick can use it without another interrupt. A counter decrease at
+either reading sets a new baseline without cycling. Only a later increase
+can re-arm recovery. If both readings are absent, only bounded boot probes
+and attached sink corrections remain possible, still subject to both USB
+checks. Never drain the TCPM debug log.
+
+An IRQ can mean detach or noise, not necessarily a plug. Activity during
+the half-second reset settling window can coalesce with the reset itself.
+No CC signal means no detectable connection. Test empty boot past the last
+retry, late attach and repeated unplug/replug on back power; check source/host,
+camera USB identity and UVC separately. This ships only in a new OS image.
+Whether the camera then offers its webcam personality is the camera's own USB-mode
 setting (the Pocket 3 enumerates `2ca3:0020` RNDIS/storage by default and `2ca3:0023` UVC
 in webcam mode); nothing in the image switches it.
 
-Guards: `runtime-services.bats` §18d "typec policy: …" (10 cases) — installer +
+Guards: `runtime-services.bats` §18d "typec policy" covers installer +
 enablement with the legacy script/unit asserted ABSENT, the udev handoff (both
 `typec_partner` and `typec_port` add events, exactly two `SYSTEMD_WANTS+=`, zero
 `RUN=`, zero `ACTION=="change"`), `Before=` ordering onto both media consumers, the
 settled sink/device coldplug swap (driven with NO camera fixture present, which is
 what disproves the retired camera-ID gate), bracket-parse idempotency against an
 already-`[host]` port, the bounded two-attempt retry, the **no-write-capability**
-assertion on `port_type`/`power_role`/`preferred_role`, absent-partner and
+assertion on `power_role` and outside the Rock guard on `port_type`/`preferred_role`, absent-partner and
 unsettled-role no-ops, fail-closed missing source, and the `configure_services`
 wiring. `setup_typec_policy` is registered in `postinst-drift-check.sh`'s
 `CONSOLIDATED_FUNCS`. `tests/realhw-typec-matrix.sh` is the hardware-only drill that
