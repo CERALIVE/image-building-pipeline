@@ -17,9 +17,8 @@
 # TRIGGER LOGIC (evaluated at runtime; the unit cannot express it as static Conditions):
 #   1. RE-TRIGGER (factory-reset hook): if the force flag exists, start the portal
 #      unconditionally — even when WiFi profiles already exist.
-#   2. DEFAULT TRIGGER: start the portal IFF there are NO stored (non-AP) NM WiFi
-#      profiles on /data AND no link-up connectivity appears within a boot grace
-#      window (60-90s). Either a stored profile OR connectivity suppresses it.
+#   2. DEFAULT TRIGGER: start the portal if no saved profile blocks setup and
+#      no connectivity appears within the boot grace window (60-90s).
 #
 #   EC4: a RAUC A/B update that PRESERVES /data keeps the stored WiFi profiles, so
 #        condition (2) is false and the portal correctly does NOT start after an OTA.
@@ -56,30 +55,35 @@
 #   uplink IP (MAC6 condition d). The portal owns port 80 only while the AP is up.
 #
 # CREDENTIAL HANDOFF (the captive-portal handoff problem): the portal POST handler
-#   writes the user's WiFi profile via nmcli (credentials land ONLY in NM's own
-#   /data-backed system-connections store — never a temp file or config.json), answers
+#   adds an in-memory NM profile (credentials are never written by the scripts), answers
 #   the browser with a "connecting…" page, then triggers a DETACHED worker
-#   (`ceralive-provision connect <con>` via `systemd-run`, so it survives the
+#   (`ceralive-provision connect <submission-uuid> <ap-uuid>` via `systemd-run`, so it survives the
 #   per-connection portal service being torn down). The worker drops the AP, switches
-#   wlan0 to client mode, and joins the target with a bounded timeout. On success it
-#   runs the full teardown; on a wrong passphrase or timeout it deletes the bad
-#   profile, writes an error marker the portal shows, and re-arms the AP for a retry —
-#   the device never ends up headless-dead.
+#   the radio to client mode, and joins the target with a bounded timeout. On success it
+#   saves the profile and runs teardown. On failure it removes only the submission,
+#   records the retry banner, and either re-arms setup or restores CeraUI.
 #
 # TEARDOWN CONTRACT (MAC6 end-state — all four conditions):
 #   (a) AP mode disabled        — ceralive-ap profile brought down AND deleted.
-#   (b) device joined target    — `nmcli connection up <con>` activated + connectivity
+#   (b) device joined target    — bounded activation on the selected radio + connectivity
 #                                 verified (done by the `connect` worker before teardown).
 #   (c) portal no longer reachable — ceralive-portal.socket stopped, port 80 freed.
 #   (d) CeraUI reachable on new IP — ceralive.service (re)started, re-binds port 80.
 #   Exit paths:
-#     * `connect` success → teardown_ap KEEP_LINK (does NOT disconnect wlan0; it is
-#       carrying the freshly-joined client connection).
-#     * `ceralive-provision teardown` (out-of-band) / stale marker → teardown_ap drops
-#       wlan0 too (no client connection in that path).
-#   Plain `systemctl stop` runs ExecStop=`stop`, a link-down + portal-down clean stop
-#   that RETAINS the AP profile + the factory-reset flags so the next boot re-evaluates
-#   the trigger and does NOT silently disarm a pending factory reset.
+#     * `connect` success → bounded portal cleanup without disconnecting the station.
+#     * `ceralive-provision teardown` (out-of-band) / stale marker → only the owned
+#       setup connection is eligible for cleanup, never the device itself.
+#   Plain `systemctl stop` runs ExecStop=`service-stop`, a link-down + portal-down
+#   clean stop that RETAINS the AP profile + the factory-reset flags so the next boot
+#   re-evaluates the trigger and does NOT silently disarm a pending factory reset.
+#
+# SETTLEMENT: every exit path ends in one of two states: AP and setup page both
+#   serving, or both gone and CeraUI running. A stop, teardown or failure records
+#   its intent; close_setup() then takes the AP, listener, residue and CeraUI in that
+#   order and drops the ownership records last, so anything still owed stays
+#   visible. The post-stop hooks run the same settle step, and when it cannot
+#   confirm the end state ceralive-provision-settle.service (OnFailure=, restarted
+#   until it succeeds) finishes the job.
 #
 # This is a standalone DEVICE script: it does NOT source the repo lib/common.sh
 # (not present on the device). NOT `set -e`: the trigger probes are EXPECTED to fail
@@ -113,10 +117,17 @@ PORTAL_SOCKET="${CERALIVE_PORTAL_SOCKET:-ceralive-portal.socket}"
 PORTAL_SERVICE_GLOB="${CERALIVE_PORTAL_SERVICE_GLOB:-ceralive-portal@*.service}"
 
 # Provisioning state lives on /data: survives reboots AND A/B OTA slot swaps, so the
-# factory-reset re-trigger flag and the portal-active marker persist across updates.
+# factory-reset re-trigger flag persists across updates. The portal-active marker names
+# a live radio, so it is boot-local under /run.
 STATE_DIR="${CERALIVE_PROVISION_STATE_DIR:-/data/ceralive/provision}"
+AP_RECEIPT="${STATE_DIR}/setup-ap-uuid"
 FORCE_FLAG="${CERALIVE_PROVISION_FORCE_FLAG:-${STATE_DIR}/force-portal}"          # factory-reset re-trigger
-ACTIVE_FLAG="${CERALIVE_PROVISION_ACTIVE_FLAG:-${STATE_DIR}/portal-active}"       # set while AP is up; read by the portal
+ACTIVE_FLAG="${CERALIVE_PROVISION_ACTIVE_FLAG:-/run/ceralive/provision/portal-active}"  # set while AP is up; read by the portal and hostname
+BOOT_ID_FILE="${BOOT_ID_FILE:-/proc/sys/kernel/random/boot_id}"
+SOCKET_DROPIN="${CERALIVE_PORTAL_SOCKET_DROPIN:-/run/systemd/system/ceralive-portal.socket.d/10-bind.conf}"
+WIFI_SELECT="${CERALIVE_WIFI_SELECT:-/usr/local/sbin/ceralive-wifi-select}"
+SYSFS_NET="${SYSFS_NET:-/sys/class/net}"
+UPTIME_FILE="${CERALIVE_UPTIME_FILE:-/proc/uptime}"
 TEARDOWN_FLAG="${CERALIVE_PROVISION_TEARDOWN_FLAG:-${STATE_DIR}/teardown-requested}"
 SCAN_CACHE="${CERALIVE_PROVISION_SCAN_CACHE:-${STATE_DIR}/scan.txt}"              # SSID list (single-radio: scanned BEFORE AP up)
 ERROR_MARKER="${CERALIVE_PROVISION_ERROR_MARKER:-${STATE_DIR}/last-error}"        # written on a failed join; shown by the portal
@@ -129,16 +140,15 @@ DNS_CAPTURE_DIR="${CERALIVE_DNSMASQ_SHARED_DIR:-/etc/NetworkManager/dnsmasq-shar
 DNS_CAPTURE_FILE="${DNS_CAPTURE_DIR}/ceralive-portal.conf"
 
 # AP identity / addressing.
-AP_CON_NAME="${CERALIVE_AP_CON_NAME:-ceralive-ap}"   # NM profile name — EXCLUDED from the stored-profile count
-AP_IFACE="${CERALIVE_AP_IFACE:-wlan0}"
+AP_CON_NAME="${CERALIVE_AP_CON_NAME:-ceralive-ap}"   # display name, not ownership
+AP_IFACE="${CERALIVE_AP_IFACE:-}"   # optional test override; still needs selector evidence
 AP_GW="${CERALIVE_AP_GATEWAY:-192.168.42.1}"
 AP_PREFIX="${CERALIVE_AP_PREFIX:-24}"
 AP_PASSPHRASE="${CERALIVE_AP_PASSPHRASE:-ceralive-setup}"   # WPA2-PSK; documented default (>=8 chars)
 
-# Target (user) WiFi profile the portal writes. A FIXED name keeps retries idempotent;
-# it IS counted by stored_wifi_profile_count, so once written the portal stays down on
-# the next boot (EC4).
+# Display name used by the captive form and narrow legacy repair, not ownership.
 USER_CON_NAME="${CERALIVE_USER_CON_NAME:-ceralive-wifi}"
+UUID_RE='^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'
 
 # Boot grace window (60-90s) + connectivity poll cadence.
 GRACE_SECONDS="${CERALIVE_PROVISION_GRACE:-75}"
@@ -148,6 +158,86 @@ POLL_INTERVAL="${CERALIVE_PROVISION_POLL:-5}"
 CONNECT_FLUSH_DELAY="${CERALIVE_CONNECT_FLUSH_DELAY:-2}"     # let the HTTP response flush before dropping the AP
 CONNECT_WAIT="${CERALIVE_CONNECT_WAIT:-45}"                  # nmcli --wait: bounds a bad-PSK auth loop
 CONNECT_HARD_TIMEOUT="${CERALIVE_CONNECT_HARD_TIMEOUT:-60}"  # outer guard against a wedged nmcli
+CONNECT_RUNTIME_MAX="${CERALIVE_CONNECT_RUNTIME_MAX:-120}"  # same cap passed by the handler
+WORK_UNTIL=
+# Revocation is written before waiting for the lock. The marker/receipt are
+# cleanup authority, not permission for a detached worker to retry.
+REVOKED="${ACTIVE_FLAG}.revoked"
+PENDING="${ACTIVE_FLAG}.pending"
+SETTLE_SERVICE=ceralive-provision-settle.service
+
+session_wanted() { [[ ! -e "${REVOKED}" ]]; }
+
+# Revocations are written and cleared under a short lock never held while
+# waiting for the session lock. Each carries a fresh token; an actor that began
+# earlier passes the one it last saw and never replaces a newer one (2). An
+# endpoint start holds it for its bounded submission (5 s at most), so no
+# shutdown is recorded between its check and its job.
+with_intent() {
+  local fd rc=1
+  mkdir -p -- "$(dirname -- "${REVOKED}")" && exec {fd}>"${REVOKED}.lock" || return 1
+  if flock -w 6 "${fd}"; then "$@"; rc=$?; fi
+  exec {fd}>&-
+  return "${rc}"
+}
+
+# revoke <mode> [<revocation the caller last saw>]
+revoke() {
+  local token
+  IFS= read -r token </proc/sys/kernel/random/uuid &&
+    with_intent swap_revocation "$1"$'\n'"${token}" "${@:2}"
+}
+
+# swap_revocation <new revocation, or empty to clear> [<expected current one>]
+swap_revocation() {
+  if (( $# > 1 )) && [[ "$(cat -- "${REVOKED}" 2>/dev/null)" != "$2" ]]; then return 2; fi
+  if [[ -z "$1" ]]; then rm -f -- "${REVOKED}"; else atomic_write "${REVOKED}" "$1"; fi
+}
+
+revoked_mode() {
+  local mode=''
+  if [[ -f "${REVOKED}" ]]; then read -r mode <"${REVOKED}"; fi
+  printf '%s\n' "${mode:-recover}"
+}
+
+# Run under with_intent: runs the command unless the recorded intent matches $1.
+unless_intent() { [[ "$(revoked_mode)" != @($1) ]] && "${@:2}"; }
+
+# Stops and hooks try briefly; the settle service retries them. A start or a
+# submitted join has nobody to retry it and waits: lock_session <seconds>.
+lock_session() {
+  local lock_fd
+  mkdir -p -- "$(dirname -- "${ACTIVE_FLAG}")" &&
+    exec {lock_fd}>"${ACTIVE_FLAG}.lock" &&
+    flock -w "${1:-1}" "${lock_fd}" || { log "setup transition is busy"; return 1; }
+}
+
+uptime_seconds() {
+  local elapsed
+  read -r elapsed _ <"${UPTIME_FILE}" && [[ "${elapsed}" =~ ^[0-9]+\.[0-9]+$ ]] || return 1
+  printf '%s\n' "${elapsed%%.*}"
+}
+
+work_time_left() {
+  local now
+  now="$(uptime_seconds)" || return 1
+  printf '%s\n' "$(( WORK_UNTIL - now - 1 ))"
+}
+
+# Only the detached worker has a work cutoff; cold and service-stop are unchanged.
+work_call() {
+  local cap="$1" left
+  shift
+  if [[ -n "${WORK_UNTIL}" ]]; then
+    left="$(work_time_left)" && (( left > 0 )) || return 124
+    (( cap <= left )) || cap="${left}"
+    "${TIMEOUT_BIN}" --signal=KILL "${cap}" "$@"
+  else
+    "$@"
+  fi
+}
+
+recovery_call() { "${TIMEOUT_BIN}" --signal=KILL "$@"; }
 
 # --- SSID short-id: machine-id derived, mirroring ceralive-set-hostname --------
 ap_ssid() {
@@ -157,32 +247,159 @@ ap_ssid() {
   printf 'CeraLive-Setup-%s' "${mid}"
 }
 
-# --- stored WiFi profile count (EXCLUDING our own AP profile) ------------------
-# A real user WiFi profile means the device can rejoin an uplink, so the portal must
-# NOT start (EC4). Our own ${AP_CON_NAME} profile is excluded — it is created by THIS
-# script and must never suppress its own re-trigger.
-stored_wifi_profile_count() {
-  "${NMCLI}" -t -f NAME,TYPE connection show 2>/dev/null \
-    | awk -F: -v ap="${AP_CON_NAME}" '
-        $2 == "802-11-wireless" && $1 != ap { n++ }
-        END { print n + 0 }'
+profile_field() { "${NMCLI}" -g "$2" connection show uuid "$1" 2>/dev/null; }
+
+# Only a confirmed absent legacy wlan0 pin on an SAE station is exempt. It
+# remains saved. Other profiles and incomplete evidence suppress setup.
+profiles_allow_setup() {
+  local profiles row uuid type name pin key mode checked='' rc
+  local -A seen=()
+  profiles="$("${NMCLI}" -t -f UUID,TYPE connection show 2>/dev/null)" || return 2
+  [[ -n "${profiles}" ]] || return 0
+  while IFS= read -r row; do
+    uuid="${row%%:*}" type="${row#*:}"
+    [[ "${uuid}" =~ ${UUID_RE} && "${type}" =~ ^[a-z0-9_-]+$ ]] || return 2
+    [[ -z "${seen[$uuid]+x}" ]] || return 2
+    seen["${uuid}"]=1
+    [[ "${type}" == 802-11-wireless ]] || continue
+    name="$(profile_field "${uuid}" connection.id)" && [[ -n "${name}" ]] || return 2
+    if [[ "${name}" == "${AP_CON_NAME}" ]]; then
+      mode="$(profile_field "${uuid}" 802-11-wireless.mode)" || return 2
+      [[ "${mode}" == ap ]] || return 1
+      continue
+    fi
+    pin="$(profile_field "${uuid}" connection.interface-name)" || return 2
+    [[ "${pin}" == wlan0 ]] || return 1
+    key="$(profile_field "${uuid}" 802-11-wireless-security.key-mgmt)" || return 2
+    [[ "${key}" == sae ]] || return 1
+    mode="$(profile_field "${uuid}" 802-11-wireless.mode)" || return 2
+    [[ -z "${mode}" || "${mode}" == infrastructure ]] || return 1
+    [[ -z "${checked}" ]] || continue
+    rc=0
+    "${WIFI_SELECT}" wlan0-absent || rc=$?
+    case "${rc}" in 0) ;; 3) return 1 ;; *) return 2 ;; esac
+    checked=yes
+  done <<<"${profiles}"
+}
+
+# --- legacy portal profile ----------------------------------------------------
+# Matches only what the earlier portal wrote: its name, a wlan0 pin, no MAC pin, an
+# infrastructure open or wpa-psk network whose SSID is not the profile name itself,
+# with no BSSID restriction (the portal never set one).
+legacy_pin_matches() {
+  local ifname mac mode key ssid bssid
+  ifname="$(profile_field "$1" connection.interface-name)" || return 2
+  [ "${ifname}" = wlan0 ] || return 1   # the common case: nothing to repair, no more lookups
+  mac="$(profile_field "$1" 802-11-wireless.mac-address)" || return 2
+  [ -z "${mac}" ] || return 1
+  bssid="$(profile_field "$1" 802-11-wireless.bssid)" || return 2
+  [ -z "${bssid}" ] || return 1
+  mode="$(profile_field "$1" 802-11-wireless.mode)" || return 2
+  key="$(profile_field "$1" 802-11-wireless-security.key-mgmt)" || return 2
+  ssid="$(profile_field "$1" 802-11-wireless.ssid)" || return 2
+  { [ -z "${mode}" ] || [ "${mode}" = infrastructure ]; } \
+    && { [ -z "${key}" ] || [ "${key}" = wpa-psk ]; } \
+    && [ -n "${ssid}" ] && [ "${ssid}" != "${USER_CON_NAME}" ]
+}
+
+# Images before the naming change tied the portal's saved network to wlan0, which a
+# device updated in place may no longer have.
+normalize_legacy_portal_profile() {
+  local uuid type name profiles matches=()
+  profiles="$("${NMCLI}" -t -f UUID,TYPE,NAME connection show 2>/dev/null)" || return 0
+  while IFS=: read -r uuid type name; do
+    [ "${type}" = 802-11-wireless ] && [ "${name}" = "${USER_CON_NAME}" ] || continue
+    if legacy_pin_matches "${uuid}"; then
+      matches+=("${uuid}")
+    elif [[ "$?" != 1 ]]; then
+      return 0   # Cannot establish uniqueness if another candidate was unreadable.
+    fi
+  done <<<"${profiles}"
+  [ "${#matches[@]}" -eq 1 ] || return 0
+  if "${NMCLI}" connection modify uuid "${matches[0]}" connection.interface-name ""; then
+    log "removed the wlan0 pin from the saved setup network"
+  else
+    log "WARN: could not remove the wlan0 pin from the saved setup network"
+  fi
 }
 
 # --- connectivity probe --------------------------------------------------------
 # "link-up connectivity" = NM reports a connected state (full/limited/portal) OR a
 # default route exists. Either means an uplink (wired / modem / known WiFi) is
-# carrying IP, so streaming is possible and the AP must not contend for wlan0.
+# carrying IP, so streaming is possible and the AP must not contend for the radio.
 # Errs toward NOT starting the AP (the conservative, conflict-safe choice).
 have_connectivity() {
-  local state
-  state="$("${NMCLI}" -t -f CONNECTIVITY general status 2>/dev/null)"
-  case "${state}" in
-    full|limited|portal) return 0 ;;
-  esac
-  if "${IP_BIN}" -4 route show default 2>/dev/null | grep -q '^default '; then
-    return 0
+  local state family routes unknown=0
+  if state="$(work_call 3 "${NMCLI}" -t -f CONNECTIVITY general status 2>/dev/null)"; then
+    case "${state}" in full|limited|portal) return 0 ;; none) ;; *) unknown=1 ;; esac
+  else
+    unknown=1
   fi
-  return 1
+  for family in 4 6; do
+    if routes="$(work_call 2 "${IP_BIN}" "-${family}" route show default 2>/dev/null)"; then
+      if grep -q '^default ' <<<"${routes}"; then return 0; fi
+      [[ -z "${routes}" ]] || unknown=1
+    else
+      unknown=1
+    fi
+  done
+  (( unknown == 0 )) && return 1
+  return 2
+}
+
+# Only a confirmed negative permits starting an automatic AP.
+offline() {
+  local rc=0
+  have_connectivity || rc=$?
+  [[ "${rc}" == 1 ]]
+}
+
+# AP shared mode can make NM's global state positive. After AP-up, inspect
+# other interfaces instead. Unknown evidence must not hand port 80 to setup.
+no_other_uplink() {
+  local iface="$1" family routes devices unknown=0 rc=0
+  for family in 4 6; do
+    if ! routes="$(work_call 2 "${IP_BIN}" "-${family}" route show default 2>/dev/null)"; then
+      unknown=1
+      continue
+    fi
+    rc=0
+    AP_DEVICE="${iface}" awk '
+      NF && $1 != "default" { invalid=1 }
+      $1 == "default" {
+        found=0
+        for (i=2; i<NF; i++) if ($i=="dev") {
+          found=1
+          if ($(i+1)!=ENVIRON["AP_DEVICE"]) other=1
+        }
+        if (!found) invalid=1
+      }
+      END { if (other) exit 1; if (invalid) exit 2 }
+    ' <<<"${routes}" || rc=$?
+    case "${rc}" in 0) ;; 1) return 1 ;; *) unknown=1 ;; esac
+  done
+  devices="$(work_call 3 env LC_ALL=C.UTF-8 "${NMCLI}" --mode multiline --terse --escape no \
+    --fields GENERAL.DEVICE,GENERAL.TYPE,GENERAL.IP4-CONNECTIVITY,GENERAL.IP6-CONNECTIVITY device show 2>/dev/null)" ||
+    return 2
+  AP_DEVICE="${iface//\\/\\\\}" awk '
+    /^$/ && step==0 { next }
+    /^GENERAL.DEVICE:.+/ && step==0 {
+      dev=substr($0,index($0,":")+1); own=(dev==ENVIRON["AP_DEVICE"]); step=1; next
+    }
+    /^GENERAL.TYPE:[a-z0-9_-]+$/ && step==1 {
+      type=substr($0,index($0,":")+1); step=2; next
+    }
+    /^GENERAL.IP4-CONNECTIVITY:[0-4]( |$)/ && step==2 {
+      connected=($0 ~ /:[234]( |$)/); step=3; next
+    }
+    /^GENERAL.IP6-CONNECTIVITY:[0-4]( |$)/ && step==3 {
+      if (own) saw_ap=1
+      else if (type !~ /^(loopback|wifi-p2p)$/ && (connected || $0 ~ /:[234]( |$)/)) reject=1
+      step=0; next
+    }
+    { invalid=1 }
+    END { if (invalid || step) exit 2; if (reject) exit 1; if (!saw_ap) exit 2 }
+  ' <<<"${devices}" && { (( unknown == 0 )) || return 2; }
 }
 
 # --- decision: should the provisioning portal start this boot? -----------------
@@ -192,15 +409,21 @@ should_start_portal() {
     return 0
   fi
 
-  local n; n="$(stored_wifi_profile_count)"
-  if [ "${n}" -gt 0 ]; then
-    log "found ${n} stored WiFi profile(s) on /data → portal not needed (EC4: OTA-preserved profiles keep it down)"
+  # Only a confirmed saved profile ends the decision now; unreadable evidence is
+  # read again at the deadline, so one refused request does not skip setup.
+  local admission=0
+  profiles_allow_setup || admission=$?
+  if (( admission == 1 )); then
+    log "stored Wi-Fi profile; not starting setup"
     return 1
   fi
 
-  log "no stored WiFi profiles — waiting up to ${GRACE_SECONDS}s for any link-up connectivity"
-  local waited=0
+  log "no confirmed Wi-Fi profile blocks setup; waiting up to ${GRACE_SECONDS}s for connectivity"
+  # Grace runs from when this start began, so a wait for the session counts.
+  local waited=0 now
+  if [[ -n "$1" ]] && now="$(uptime_seconds)"; then waited=$(( now - $1 )); fi
   while [ "${waited}" -lt "${GRACE_SECONDS}" ]; do
+    session_wanted || return 1
     if have_connectivity; then
       log "connectivity detected after ${waited}s → portal not needed"
       return 1
@@ -209,18 +432,20 @@ should_start_portal() {
     waited=$(( waited + POLL_INTERVAL ))
   done
 
-  log "grace expired (${GRACE_SECONDS}s): no profiles + no connectivity → portal required"
-  return 0
+  # Recheck at the deadline, including when a profile was saved during grace. An
+  # unreadable recheck keeps an earlier successful answer, as the released single
+  # read would; unreadable evidence on both reads never admits setup.
+  offline && { profiles_allow_setup || (( $? == 2 && admission == 0 )); }
 }
 
 # --- captive-portal support ----------------------------------------------------
 
 # Single-radio devices cannot scan while in AP mode, so cache the visible SSIDs
-# BEFORE switching wlan0 to AP. The portal renders these as a <datalist> AND still
+# BEFORE switching the radio to AP. The portal renders these as a <datalist> AND still
 # offers free-text entry. Best-effort: an empty cache just means manual entry only.
 cache_scan() {
   mkdir -p "${STATE_DIR}"
-  "${NMCLI}" -g SSID dev wifi list --rescan yes 2>/dev/null \
+  work_call 6 "${NMCLI}" -g SSID dev wifi list --rescan yes ifname "${1//\\/\\\\}" 2>/dev/null \
     | sed 's/\\:/:/g' \
     | awk 'NF' \
     | sort -u \
@@ -229,8 +454,8 @@ cache_scan() {
 }
 
 write_dns_capture() {
-  mkdir -p "${DNS_CAPTURE_DIR}"
-  printf 'address=/#/%s\n' "${AP_GW}" >"${DNS_CAPTURE_FILE}"
+  mkdir -p "${DNS_CAPTURE_DIR}" &&
+    printf 'address=/#/%s\n' "${AP_GW}" >"${DNS_CAPTURE_FILE}" || return 1
   log "installed DNS capture (${DNS_CAPTURE_FILE} → ${AP_GW})"
 }
 
@@ -238,206 +463,662 @@ remove_dns_capture() { rm -f "${DNS_CAPTURE_FILE}"; }
 
 # Stopping CeraUI frees 0.0.0.0:80 for the portal's 192.168.42.1:80; an explicit stop
 # is not reversed by ceralive.service's Restart=always.
-stop_ceraui()  { "${SYSTEMCTL}" stop  "${CERAUI_SERVICE}" >/dev/null 2>&1 || true; }
-start_ceraui() { "${SYSTEMCTL}" start "${CERAUI_SERVICE}" >/dev/null 2>&1 || true; }
+# A failed manager-state read is not permission to start a service during shutdown.
+# systemctl prints valid states such as "stopping" even with nonzero exit status.
+manager_allows_restore() {
+  local state rc=0
+  state="$(recovery_call 1 "${SYSTEMCTL}" is-system-running 2>/dev/null)" || rc=$?
+  case "${state}" in
+    stopping) return 1 ;;
+    running|degraded|starting|initializing|maintenance) [[ "${rc}" == @(0|1) ]] && return 0 ;;
+  esac
+  return 2
+}
 
+# CeraUI stays owed until it is active, and nothing starts during shutdown; a
+# recorded one leaves it owed. Job mode "fail" never replaces a stop queued after
+# these reads. ExecStop only queues it (after the portal stops, by Before=); the
+# post-stop settle observes.
+restore_ceraui() {
+  local rc=0
+  manager_allows_restore || rc=$?
+  case "${rc}" in
+    1) return 0 ;;
+    2) log "WARN: manager state unknown; CeraUI restoration is still owed"; return 1 ;;
+  esac
+  if [[ "$1" == unit-stop ]]; then
+    with_intent unless_intent shutdown "${SYSTEMCTL}" --no-block --job-mode=fail start "${CERAUI_SERVICE}" >/dev/null ||
+      { log "ERROR: could not queue ${CERAUI_SERVICE} restoration"; return 1; }
+    return
+  fi
+  with_intent unless_intent shutdown recovery_call 5 "${SYSTEMCTL}" --job-mode=fail start "${CERAUI_SERVICE}" >/dev/null 2>&1 &&
+    recovery_call 2 "${SYSTEMCTL}" is-active --quiet "${CERAUI_SERVICE}" ||
+    { log "WARN: ${CERAUI_SERVICE} is not active yet; restoration is still owed"; return 1; }
+}
+
+# BindToDevice keeps the portal reachable only through the setup radio. A unit whose
+# condition fails still "starts", so only an active socket counts.
 start_portal_socket() {
-  "${SYSTEMCTL}" start "${PORTAL_SOCKET}" >/dev/null 2>&1 \
-    || log "WARN: could not start ${PORTAL_SOCKET} (portal will be unreachable)"
+  local rc state
+  mkdir -p "$(dirname "${SOCKET_DROPIN}")" \
+    && printf '[Socket]\nBindToDevice=%s\n' "${AP_IFACE}" >"${SOCKET_DROPIN}" \
+    && work_call 4 "${SYSTEMCTL}" daemon-reload >/dev/null 2>&1 || return 1
+  session_wanted || return 1
+
+  if work_call 6 "${SYSTEMCTL}" start "${PORTAL_SOCKET}" >/dev/null 2>&1; then
+    work_call 2 "${SYSTEMCTL}" is-active --quiet "${PORTAL_SOCKET}" && return 0
+    return 1
+  else
+    rc=$?
+  fi
+  # Only a completed start failure with a socket resource error can fall through.
+  [[ -n "${WORK_UNTIL}" && "${rc}" == 1 ]] || return 1
+  state="$(work_call 3 "${SYSTEMCTL}" show -p ActiveState -p Result "${PORTAL_SOCKET}")" || return 1
+  [[ "${state}" == @($'ActiveState=failed\nResult=resources'|$'Result=resources\nActiveState=failed') ]] || return 1
+  return 3
 }
 
 # Stop the listener (frees port 80) AND any in-flight per-connection instances.
 stop_portal_socket() {
-  "${SYSTEMCTL}" stop "${PORTAL_SOCKET}" >/dev/null 2>&1 || true
-  "${SYSTEMCTL}" stop "${PORTAL_SERVICE_GLOB}" >/dev/null 2>&1 || true
+  local rc=0
+  recovery_call 4 "${SYSTEMCTL}" stop "${PORTAL_SOCKET}" >/dev/null 2>&1 || rc=1
+  recovery_call 4 "${SYSTEMCTL}" stop "${PORTAL_SERVICE_GLOB}" >/dev/null 2>&1 || rc=1
+  return "${rc}"
+}
+
+socket_quiet() {
+  local state
+  state="$(recovery_call 3 "${SYSTEMCTL}" show --all -p ActiveState -p Job "${PORTAL_SOCKET}")" || return 1
+  [[ "${state}" == @(ActiveState=inactive|ActiveState=failed)$'\n'@(Job=|Job=0) ||
+     "${state}" == @(Job=|Job=0)$'\n'@(ActiveState=inactive|ActiveState=failed) ]]
+}
+
+# is-active's nonzero status is not proof that the socket is stopped.
+portal_socket_state() {
+  if recovery_call 2 "${SYSTEMCTL}" is-active --quiet "${PORTAL_SOCKET}"; then return 0; fi
+  if socket_quiet; then return 1; fi
+  return 2
+}
+
+# Reuse the setup listener only after the previous job, binding and AP UUID
+# are gone. Local deletion alone cannot resolve a pending manager operation.
+uuid_absent() {
+  local row
+  while IFS= read -r row; do
+    [[ -z "${row}" ]] && continue
+    [[ "${row}" =~ ${UUID_RE} && "${row}" != "$1" ]] || return 1
+  done <<<"$2"
+}
+
+marker_value() { sed -n "s/^$1=//p" "${ACTIVE_FLAG}" 2>/dev/null; }
+radio_phy() { readlink -e -- "${SYSFS_NET}/$1/phy80211"; }
+
+atomic_write() {
+  local dest="$1" temp
+  mkdir -p -- "$(dirname -- "${dest}")" && temp="$(mktemp -- "${dest}.XXXXXX")" || return 1
+  if ! printf '%s\n' "$2" >"${temp}" || ! mv -fT -- "${temp}" "${dest}"; then
+    rm -f -- "${temp}"
+    return 1
+  fi
+}
+
+# A recorded UUID authorizes only our AP profile. The boot-local marker and the
+# live UUID on that radio are additionally required to deactivate it.
+owned_ap_uuid() {
+  local uuid
+  [[ -f "${AP_RECEIPT}" ]] && uuid="$(<"${AP_RECEIPT}")" &&
+    [[ "${uuid}" =~ ${UUID_RE} ]] && printf '%s\n' "${uuid}"
+}
+
+setup_radio() {
+  local uuid="$1" snapshot iface boot current_boot phy live_phy index live_index receipt
+  [[ -e "${ACTIVE_FLAG}" || -L "${ACTIVE_FLAG}" ]] || return 1
+  snapshot="$(cat "${ACTIVE_FLAG}" 2>/dev/null)" || return 2
+  boot="$(sed -n 's/^boot_id=//p' <<<"${snapshot}")"
+  current_boot="$(cat "${BOOT_ID_FILE}" 2>/dev/null)" && [[ "${current_boot}" =~ ${UUID_RE} ]] || return 2
+  [[ "${boot}" =~ ${UUID_RE} ]] || return 2
+  [[ "${boot}" == "${current_boot}" ]] || return 1
+  [[ "${uuid}" =~ ${UUID_RE} ]] || return 2
+  receipt="$(owned_ap_uuid)" || return 2
+  [[ "${receipt}" == "${uuid}" && "$(sed -n 's/^ap_uuid=//p' <<<"${snapshot}")" == "${uuid}" ]] || return 2
+  iface="$(sed -n 's/^iface=//p' <<<"${snapshot}")"
+  [[ "${iface}" =~ ^[^/:[:space:][:cntrl:]]{1,15}$ && "${iface}" != @(.|..) ]] || return 2
+  [[ -d "${SYSFS_NET}" && -r "${SYSFS_NET}" && -x "${SYSFS_NET}" ]] || return 2
+  [[ -e "${SYSFS_NET}/${iface}" || -L "${SYSFS_NET}/${iface}" ]] || return 1
+  phy="$(sed -n 's/^phy=//p' <<<"${snapshot}")"
+  live_phy="$(radio_phy "${iface}")" && [[ -n "${phy}" ]] || return 2
+  index="$(sed -n 's/^ifindex=//p' <<<"${snapshot}")"
+  live_index="$(cat "${SYSFS_NET}/${iface}/ifindex" 2>/dev/null)" || return 2
+  [[ "${index}" =~ ^[1-9][0-9]*$ && "${live_index}" =~ ^[1-9][0-9]*$ ]] || return 2
+  [[ "${phy}" == "${live_phy}" && "${index}" == "${live_index}" ]] || return 1
+  printf '%s\n' "${iface}"
+}
+
+owned_setup_radio() {
+  local iface fields
+  iface="$(setup_radio "$1")" || return "$?"
+  fields="$(recovery_call 2 "${NMCLI}" --escape no -g 802-11-wireless.mode,connection.interface-name \
+    connection show uuid "$1" 2>/dev/null)" || return 2
+  # A profile now in another known mode is not our hotspot; a blank is unknown.
+  [[ "${fields%%$'\n'*}" != @(infrastructure|adhoc|mesh) ]] || return 1
+  [[ "${fields}" == $'ap\n'"${iface}" ]] || return 2
+  printf '%s\n' "${iface}"
+}
+
+owned_active_radio() {
+  local iface
+  iface="$(setup_radio "$1")" || return "$?"
+  joined_on_radio "${iface}" "$1" || return "$?"
+  owned_setup_radio "$1"
+}
+
+# The worker takes its AP down only on the radio it is about to reuse.
+down_setup_ap() {
+  local rc=0
+  owned_active_radio "$1" >/dev/null || rc=$?
+  case "${rc}" in
+    0) work_call 5 "${NMCLI}" --wait 3 connection down uuid "$1" >/dev/null 2>&1 ;;
+    1) ap_inactive "$1" && return 10; return 2 ;;
+    *) return 2 ;;
+  esac
+}
+
+# A missing device match does not prove the same UUID inactive elsewhere.
+ap_inactive() {
+  local inventory
+  [[ "$1" =~ ${UUID_RE} ]] || return 0
+  inventory="$(recovery_call 1 "${NMCLI}" -t -f UUID connection show --active 2>/dev/null)" &&
+    uuid_absent "$1" "${inventory}"
+}
+
+# The recorded UUID is our hotspot only while it is an AP-mode profile; each
+# action proves that right before it and leaves a repurposed profile alone.
+# Only a known mode is an answer; an empty or unrecognised reply proves nothing.
+ap_mode() {
+  local mode
+  mode="$(recovery_call 2 "${NMCLI}" -g 802-11-wireless.mode connection show uuid "$1" 2>/dev/null)" &&
+    [[ "${mode}" == @(ap|infrastructure|adhoc|mesh) ]] && printf '%s\n' "${mode}"
+}
+
+# Only a confirmed inactive (or repurposed) AP counts as down.
+ap_down() {
+  local mode
+  ap_inactive "$1" && return 0
+  mode="$(ap_mode "$1")" || return 1
+  [[ "${mode}" == ap ]] || return 0
+  "${TIMEOUT_BIN}" --kill-after=1 5 "${NMCLI}" --wait 3 connection down uuid "$1" >/dev/null 2>&1
+  ap_inactive "$1"
+}
+
+# NM deactivates a deleted profile if it is still up. A stop or shutdown
+# recorded before the delete keeps the profile, as the stop modes do.
+delete_ap() {
+  local inventory mode
+  inventory="$(recovery_call 2 "${NMCLI}" -t -f UUID connection show 2>/dev/null)" &&
+    uuid_absent '' "${inventory}" || return 1
+  uuid_absent "$1" "${inventory}" && return 0
+  mode="$(ap_mode "$1")" || return 1
+  [[ "${mode}" == ap ]] || return 0
+  with_intent unless_intent 'stop|unit-stop|shutdown' recovery_call 4 "${NMCLI}" connection delete uuid "$1" >/dev/null 2>&1 &&
+    inventory="$(recovery_call 1 "${NMCLI}" -t -f UUID connection show 2>/dev/null)" &&
+    uuid_absent "$1" "${inventory}"
+}
+
+# The one closing routine. Its steps are idempotent and ordered so a hotspot is
+# never left without its page: the AP goes first (while that is unconfirmed the
+# pair stays intact), then the listener, residue and CeraUI. Ownership records
+# go last, so whatever is still owed stays visible to the next settle; 0 means
+# the mode's end state is confirmed. The stop modes keep the AP profile and
+# the records for the next start; retry keeps the marker as a radio hint.
+close_setup() {
+  local mode="$1" uuid owed=0 rc=0
+  uuid="$(owned_ap_uuid)" || { [[ ! -e "${AP_RECEIPT}" ]] || return 1; }
+  if [[ -n "${uuid}" ]]; then
+    if [[ "${mode}" == @(retry|recover|teardown) ]] && ! delete_ap "${uuid}"; then owed=1; fi
+    if ! ap_down "${uuid}"; then
+      # While the AP may be up its page must be too: reopen one a handoff
+      # drained, unless shutting down.
+      if [[ -e "${SOCKET_DROPIN}" ]] && ! recovery_call 2 "${SYSTEMCTL}" is-active --quiet "${PORTAL_SOCKET}" &&
+        ! with_intent unless_intent shutdown recovery_call 4 "${SYSTEMCTL}" --job-mode=fail start "${PORTAL_SOCKET}" >/dev/null 2>&1; then
+        log "WARN: could not reopen the setup page"
+      fi
+      return 1
+    fi
+  fi
+
+  case "${mode}" in
+    unit-stop)
+      "${SYSTEMCTL}" --no-block --job-mode=replace stop "${PORTAL_SOCKET}" >/dev/null ||
+        { log "ERROR: could not queue ${PORTAL_SOCKET} stop"; rc=1; }
+      "${SYSTEMCTL}" --no-block --job-mode=replace stop "${PORTAL_SERVICE_GLOB}" >/dev/null ||
+        { log "ERROR: could not queue portal handler stops"; rc=1; } ;;
+    shutdown)
+      "${SYSTEMCTL}" --no-block stop "${PORTAL_SOCKET}" "${PORTAL_SERVICE_GLOB}" >/dev/null 2>&1 ||
+        rc=1 ;;
+    *) stop_portal_socket && socket_quiet || rc=1 ;;
+  esac
+  # The binding goes only with a listener that is confirmed to be going away.
+  if (( rc == 0 )); then rm -f -- "${SOCKET_DROPIN}" "${DNS_CAPTURE_FILE}" || return 1; else owed=1; fi
+  if [[ "${mode}" != @(shutdown|retry) ]]; then restore_ceraui "${mode}" || owed=1; fi
+  (( owed == 0 )) || return 1
+
+  case "${mode}" in
+    retry) rm -f -- "${AP_RECEIPT}" ;;
+    recover) rm -f -- "${ACTIVE_FLAG}" "${AP_RECEIPT}" "${PENDING}" ;;
+    teardown)
+      rm -f -- "${ACTIVE_FLAG}" "${AP_RECEIPT}" "${PENDING}" "${FORCE_FLAG}" "${TEARDOWN_FLAG}" "${ERROR_MARKER}" &&
+        log "provisioning mode cleared; CeraUI restoration requested" ;;
+    *) rm -f -- "${PENDING}" ;;
+  esac
+}
+
+# 0 (radio printed): our AP is up on its recorded radio and the listener is
+# active; 1: not serving; 2: unknown.
+setup_serving() {
+  local iface
+  [[ -e "${ACTIVE_FLAG}" ]] || return 1
+  iface="$(owned_active_radio "$(marker_value ap_uuid)")" || return "$?"
+  portal_socket_state || return "$?"
+  printf '%s\n' "${iface}"
+}
+
+# The reconcile step of the post-stop hooks and the settle service: keep a
+# wanted, serving session, change nothing on unknown evidence, and close any
+# other session by its recorded intent; a requested teardown stays owed on
+# /data while a stop or shutdown is recorded. Callers hold the lock, so a
+# pending transition has lost its process. Unlike ExecStop this may wait, so it
+# finishes a manual stop in blocking mode.
+settle_session() {
+  local pending='' rc=0 mode owed_teardown=''
+  mode="$(revoked_mode)"
+  if [[ -e "${TEARDOWN_FLAG}" && "${mode}" == @(recover|teardown) ]]; then mode=teardown owed_teardown=1; fi
+  if [[ "${mode}" == unit-stop ]]; then mode=stop; fi
+  if [[ -f "${PENDING}" ]]; then pending="$(<"${PENDING}")"; fi
+  if [[ "${pending}" == worker:* ]]; then discard_submission "${pending#worker:}" || true; fi
+  if [[ ! -e "${ACTIVE_FLAG}" && ! -e "${AP_RECEIPT}" && ! -e "${PENDING}" && -z "${owed_teardown}" ]]; then
+    remove_dns_capture
+    return
+  fi
+  if [[ "${mode}" != teardown ]] && session_wanted && [[ ! -e "${PENDING}" ]]; then
+    setup_serving >/dev/null || rc=$?
+    case "${rc}" in 0) return 0 ;; 2) return 1 ;; esac
+  fi
+  close_setup "${mode}"
+}
+
+# Hands what is still owed to the retrying unit. Job mode "fail" never
+# displaces a pending shutdown.
+queue_settle() {
+  "${SYSTEMCTL}" --no-block --job-mode=fail start "${SETTLE_SERVICE}" >/dev/null 2>&1 && return
+  log "WARN: could not queue ${SETTLE_SERVICE}"
+  return 1
+}
+
+# Ends setup by teardown, which stays owed on /data until it completes. A
+# recorded stop or shutdown is newer than the caller and rules this close.
+finish_teardown() {
+  mkdir -p -- "${STATE_DIR}" && : >"${TEARDOWN_FLAG}" || return 1
+  revoke teardown '' || [[ "$?" == 2 ]] || return 1
+  settle_session
 }
 
 # --- AP bring-up (NetworkManager native AP mode) + portal -----------------------
 bring_up_ap() {
-  local ssid; ssid="$(ap_ssid)"
-  log "starting provisioning AP '${ssid}' on ${AP_IFACE} (gateway ${AP_GW}/${AP_PREFIX}, WPA2)"
+  local retry="${1:-}" previous previous_phy previous_index previous_mac rows row fallback=''
+  local iface index mac phy protect_uplink=yes rc ap_uuid
+  local override="${AP_IFACE}"
+  local -A attempted_phys=()
+  previous="$(marker_value iface)"
+  previous_phy="$(marker_value phy)"
+  previous_index="$(marker_value ifindex)"
+  previous_mac="$(marker_value perm_mac)"
+  # Force bypasses boot connectivity, not PHY occupancy or retry protection.
+  if [[ -z "${retry}" && -e "${FORCE_FLAG}" ]]; then protect_uplink=''; fi
+  if rows="$(work_call 6 "${WIFI_SELECT}" ap-radios)" && [[ -n "${rows}" && ( -z "${retry}" || -n "${previous_phy}" ) ]]; then
+    # A blank final row is a sentinel for the verified previous radio, if listed.
+    while IFS= read -r row; do
+      IFS=$'\t' read -r iface index mac <<<"${row:-${fallback}}"
+      [[ -n "${iface}" && ( -z "${override}" || "${iface}" == "${override}" ) ]] || continue
+      # Neither value can be written as a literal systemd BindToDevice assignment.
+      [[ "${iface}" != '*' && "${iface}" != *\\ ]] || continue
+      [[ -n "${retry}" || -z "${previous}" || "${iface}" == "${previous}" ]] || continue
+      phy="$(radio_phy "${iface}")" || continue
+      if [[ -n "${retry}" && -n "${row}" ]]; then
+        if [[ "${iface}" == "${previous}" ]]; then
+          if [[ "${phy}" == "${previous_phy}" && "${index}" == "${previous_index}" && "${mac}" == "${previous_mac}" ]]; then
+            fallback="${row}"
+          fi
+          continue
+        fi
+        [[ "${phy}" != "${previous_phy}" ]] || continue
+      fi
+      [[ -n "${row}" || "${phy}" == "${previous_phy}" ]] || continue
+      [[ -z "${attempted_phys[$phy]+x}" ]] || continue
+      session_wanted || break
+      if [[ -n "${protect_uplink}" ]] && ! offline; then break; fi
+      if [[ -n "${retry}" ]] && ! worker_can_attempt; then break; fi
+      work_call 4 "${WIFI_SELECT}" check-radio "${iface}" "${index}" "${mac}" || continue
+      cache_scan "${iface}"
+      if [[ -n "${protect_uplink}" ]] && ! offline; then break; fi
+      IFS= read -r ap_uuid </proc/sys/kernel/random/uuid && [[ "${ap_uuid}" =~ ${UUID_RE} ]] || break
+      if [[ -n "${retry}" ]]; then
+        worker_can_attempt || break
+        attempted_phys["${phy}"]=1
+      fi
+      if activate_ap "${row:-${fallback}}" "${phy}" "${protect_uplink}"; then
+        session_wanted && rm -f -- "${PENDING}" && return 0
+        rc=1
+      else
+        rc=$?
+      fi
+      # Only a radio-specific failure moves on to another radio.
+      [[ "${rc}" == 3 ]] && session_wanted && close_setup retry || break
+    done <<<"${rows}"$'\n'
+  fi
+  log "no safe AP radio; setup hotspot not started"
+  # A transition that already touched setup ends settled.
+  if [[ -e "${PENDING}" ]]; then settle_session; return 1; fi
+}
 
-  # Scan + DNS capture must be in place BEFORE the shared connection activates: the
-  # radio can't scan in AP mode, and NM's shared dnsmasq reads dnsmasq-shared.d at
-  # activation time.
-  cache_scan
-  write_dns_capture
+worker_can_attempt() {
+  local left
+  left="$(work_time_left)" && (( left >= 8 ))
+}
 
-  # Idempotent: drop any prior profile so settings always match this script. The
-  # profile is autoconnect=no — it must come up ONLY when the trigger fires, never
-  # automatically on a boot where a real uplink exists.
-  "${NMCLI}" connection delete "${AP_CON_NAME}" >/dev/null 2>&1 || true
-  "${NMCLI}" connection add \
-      type wifi ifname "${AP_IFACE}" con-name "${AP_CON_NAME}" \
+activate_ap() {
+  local iface index mac phy="$2" protect_uplink="$3" ssid rc boot marker
+  IFS=$'\t' read -r iface index mac <<<"$1"
+  boot="$(cat "${BOOT_ID_FILE}" 2>/dev/null)" && [[ -n "${boot}" ]] || return 1
+  session_wanted || return 1
+  if [[ ! -e "${PENDING}" ]]; then atomic_write "${PENDING}" start || return 1; fi
+  [[ ! -e "${AP_RECEIPT}" ]] && atomic_write "${AP_RECEIPT}" "${ap_uuid}" || return 1
+  ssid="$(ap_ssid)"
+  log "starting provisioning AP '${ssid}' on ${iface} (gateway ${AP_GW}/${AP_PREFIX}, WPA2)"
+
+  # NM's shared dnsmasq reads the capture at activation time.
+  write_dns_capture || return 1
+
+  # The profile is autoconnect=no; it is never selected automatically on reboot.
+  if ! work_call 5 "${NMCLI}" connection add \
+      type wifi ifname "${iface}" con-name "${AP_CON_NAME}" \
       autoconnect no ssid "${ssid}" \
       802-11-wireless.mode ap 802-11-wireless.band bg \
       ipv4.method shared ipv4.addresses "${AP_GW}/${AP_PREFIX}" \
-      wifi-sec.key-mgmt wpa-psk wifi-sec.psk "${AP_PASSPHRASE}" \
-    || die "failed to create AP connection profile '${AP_CON_NAME}'"
+      wifi-sec.key-mgmt wpa-psk wifi-sec.psk "${AP_PASSPHRASE}" connection.uuid "${ap_uuid}"; then
+    return 1
+  fi
 
-  "${NMCLI}" connection up "${AP_CON_NAME}" \
-    || die "failed to activate AP connection '${AP_CON_NAME}' on ${AP_IFACE}"
+  # Profile creation does not use the radio. Recheck immediately before up.
+  rc=0
+  if ! session_wanted || { [[ -n "${protect_uplink}" ]] && ! offline; }; then
+    rc=1
+  elif [[ "$(radio_phy "${iface}")" != "${phy}" ]]; then
+    rc=3
+  else
+    work_call 4 "${WIFI_SELECT}" check-radio "${iface}" "${index}" "${mac}" || rc=$?
+  fi
+  (( rc == 0 )) || return "${rc}"
 
-  mkdir -p "${STATE_DIR}"
-  # Marker consumed by the captive portal and the teardown contract.
-  printf 'ssid=%s\ngateway=%s\niface=%s\ncon=%s\nuser_con=%s\n' \
-      "${ssid}" "${AP_GW}" "${AP_IFACE}" "${AP_CON_NAME}" "${USER_CON_NAME}" >"${ACTIVE_FLAG}"
+  # Publish the complete instance before activation so a lost activation reply
+  # can still be unwound using the same ownership rule.
+  printf -v marker 'ssid=%s\ngateway=%s\niface=%s\nboot_id=%s\ncon=%s\nuser_con=%s\nphy=%s\nifindex=%s\nperm_mac=%s\nap_uuid=%s' \
+    "${ssid}" "${AP_GW}" "${iface}" "${boot}" "${AP_CON_NAME}" "${USER_CON_NAME}" "${phy}" "${index}" "${mac}" "${ap_uuid}"
+  atomic_write "${ACTIVE_FLAG}" "${marker}" && session_wanted || return 1
+  rc=0
+  work_call 14 "${NMCLI}" connection up uuid "${ap_uuid}" || rc=$?
+  if (( rc != 0 )); then
+    if [[ -n "${WORK_UNTIL}" && "${rc}" == 4 ]]; then return 3; fi
+    return 1
+  fi
+
+  if [[ -n "${protect_uplink}" ]] && ! no_other_uplink "${iface}"; then return 1; fi
 
   # Hand port 80 from CeraUI to the captive portal.
-  stop_ceraui
-  start_portal_socket
+  AP_IFACE="${iface}"
+  if [[ -n "${WORK_UNTIL}" ]]; then worker_can_attempt || return 1; fi
+  session_wanted && work_call 4 "${SYSTEMCTL}" stop "${CERAUI_SERVICE}" >/dev/null 2>&1 &&
+    session_wanted || return 1
+  start_portal_socket || return "$?"
   log "provisioning AP active — captive portal on ${AP_GW}:80 (marker ${ACTIVE_FLAG})"
 }
 
-# --- clean link-down only (service ExecStop / shutdown) ------------------------
-# The AP profile + the /data flags are RETAINED so the next boot re-evaluates the
-# trigger; the factory-reset force flag is NOT cleared here. The portal listener is
-# stopped and a manual stop restores CeraUI to port 80.
+# --- stop / shutdown / teardown: record the intent, then close ----------------
+# The stop modes RETAIN the AP profile + the /data flags so the next boot
+# re-evaluates the trigger; the factory-reset force flag is NOT cleared here.
+# Teardown (MAC6 end-state) also deletes the setup profile and clears the flags.
 stop_ap() {
-  local mode="${1:-direct}" result=0
-  log "stopping provisioning AP link (profile + flags retained; mode=${mode})"
-  case "${mode}" in
-    shutdown)
-      "${SYSTEMCTL}" --no-block stop "${PORTAL_SOCKET}" "${PORTAL_SERVICE_GLOB}" >/dev/null 2>&1 || true ;;
-    unit-stop)
-      # Replace pending portal starts; queue the listener stop before listing handlers.
-      "${SYSTEMCTL}" --no-block --job-mode=replace stop "${PORTAL_SOCKET}" >/dev/null \
-        || { result=1; log "ERROR: could not queue ${PORTAL_SOCKET} stop"; }
-      "${SYSTEMCTL}" --no-block --job-mode=replace stop "${PORTAL_SERVICE_GLOB}" >/dev/null \
-        || { result=1; log "ERROR: could not queue portal handler stops"; } ;;
-    direct) stop_portal_socket ;;
-  esac
-  remove_dns_capture
-  "${TIMEOUT_BIN}" --kill-after=1 5 "${NMCLI}" --wait 3 connection down "${AP_CON_NAME}" >/dev/null 2>&1 || true
-  case "${mode}" in
-    unit-stop)
-      # PID 1 orders the portal stop jobs before the start, even after ExecStop exits.
-      # Recheck after AP cleanup and don't replace a concurrently queued shutdown job.
-      if [[ "$("${SYSTEMCTL}" is-system-running 2>/dev/null || true)" != stopping ]]; then
-        "${SYSTEMCTL}" --no-block --job-mode=fail start "${CERAUI_SERVICE}" >/dev/null \
-          || { result=1; log "ERROR: could not queue ${CERAUI_SERVICE} restoration"; }
-      fi ;;
-    direct) start_ceraui ;;
-  esac
-  return "${result}"
-}
-
-# --- TEARDOWN: full provisioning-mode exit (MAC6 end-state) --------------------
-# Arg 1 (KEEP_LINK): when "1", do NOT disconnect wlan0 — it is carrying the freshly
-# joined client connection (the `connect` success path). Out-of-band teardown leaves
-# it 0 and releases the radio.
-teardown_ap() {
-  local keep_link="${1:-0}"
-  log "tearing down provisioning AP (exit provisioning mode; keep_link=${keep_link})"
-
-  # (c) portal no longer reachable — stop listener + drain instances, freeing port 80.
-  stop_portal_socket
-  remove_dns_capture
-
-  # (a) AP mode disabled — bring the AP down and DELETE the profile.
-  "${NMCLI}" connection down "${AP_CON_NAME}" >/dev/null 2>&1 || true
-  "${NMCLI}" connection delete "${AP_CON_NAME}" >/dev/null 2>&1 || true
-  if [ "${keep_link}" != "1" ]; then
-    "${NMCLI}" device disconnect "${AP_IFACE}" >/dev/null 2>&1 || true
+  local mode="$1"
+  if [[ "${mode}" == teardown ]]; then mkdir -p -- "${STATE_DIR}" && : >"${TEARDOWN_FLAG}" || return 1; fi
+  revoke "${mode}" || return 1
+  # A stop while the manager is shutting down never restores CeraUI.
+  if [[ "${mode}" == @(unit-stop|recover) &&
+        "$(recovery_call 1 "${SYSTEMCTL}" is-system-running 2>/dev/null)" == stopping ]]; then
+    mode=shutdown
+    revoke "${mode}" || return 1
   fi
-
-  rm -f "${ACTIVE_FLAG}" "${FORCE_FLAG}" "${TEARDOWN_FLAG}" "${ERROR_MARKER}"
-
-  # (d) CeraUI reachable on the new IP — restart so it re-binds port 80.
-  start_ceraui
-  log "provisioning mode cleared (AP profile deleted, flags cleared, CeraUI on port 80)"
+  # A command run from a shell has no unit to retry it.
+  if [[ "${mode}" == @(stop|teardown) ]]; then queue_settle; fi
+  lock_session || return 1
+  log "stopping provisioning AP (mode=${mode})"
+  close_setup "${mode}" || { log "WARN: setup cleanup is incomplete; ownership retained"; return 1; }
 }
 
 # --- credential-handoff worker (detached; runs in its own transient unit) ------
-# Invoked as `ceralive-provision connect <con>` by the portal via systemd-run, so it
-# survives the per-connection portal service being torn down. The portal has ALREADY
-# written the <con> NM profile (credentials live only in NM storage). This worker
-# switches wlan0 from AP to client mode and joins, then teardown-on-success or
-# re-arm-on-failure.
-con_ssid() { "${NMCLI}" -g 802-11-wireless.ssid connection show "$1" 2>/dev/null; }
-
-verify_joined() { have_connectivity; }
-
+# The detached worker switches the marker radio from AP to client mode.
 bounded_connect() {
-  local con="$1"
-  if [ -n "${TIMEOUT_BIN}" ] && command -v "${TIMEOUT_BIN}" >/dev/null 2>&1; then
-    "${TIMEOUT_BIN}" "${CONNECT_HARD_TIMEOUT}" "${NMCLI}" --wait "${CONNECT_WAIT}" connection up "${con}"
-  else
-    "${NMCLI}" --wait "${CONNECT_WAIT}" connection up "${con}"
-  fi
+  work_call "${CONNECT_HARD_TIMEOUT}" "${NMCLI}" --wait "${CONNECT_WAIT}" connection up uuid "$1" ifname "${2//\\/\\\\}"
+}
+
+discard_submission() {
+  local autoconnect
+  # A late invocation or a lost modify reply must not delete a saved station.
+  autoconnect="$(recovery_call 2 "${NMCLI}" -g connection.autoconnect connection show uuid "$1" 2>/dev/null)" ||
+    return 1
+  [[ "${autoconnect}" == no ]] || return 1
+  if recovery_call 4 "${NMCLI}" connection delete uuid "$1" >/dev/null 2>&1; then return 0; fi
+  log "WARN: could not remove failed setup profile ($1)"
+  return 1
+}
+
+# A reply without the radio's own row proves nothing about it.
+joined_on_radio() {
+  local devices
+  devices="$(recovery_call 2 env LC_ALL=C.UTF-8 "${NMCLI}" --mode multiline --terse --escape no \
+    --fields GENERAL.DEVICE,GENERAL.CON-UUID device show 2>/dev/null)" || return 2
+  JOIN_DEVICE="GENERAL.DEVICE:${1//\\/\\\\}" awk -v uuid="$2" -v uuid_re="${UUID_RE}" '
+    /^$/ && !pending { next }
+    /^GENERAL.DEVICE:.+/ && !pending {
+      dev=$0
+      if (seen[dev]++) invalid=1
+      pending=1; next
+    }
+    /^GENERAL.CON-UUID:/ && pending {
+      value=substr($0,18)
+      if (value!="" && value !~ uuid_re) invalid=1
+      if (dev==ENVIRON["JOIN_DEVICE"]) { listed=1; found=(value==uuid) }
+      pending=0; next
+    }
+    { invalid=1 }
+    END { if (invalid || pending || !listed) exit 2; exit !found }
+    ' <<<"${devices}"
+}
+
+station_has_connectivity() {
+  local iface="$1" states v4 v6 family state
+  states="$(work_call 3 env LC_ALL=C.UTF-8 "${NMCLI}" --escape no \
+    -g GENERAL.IP4-CONNECTIVITY,GENERAL.IP6-CONNECTIVITY device show "${iface//\\/\\\\}" 2>/dev/null)" ||
+    return 1
+  [[ "${states}" == *$'\n'* ]] || return 1
+  v4="${states%%$'\n'*}" v6="${states#*$'\n'}"
+  for family in 4 6; do
+    if [[ "${family}" == 4 ]]; then state="${v4}"; else state="${v6}"; fi
+    [[ "${state}" =~ ^[0-4](\ |$) && "${state}" != *$'\n'* ]] || continue
+    work_call 2 "${IP_BIN}" -o "-${family}" address show dev "${iface}" scope global |
+      awk '$3 ~ /^inet6?$/ && $0 !~ / (tentative|dadfailed|deprecated)( |$)/ {found=1} END {exit !found}' ||
+      continue
+    if [[ "${state:0:1}" == [234] ]] ||
+      work_call 2 "${IP_BIN}" "-${family}" route show default dev "${iface}" | grep -q '^default '; then
+      return 0
+    fi
+  done
+  return 1
 }
 
 connect_target() {
-  local con="${1:?connect requires a connection name}"
-  local attempt_ssid; attempt_ssid="$(con_ssid "${con}")"
+  local con="$1" ap_uuid="$2" iface index mac phy attempt_ssid now autoconnect active_rc=0
+  local down_rc=1 submission_removed=yes
+  [[ "${con}" =~ ${UUID_RE} && "${ap_uuid}" =~ ${UUID_RE} && "${con}" != "${ap_uuid}" ]] ||
+    die "connect requires distinct submission and AP UUIDs"
+  command -v "${TIMEOUT_BIN}" >/dev/null 2>&1 || return 1
+  if ! now="$(uptime_seconds)"; then
+    discard_submission "${con}"
+    return 1
+  fi
+  # 28s unwind + 4s submitted-profile removal + 5s CeraUI + 1s margin.
+  WORK_UNTIL=$(( now + CONNECT_RUNTIME_MAX - 38 ))
+  lock_session "$(( WORK_UNTIL - now ))" || return 1
+  if ! session_wanted || [[ -e "${PENDING}" ]]; then
+    discard_submission "${con}"
+    return 1
+  fi
+  if ! attempt_ssid="$(work_call 3 "${NMCLI}" -g 802-11-wireless.ssid connection show uuid "${con}" 2>/dev/null)"; then
+    discard_submission "${con}"
+    return 1
+  fi
+  autoconnect="$(work_call 2 "${NMCLI}" -g connection.autoconnect connection show uuid "${con}" 2>/dev/null)" ||
+    return 1
+  [[ "${autoconnect}" == no ]] || return 1
   log "credential handoff: attempting to join '${attempt_ssid:-${con}}' (profile ${con})"
 
   # Let the browser receive the "connecting…" page before we drop the AP that is
   # carrying its connection.
-  sleep "${CONNECT_FLUSH_DELAY}"
+  if ! work_call 3 sleep "${CONNECT_FLUSH_DELAY}" || ! iface="$(owned_setup_radio "${ap_uuid}")"; then
+    log "could not verify the setup AP identity; leaving the portal untouched"
+    discard_submission "${con}"
+    return 1
+  fi
+  joined_on_radio "${iface}" "${ap_uuid}" || active_rc=$?
+  if [[ "${active_rc}" == 2 ]]; then
+    discard_submission "${con}"
+    return 1
+  fi
+  index="$(marker_value ifindex)"
+  mac="$(marker_value perm_mac)"
+  phy="$(marker_value phy)"
+  # A pending record outlives a killed process, including an interrupted retry
+  # with a different AP UUID. Normal completion clears it under the same lock.
+  if ! session_wanted || ! atomic_write "${PENDING}" "worker:${con}"; then
+    discard_submission "${con}"
+    return 1
+  fi
+  # Drain accepted requests before the radio changes mode.
+  if stop_portal_socket && session_wanted; then
+    down_rc=0
+    down_setup_ap "${ap_uuid}" || down_rc=$?
+  fi
 
-  # Drop the AP connection so the radio is free to associate as a client. We do NOT
-  # `device disconnect ${AP_IFACE}` here: bringing the AP connection down already frees
-  # wlan0, and an explicit device-disconnect would block the very client activation
-  # below (and, on success, would tear down the link we just brought up). The full
-  # radio release for the FAILURE path is handled by re-arming, and for out-of-band
-  # exits by teardown_ap with keep_link=0.
-  stop_portal_socket
-  "${NMCLI}" connection down "${AP_CON_NAME}" >/dev/null 2>&1 || true
-
-  if bounded_connect "${con}" && verify_joined; then
+  if [[ "${down_rc}" == 0 && -n "${phy}" && "$(radio_phy "${iface}")" == "${phy}" ]] &&
+    work_call 4 "${WIFI_SELECT}" check-radio "${iface}" "${index}" "${mac}" &&
+    session_wanted &&
+    bounded_connect "${con}" "${iface}" &&
+    [[ "$(radio_phy "${iface}")" == "${phy}" ]] &&
+    station_has_connectivity "${iface}" &&
+    joined_on_radio "${iface}" "${con}" &&
+    session_wanted &&
+    work_call 4 "${NMCLI}" connection modify uuid "${con}" connection.autoconnect yes; then
     log "joined target network (${con}) — finalising provisioning teardown"
-    rm -f "${ERROR_MARKER}"
-    teardown_ap 1     # KEEP_LINK: wlan0 is carrying the new client connection
-    exit 0
+    finish_teardown
+    return "$?"
   fi
 
   # FAILURE / TIMEOUT — wrong passphrase, no DHCP, or a wedged join. Delete the bad
   # profile (so it neither lingers nor suppresses a re-trigger), record the reason,
   # and re-arm the AP for a retry. Never leave the device headless-dead.
-  log "join FAILED for '${attempt_ssid:-${con}}' — returning to AP mode for retry"
-  "${NMCLI}" connection delete "${con}" >/dev/null 2>&1 || true
-  mkdir -p "${STATE_DIR}"
-  printf 'ssid=%s\nreason=auth_or_timeout\n' "${attempt_ssid}" >"${ERROR_MARKER}"
-  bring_up_ap
+  log "join FAILED for '${attempt_ssid:-${con}}' — checking for a safe retry radio"
+  discard_submission "${con}" || submission_removed=''
+  if session_wanted; then
+    mkdir -p "${STATE_DIR}"
+    printf 'ssid=%s\nreason=auth_or_timeout\n' "${attempt_ssid}" >"${ERROR_MARKER}"
+    # A completed deactivation error (5) or no active match (10) blocks the
+    # join but can be superseded by the independent unwind. A timeout cannot.
+    if [[ -n "${submission_removed}" && "${down_rc}" == @(0|5|10) ]] && close_setup retry; then
+      bring_up_ap retry
+      exit 1
+    fi
+  fi
+  settle_session
   exit 1
 }
 
 main() {
   local cmd="${1:-start}"
   case "${cmd}" in
-    service-stop)
-      # A manual unit stop restores the control plane; a shutdown transaction
-      # must never start jobs it is trying to stop.
-      case "$("${SYSTEMCTL}" is-system-running 2>/dev/null || true)" in
-        stopping) stop_ap shutdown ;;
-        *) stop_ap unit-stop ;;
-      esac
-      exit $? ;;
-    shutdown) stop_ap shutdown; exit 0 ;;
-    stop)     stop_ap;       exit 0 ;;
-    teardown) teardown_ap 0; exit 0 ;;
-    connect)  connect_target "${2:-}" ;;   # exits inside (success 0 / failure 1)
+    service-stop) stop_ap unit-stop; exit "$?" ;;
+    shutdown|stop|teardown) stop_ap "${cmd}"; exit "$?" ;;
+    # Post-stop hook of ceralive-provision.service: the unit is down, so its
+    # session is not wanted. What it cannot settle goes to the settle service.
+    recover-start)
+      if [[ -e "${REVOKED}" ]]; then lock_session && settle_session && exit 0
+      else stop_ap recover && exit 0; fi
+      queue_settle; exit "$?" ;;
+    # Post-stop hook of the credential worker. Even a worker that never took
+    # the lock leaves no unsaved submission behind.
+    recover-worker)
+      discard_submission "${2:-}" || true
+      lock_session && settle_session && exit 0
+      queue_settle; exit "$?" ;;
+    settle) lock_session && settle_session; exit "$?" ;;
+    connect)  connect_target "${2:-}" "${3:-}"; exit "$?" ;;
     start)    ;;
-    *)        die "unknown command: ${cmd} (use: start | stop | teardown | connect <con>)" ;;
+    *)        die "unknown command: ${cmd} (use: start | stop | teardown | settle | connect <submission-uuid> <ap-uuid>)" ;;
   esac
+  # A revocation that exists now predates this start; only such may be cleared.
+  local seen started
+  seen="$(cat -- "${REVOKED}" 2>/dev/null)"
+  started="$(uptime_seconds)"
+  # Nobody retries a start, so it waits out the longest holder, a join.
+  lock_session "${CONNECT_RUNTIME_MAX}" || exit 1
 
-  # Out-of-band teardown request (alt exit path): honor it and exit.
-  if [ -e "${TEARDOWN_FLAG}" ]; then
-    log "teardown-requested flag present (${TEARDOWN_FLAG}) → exiting provisioning mode"
-    teardown_ap 0
-    exit 0
+  if [[ -e "${REVOKED}" || -e "${PENDING}" ]]; then settle_session || exit 1; fi
+  # A stop that arrived after this start began wins.
+  with_intent swap_revocation '' "${seen}" || exit 0
+  # Teardown still owed, even from before a reboot, ends the last session. If it
+  # fails, the owned session is closed once more, serving or not, as the released
+  # portal would; its flags go only then. A second failure is left to recovery.
+  if [[ -e "${TEARDOWN_FLAG}" ]] && ! settle_session; then
+    close_setup recover && rm -f -- "${FORCE_FLAG}" "${TEARDOWN_FLAG}" "${ERROR_MARKER}" || exit 1
   fi
 
-  if should_start_portal; then
-    bring_up_ap
+  local iface rc=0 uplink=0
+  iface="$(setup_serving)" || rc=$?
+  case "${rc}" in
+    0)
+      # The AP may account for NM's entire global connectivity reading. Unknown
+      # evidence must not close an already-serving setup, either.
+      no_other_uplink "${iface}" || uplink=$?
+      if [[ "${uplink}" == 1 && ! -e "${FORCE_FLAG}" ]]; then
+        finish_teardown
+        exit "$?"
+      fi
+      log "setup already serving on ${iface}"
+      exit 0 ;;
+    2)
+      log "setup state unknown; leaving the current session to the settle service"
+      queue_settle
+      exit 0 ;;
+  esac
+  if [[ -e "${ACTIVE_FLAG}" || -e "${AP_RECEIPT}" ]]; then
+    close_setup recover || exit 1
   else
-    if [ -e "${ACTIVE_FLAG}" ]; then
-      log "stale portal marker but portal no longer required → tearing down"
-      teardown_ap
-    fi
-    log "provisioning portal not started"
+    remove_dns_capture
   fi
+
+  normalize_legacy_portal_profile
+  if should_start_portal "${started}"; then
+    bring_up_ap
+    exit "$?"
+  fi
+  log "provisioning portal not started"
   exit 0
 }
 

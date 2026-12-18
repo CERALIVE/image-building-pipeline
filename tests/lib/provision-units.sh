@@ -28,7 +28,8 @@ stage_provision_units() {
 
 install_provision_units() {
   local root="$1" source="$2" unit
-  for unit in ceralive-provision.service ceralive-portal.socket ceralive-portal@.service; do
+  for unit in ceralive-provision.service ceralive-provision-settle.service ceralive-portal.socket \
+      ceralive-portal@.service; do
     install -D -m 0644 "${source}/${unit}" "${root}/etc/systemd/system/${unit}" || return 1
   done
 }

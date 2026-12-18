@@ -129,6 +129,12 @@ WiFi profile (e.g. after an OTA update), the portal does not start — skip to
 
 ### 3.1 Connect to the setup hotspot
 
+At cold start, setup tries to activate the first eligible Wi-Fi radio. If
+activation or the portal listener fails, it does not try a second radio on that
+boot. Try booting with just the intended Wi-Fi adapter, or connect Ethernet
+and configure Wi-Fi in CeraUI. This is separate from recovery after submitting
+credentials, which can retry on another eligible radio.
+
 The device broadcasts a WPA2 hotspot:
 
 | Parameter | Value |
@@ -166,10 +172,10 @@ After you submit, the portal page says "Connecting…". The device then:
 1. Answers your browser with the connecting page.
 2. Drops the setup hotspot (the `CeraLive-Setup-*` network disappears from
    your WiFi list).
-3. Switches `wlan0` to client mode and joins your network.
+3. Switches the Wi-Fi radio to client mode and joins your network.
 4. Restarts CeraUI so it re-binds port 80 on the new IP.
 
-Source: `ceralive-provision.sh` `connect_target()` and `teardown_ap()`.
+Source: `ceralive-provision.sh` `connect_target()` and `close_setup()`.
 
 **If the hotspot reappears**, the password was wrong or the join timed out. The
 device deletes the bad profile, shows an error banner on the portal page, and
@@ -379,7 +385,7 @@ journalctl -u ceralive-healthcheck.service -n 30
 
 ### 6.4 Updates after first boot [PARTIAL]
 
-The image pins stable CeraUI v2026.12.0, whose update orchestrator handles both
+The image pins stable CeraUI v2026.12.2, whose update orchestrator handles both
 APT packages and RAUC OS updates when the image advertises the required
 capabilities. Use CeraUI for discovery and installation; there is no separate
 first-boot OS downloader or required manual `ceralive-update` invocation.

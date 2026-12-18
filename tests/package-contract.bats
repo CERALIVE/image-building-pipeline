@@ -871,20 +871,20 @@ PY
 }
 
 @test "fetch-debs CeraUI registry and exact device pins match the served release on both architectures" {
-  local expected_ceraui_pin="v2026.12.0"
+  local expected_ceraui_pin="v2026.12.2"
   local arch expected_device_version device_version filename digest size index
 
   for arch in arm64 amd64; do
     case "$arch" in
       arm64)
-        expected_device_version="2026.12.0-20261216T011108.9f892b2"
-        digest="db7b7b6091f3e003d7ca7baebb3426fe3a1d7b7106dab20045d6a17af8ac4c64"
-        size=108917586
+        expected_device_version="2026.12.2-20261218T225431.1881ba7"
+        digest="b4bf1a8433bbc9e8d28d79f7223f18ec3e1c745b035edabcdb5c00f91ff59315"
+        size=108924856
         ;;
       amd64)
-        expected_device_version="2026.12.0-20261216T011218.9f892b2"
-        digest="2995decd011dbfc4eed69d31a2017a6d2111522290db74e2d7a75bd89088fb18"
-        size=109140444
+        expected_device_version="2026.12.2-20261218T225550.1881ba7"
+        digest="5c136f784faa3501e1b086e2cd23a7a852916ae5098a9fdc697d8dcafa962479"
+        size=109148216
         ;;
     esac
     # Model the decoded index from the reviewed serving receipt, not from the pin.
@@ -2052,7 +2052,7 @@ REPRO
   packages+=(gstreamer1.0-rockchip-ceralive rockchip-multimedia-config ceralive-device cerastream srtla)
   write_installed_package_status "$root/var/lib/dpkg/status" "${packages[@]}"
 
-  run "$LIB_DIR/parity-check.sh" "$root"
+  run "$LIB_DIR/parity-check.sh" "$root" "$PIPELINE_DIR/manifests/boards/rock-5b-plus.yaml"
   [[ "$output" == *"all Debian-sourced shared.list packages installed"* ]]
   [[ "$output" != *"python3"* ]]
   [[ "$output" != *"strace"* ]]
@@ -2064,7 +2064,7 @@ REPRO
   # correctly not required".
   local root="$BATS_TEST_TMPDIR/devdelta-debug-rootfs"
   make_parity_rootfs "$root"          # production package set only
-  run env CERALIVE_DEBUG_IMAGE=1 "$LIB_DIR/parity-check.sh" "$root"
+  run env CERALIVE_DEBUG_IMAGE=1 "$LIB_DIR/parity-check.sh" "$root" "$PIPELINE_DIR/manifests/boards/rock-5b-plus.yaml"
   [ "$status" -ne 0 ]
   [[ "$output" == *"python3"* ]]
   [[ "$output" == *"strace"* ]]
@@ -2116,7 +2116,7 @@ SH
     done
 
     run env CERALIVE_DEBUG_IMAGE=0 PATH="$bin:$PATH" REAL_DPKG="$real_dpkg" \
-      DPKG_COMPARE_FAULT="$fault" "$LIB_DIR/parity-check.sh" "$root"
+      DPKG_COMPARE_FAULT="$fault" "$LIB_DIR/parity-check.sh" "$root" "$PIPELINE_DIR/manifests/boards/rock-5b-plus.yaml"
     if [[ "$rejected" == - ]]; then
       [[ "$status" -eq 0 ]] && continue
     elif [[ "$status" -eq 1 && "$output" == *"nginx security floor: $rejected "* ]]; then
