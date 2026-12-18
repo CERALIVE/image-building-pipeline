@@ -162,23 +162,27 @@ discover_image() {
 }
 
 # materialize_raw <image> <out_var> — yield a plain raw disk path qemu can -drive.
-# Decompresses *.xz into a temp file (cleaned on exit); passes .img/.raw through.
+# Give the guest writable media without ever changing the supplied artifact.
 materialize_raw() {
   local img="$1" __out="$2" tmp unpacked
+  tmp="$(mktemp -d)" || return 1
+  CLEANUP_DIRS+=("${tmp}")
+  unpacked="${tmp}/guest.raw"
   case "${img}" in
     *.xz)
-      tmp="$(mktemp -d)"; CLEANUP_DIRS+=("${tmp}")
-      unpacked="${tmp}/$(basename "${img%.xz}")"
       if ! xz -dc "${img}" >"${unpacked}"; then
         fail "xz decompress failed for ${img}"; return 1
-      fi
-      printf -v "${__out}" '%s' "${unpacked}"; return 0 ;;
+      fi ;;
     *.img|*.raw)
-      printf -v "${__out}" '%s' "${img}"; return 0 ;;
+      cp --reflink=auto --sparse=always -- "${img}" "${unpacked}" || return 1
+      chmod u+w "${unpacked}" || return 1 ;;
     *)
       fail "unrecognized x86 image type: ${img} (want .img | .raw | .img.xz | .raw.xz)"
       return 1 ;;
   esac
+  # The 10 GiB transport image expects a larger disk on first boot. Never shrink.
+  truncate -s '>16G' "${unpacked}" || return 1
+  printf -v "${__out}" '%s' "${unpacked}"
 }
 
 # resolve_ovmf — locate a unified OVMF firmware image for EFI/GRUB boot (the x86
@@ -497,6 +501,14 @@ run_engine_on() {
 run_selftest() {
   log_info "=== SELFTEST: validating the assertion engine (no qemu/image) ==="
   local d; d="$(mktemp -d)"; CLEANUP_DIRS+=("${d}")
+  local copy=""
+  if truncate -s 10G "$d/factory.raw" && materialize_raw "$d/factory.raw" copy &&
+      [[ "$copy" != "$d/factory.raw" && "$(stat -c %s "$copy")" == 17179869184 &&
+         "$(stat -c %s "$d/factory.raw")" == 10737418240 ]]; then
+    pass 'factory artifact unchanged on private 16 GiB virtual media'
+  else
+    fail 'factory artifact must be copied to larger virtual media'
+  fi
   local healthy="${d}/healthy.log" broken="${d}/broken.log" degraded="${d}/degraded.log" slowed="${d}/slowed.log"
   synth_transcript healthy >"${healthy}"
   synth_transcript broken  >"${broken}"

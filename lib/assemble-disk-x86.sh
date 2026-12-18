@@ -10,7 +10,7 @@
 # So the p1 partition TYPE (esp, not xbootldr) and the bootloader write (GRUB into
 # the ESP, not a blob into a raw gap) differ fundamentally from the RK3588 path.
 # The rootfs_a/rootfs_b/data SLOTS are IDENTICAL though, so this script reuses the
-# FROZEN repart slot defs (../mkosi/repart/{20,30,40}-*.conf) verbatim and only
+# repart slot defs (../mkosi/repart/{20,30,40}-*.conf) with the factory data floor and
 # swaps p1 for an ESP (../mkosi/platform/x86/10-esp.conf).
 #
 # VERIFY-FIRST FINDING (Task 12): mkosi's native `Bootloader=grub` is INCOMPATIBLE
@@ -28,14 +28,14 @@
 #   p1 boot      esp(vfat)  256 MB   PARTLABEL=boot   (ESP: GRUB + grub.cfg + grubenv)
 #   p2 rootfs_a  ext4       4096 MB  PARTLABEL=rootfs_a   (RAUC slot A)
 #   p3 rootfs_b  ext4       4096 MB  PARTLABEL=rootfs_b   (RAUC slot B)  *
-#   p4 data      ext4       remainder >=2048 MB  PARTLABEL=data (shared, survives A/B)
+#   p4 data      ext4       remaining space  PARTLABEL=data (shared, survives A/B)
 #     * rootfs_b is OMITTED when SINGLE_SLOT_FALLBACK=true.
 #
 # Fully OFFLINE (systemd-repart --offline=yes): no root, no loopback. The ESP is
 # pre-seeded with sgdisk at sector 2048 (1 MiB grain, no gap) so systemd-repart
 # ADOPTS it (never re-formatting an adopted partition); we then format it FAT32 with
 # mkfs.vfat, POPULATE it via install-x86-grub.sh esp + mtools (mcopy — no mount), and
-# dd it into its offset. rootfs_a is built with mkfs.ext4 -d (no loop mount, no root)
+# dd it into its offset. Each root is built with mkfs.ext4 -d (no loop mount, no root)
 # and dd'd into p2, exactly like the RK3588 producer.
 #
 # Usage:
@@ -76,7 +76,7 @@ export SOURCE_DATE_EPOCH
 
 SECTOR=512
 ESP_MB=256               # p1 ESP (vfat) — same size as the RK3588 boot partition
-DEFAULT_TOTAL_MB=16384   # 16 GiB reference medium for `build` / A/B verify
+DEFAULT_TOTAL_MB=$(ceralive_factory_mb)
 SINGLESLOT_TOTAL_MB=8192 #  8 GiB reference medium for single-slot verify
 # x86 has NO raw gap: the ESP starts at the 1 MiB grain (sector 2048).
 ESP_START_SECTOR=2048
@@ -84,7 +84,7 @@ ESP_TYPE_GUID="C12A7328-F81F-11D2-BA4B-00A0C93EC93B"   # EFI System Partition (E
 
 # ---------------------------------------------------------------------------
 # stage_repart_dir_x86 <dest> <single_slot> — assemble the x86 repart set: the
-# x86 ESP def for p1 + the FROZEN slot defs (20/30/40) copied VERBATIM. rootfs_b is
+# x86 ESP def for p1 + fixed roots + staged factory data floor. rootfs_b is
 # dropped for single-slot. repart/ itself is never modified (G3 / zero-diff).
 # ---------------------------------------------------------------------------
 stage_repart_dir_x86() {
@@ -104,6 +104,9 @@ stage_repart_dir_x86() {
       continue
     fi
     cp "${f}" "${dest}/"
+    if [[ "${f##*/}" == 40-data.conf ]]; then
+      stage_factory_data_floor "$dest/40-data.conf" x86-minipc "$single_slot"
+    fi
     copied=$(( copied + 1 ))
   done
   shopt -u nullglob
@@ -111,41 +114,41 @@ stage_repart_dir_x86() {
 }
 
 # ---------------------------------------------------------------------------
-# populate_rootfs_a <img> <rootfs_tree> — write the mkosi rootfs tree into the
-# rootfs_a slot (partition 2). systemd-repart --offline FORMATS the ext4 slot but
+# populate_x86_slot <img> <rootfs_tree> <partition> <label>
+# systemd-repart --offline FORMATS the ext4 slot but
 # never populates it; without this the flashed board loads GRUB + kernel then PANICS
 # (empty root). Offline + rootless: mkfs.ext4 -d builds a pre-populated ext4 image
 # FROM the directory, dd'd into the slot offset. Same technique as assemble-disk.sh.
 # An empty rootfs_tree is a no-op (the static verify path). The ext4 FS LABEL is
-# rootfs_a so GRUB's `search --label rootfs_a` (grub-ab.cfg) finds the kernel.
+# the slot name so GRUB's label search (grub-ab.cfg) finds the kernel.
 # ---------------------------------------------------------------------------
-populate_rootfs_a() {
-  local img="$1" rootfs_tree="$2"
+populate_x86_slot() {
+  local img="$1" rootfs_tree="$2" part="$3" label="$4"
   [[ -n "${rootfs_tree}" ]] || return 0
   [[ -d "${rootfs_tree}" ]] || die "rootfs tree not found: ${rootfs_tree}"
 
   local start_sector size_sectors
-  start_sector="$(part_field "${img}" 2 'First sector')"
-  size_sectors="$(part_field "${img}" 2 'Partition size')"
+  start_sector="$(part_field "${img}" "$part" 'First sector')"
+  size_sectors="$(part_field "${img}" "$part" 'Partition size')"
   [[ -n "${start_sector}" && -n "${size_sectors}" ]] \
-    || die "could not read rootfs_a (p2) geometry from ${img}"
+    || die "could not read $label (p$part) geometry from ${img}"
+  [[ "$(part_field "$img" "$part" 'Partition name')" == "$label" ]] \
+    || die "expected $label at p$part"
   local size_bytes=$(( size_sectors * SECTOR ))
   [[ "${size_bytes}" -eq $((4096 * 1024 * 1024)) ]] \
-    || die "rootfs_a geometry ${size_bytes} does not match the frozen 4096 MiB slot"
+    || die "$label geometry ${size_bytes} does not match the frozen 4096 MiB slot"
 
-  log_info "populating rootfs_a (p2) from ${rootfs_tree} via mkfs.ext4 -d (offline)"
-  local rootfs_img; rootfs_img="$(mktemp)"
-  SLOT_IMAGE_LABEL=rootfs_a make_slot_image "${rootfs_tree}" "${rootfs_img}" || {
+  log_info "populating $label (p$part) from ${rootfs_tree} via mkfs.ext4 -d (offline)"
+  local rootfs_img; rootfs_img="$(mktemp "$(dirname "$img")/.rootfs-slot.XXXXXX")"
+  SLOT_IMAGE_LABEL="$label" make_slot_image "${rootfs_tree}" "${rootfs_img}" || {
     rm -f "${rootfs_img}"
-    die "mkfs.ext4 -d failed populating rootfs_a from ${rootfs_tree}"
+    die "mkfs.ext4 -d failed populating $label from ${rootfs_tree}"
   }
-  # conv=sparse keeps the all-zero tail of the 4 GiB slot as a hole in the output
-  # .raw (the slot is mostly empty; flashing/compression restore the zeros) so the
-  # image does not balloon to its full nominal size on the build host.
-  dd if="${rootfs_img}" of="${img}" bs="${SECTOR}" seek="${start_sector}" \
-    conv=notrunc,sparse status=none
+  # Repart already formatted each slot. Sparse writes could retain old metadata.
+  dd if="${rootfs_img}" of="${img}" bs=1M seek="$((start_sector * SECTOR))B" \
+    conv=notrunc status=none || { rm -f "$rootfs_img"; die "failed to write $label"; }
   rm -f "${rootfs_img}"
-  log_success "rootfs_a populated (${size_bytes} byte slot <- partition 2)"
+  log_success "$label populated (${size_bytes} byte slot <- partition $part)"
 }
 
 # ---------------------------------------------------------------------------
@@ -175,7 +178,11 @@ build_esp() {
   SINGLE_SLOT_FALLBACK="${single_slot}" \
     bash "${INSTALL_X86_GRUB_SH}" esp "${staging}"
   # -s recurse, -o overwrite without prompt (idempotent), -Q quit on error.
-  mcopy -i "${espimg}" -s -o -Q "${staging}/EFI" ::
+  stage_factory_marker "$staging" x86-minipc "$single_slot"
+  mcopy -i "${espimg}" -s -o -Q "${staging}"/* ::
+  if [[ "$single_slot" == false ]]; then
+    [[ $(mtype -i "$espimg" ::/grow.dat) == "$CERALIVE_GROW_PROFILE" ]] || die 'missing EFI growth marker'
+  fi
   rm -rf "${staging}"
 
   dd if="${espimg}" of="${img}" bs="${SECTOR}" seek="${start_sector}" \
@@ -187,12 +194,16 @@ build_esp() {
 # ---------------------------------------------------------------------------
 # build_disk_x86 <img> <total_mb> <single_slot> <do_format> <board> <rootfs_tree>
 # Pre-seed the ESP at the 1 MiB grain (no gap), run systemd-repart (adopt ESP +
-# create rootfs_a[/rootfs_b]/data ext4), populate rootfs_a, then (real image only)
+# create rootfs_a[/rootfs_b]/data ext4), populate all roots, then (real image only)
 # format + populate the ESP and dd it in.
 # ---------------------------------------------------------------------------
 build_disk_x86() {
   local img="$1" total_mb="$2" single_slot="$3" do_format="$4"
   local board="${5:-}" rootfs_tree_arg="${6:-}"
+  [[ "$total_mb" =~ ^[1-9][0-9]*$ ]] || die 'invalid disk size'
+  if [[ "$single_slot" == false ]] && (( total_mb < DEFAULT_TOTAL_MB )); then
+    die "A/B layout requires at least $DEFAULT_TOTAL_MB MiB"
+  fi
   require_cmd sgdisk
   require_cmd systemd-repart
   local defs; defs="$(mktemp -d)"
@@ -217,8 +228,11 @@ build_disk_x86() {
   systemd-repart --offline=yes --architecture=x86-64 --dry-run=no \
     --definitions="${defs}" "${img}" >/dev/null
 
-  # 2b. Populate rootfs_a from the mkosi rootfs tree (no-op on the static verify path).
-  populate_rootfs_a "${img}" "${rootfs_tree_arg}"
+  # GRUB can try B immediately after an interrupted first boot.
+  populate_x86_slot "${img}" "${rootfs_tree_arg}" 2 rootfs_a
+  if [[ "$single_slot" == false ]]; then
+    populate_x86_slot "${img}" "${rootfs_tree_arg}" 3 rootfs_b
+  fi
 
   # 3. Format + populate the ESP and dd it into p1. Skipped on the --no-format verify
   #    path (lays GPT geometry alone — needs no GRUB binary / mtools).
@@ -259,7 +273,7 @@ verify_x86() {
       echo "  partition count = 4 (esp + rootfs_a + rootfs_b + data) OK"
       assert_part "${img}" 2 rootfs_a 4096
       assert_part "${img}" 3 rootfs_b 4096
-      assert_part "${img}" 4 data     "min:2048"
+      assert_part "${img}" 4 data     "min:$(BOARD_ID=x86-minipc ceralive_data_floor_mb)"
       ;;
     3)
       echo "  partition count = 3 (esp + rootfs_a + data) OK"
@@ -320,7 +334,7 @@ main() {
   local mode="${1:-}"; shift || true
   case "${mode}" in
     build)
-      local output="" total_mb="${DEFAULT_TOTAL_MB}" do_format="true"
+      local output="" total_mb="" do_format="true"
       local single_slot="${SINGLE_SLOT_FALLBACK:-false}"
       local board="${BOARD_ID:-}" rootfs_tree="${ROOTFS_TREE:-}"
       while [[ $# -gt 0 ]]; do
@@ -335,6 +349,7 @@ main() {
         esac
       done
       [[ -n "${output}" ]] || die "build: --output <img> is required"
+      if [[ "$single_slot" == true ]]; then total_mb="${total_mb:-16384}"; else total_mb="${total_mb:-$DEFAULT_TOTAL_MB}"; fi
       [[ "${single_slot}" == "true" || "${single_slot}" == "false" ]] \
         || die "SINGLE_SLOT_FALLBACK must be true|false (got '${single_slot}')"
       build_disk_x86 "${output}" "${total_mb}" "${single_slot}" "${do_format}" \

@@ -295,6 +295,7 @@ HTML
 # --- credential handoff -------------------------------------------------------
 # The display name is not ownership. Add a fresh, in-memory NM profile and hand
 # its UUID and the serving AP generation to the worker.
+# stdout is the client socket. Discard stderr too: diagnostics can echo form values.
 write_user_profile() {
   local uuid="$1" ssid="$2" psk="$3"
   local -a security=()
@@ -345,7 +346,8 @@ handle_post() {
     send_response "200 OK" "$(render_invalid "Could not save the network profile. Please try again.")"
     return 0
   fi
-  if ! write_user_profile "${uuid}" "${ssid}" "${psk}"; then
+  write_user_profile "${uuid}" "${ssid}" "${psk}" || {
+    log "nmcli connection add failed (rc=$?)"
     # An error can arrive after NM accepted the add. This UUID was absent
     # before the request; only remove it if the profile is now visible.
     if profiles="$("${NMCLI}" -g UUID connection show 2>/dev/null)" &&
@@ -353,12 +355,11 @@ handle_post() {
       "${NMCLI}" connection delete uuid "${uuid}" >/dev/null 2>&1 ||
         log "could not remove the failed setup profile (${uuid})"
     fi
-    log "failed to write NM profile for SSID '${ssid}'"
     send_response "200 OK" "$(render_invalid "Could not save the network profile. Please try again.")"
     return 0
-  fi
+  }
 
-  log "stored NM profile '${USER_CON_NAME}' for SSID '${ssid}'; triggering handoff"
+  log "stored NM profile '${USER_CON_NAME}'; triggering handoff"
   send_response "200 OK" "$(render_connecting "${ssid}")"
   # Answer first, hand off second — the worker drops the AP that is carrying this socket.
   if ! trigger_connect "${uuid}" "${ap_uuid}"; then

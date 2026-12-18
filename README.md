@@ -1,5 +1,10 @@
 # CeraLive Image Building Pipeline
 
+**Factory storage [PARTIAL].** The [10 GiB factory profile](docs/factory-storage.md)
+keeps both 4 GiB roots. Only marked fresh flashes expand the trailing data
+partition. Existing systems do not need a reflash for OTA. Physical interruption,
+update and rollback qualification is pending; this is not a release notice.
+
 The [UVC package migration](docs/uvc-package-migration.md) is [EXISTS]: the pipeline
 pins the released, APT-served `gstreamer1.0-libuvcsrc=2026.9.0` on both architectures.
 This is an input migration, not a claim that a new image was built or flashed.
@@ -1268,6 +1273,12 @@ at `images.ceralive.tv/channels/<channel>/<board>.json`; the signed metadata
 selects the immutable release bytes, not a guessed bundle URL. Legacy images
 without the required capabilities keep their restricted package-update path.
 
+On boot, Settings > Device Versions gets the CeraUI revision and version from the
+booted slot when its saved stamps match the installed package. After an APT
+upgrade or a partial capture, migration checks each remaining regular stamp
+against the installed package's checksums. Without usable checksums an old
+stamp can remain. See the [partition contract](docs/partition-contract.md).
+
 Boot health confirmation runs on every new kernel boot, including ordinary
 same-slot reboots. The persistent `.slot-marked-good` marker suppresses only
 repeat invocations within the boot whose ID it records. Old markers cannot
@@ -1384,6 +1395,12 @@ claims the same candidate when a link appears. An unreachable hawkBit enrollment
 endpoint likewise returns success, leaves a mode-0600 pending marker, and retries
 every 30 seconds without putting the system into `degraded`.
 
+The hostname reconcile and Rock USB-C recheck timers filter routine info
+messages. Decisions and failures remain visible. If Avahi keeps registering
+for 300 seconds, reconciliation logs one warning and a notice when the
+deferral ends. If uptime is unavailable before the warning, it logs one
+notice and starts timing when the clock returns.
+
 The x86 QEMU acceptance engine requires `systemctl is-system-running` to equal
 `running`; a synthetic `degraded` transcript must fail. Follow-up unit ordering in
 the sibling repos is recorded, not edited here: cerastream expects
@@ -1481,7 +1498,11 @@ the half-second check also defers the cycle.
 The timer tries up to three times at empty boot. Later controller activity
 can trigger another attempt if no partner appears. A temporary failure to
 read the switch or IRQ counter leaves that attempt pending. Time alone never
-refills the retry budget.
+refills the retry budget. A failed empty probe does not suppress charging
+for a camera plugged in while the probe settles.
+For up to a minute the timer can finish a deferred host request on rear power.
+If a correction is interrupted, the next activation restores dual role
+even when rear power is gone or USB is active.
 See [limits and hardware checks](docs/agents/key-facts.md#rock-camera-recovery).
 
 > **The earlier `port_type=source` pin is retired, and it is not coming back.**
@@ -1501,9 +1522,8 @@ See [limits and hardware checks](docs/agents/key-facts.md#rock-camera-recovery).
 
 ### Charging
 
-Charging is decided by the board's device tree, not by this policy — the policy
-never writes a power role at all. Two boards, the same camera and the same policy
-script, give opposite answers, which is what isolates the variable:
+These August results predate the Rock runtime preference. At the time, two
+boards with the same camera and script isolated the device tree preference:
 
 | Board / kernel | `try-power-role` | Charging behaviour | Scope of the claim |
 |---|---|---|---|

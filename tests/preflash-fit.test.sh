@@ -227,6 +227,18 @@ command dd if="${fit}" of="${valid}" bs=512 seek=16384 conv=notrunc status=none
 # shellcheck source=preflash-verify.sh
 source "${PREFLASH}"
 
+# An early property match must survive a listing larger than the pipe buffer,
+# but must not hide a reader error after the match.
+(
+  fdtget() { printf 'data-size\n'; seq 1 30000; }
+  fit_has_property "${fit}" /images/firmware data-size
+  fdtget() { printf 'data-size\n'; return 42; }
+  if fit_has_property "${fit}" /images/firmware data-size; then
+    printf 'FAIL: accepted a failed FIT property listing\n' >&2
+    exit 1
+  fi
+)
+
 run_fit_check() {
   local image="$1"
   FAILS=0

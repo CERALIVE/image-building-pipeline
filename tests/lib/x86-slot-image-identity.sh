@@ -76,10 +76,10 @@ for mode in native container; do
   printf after | dd of="${disk}" bs=1 seek=$((4353 * 1024 * 1024)) conv=notrunc status=none
   sgdisk --backup="${work}/gpt-before" "${disk}" >/dev/null
   if [[ "${mode}" == native ]]; then
-    populate_rootfs_a "${disk}" "${tree}"
+    populate_x86_slot "${disk}" "${tree}" 2 rootfs_a
   else
     PATH="${shim}:${PATH}" MKOSI_BUILDER_IMAGE=identity-container-contract \
-      populate_rootfs_a "${disk}" "${tree}"
+      populate_x86_slot "${disk}" "${tree}" 2 rootfs_a
   fi
   sgdisk --backup="${work}/gpt-after" "${disk}" >/dev/null
   cmp "${work}/gpt-before" "${work}/gpt-after"
@@ -129,7 +129,7 @@ truncate -s 770M "${disk}"
 sgdisk --clear -n 1:2048:+256M -c 1:boot -t 1:EF00 \
   -n 2:526336:+512M -c 2:rootfs_a "${disk}" >/dev/null
 before="$(sha256sum <"${disk}")"
-if (populate_rootfs_a "${disk}" "${tree}") >"${work}/wrong-size.log" 2>&1; then
+if (populate_x86_slot "${disk}" "${tree}" 2 rootfs_a) >"${work}/wrong-size.log" 2>&1; then
   printf 'FAIL x86 accepted a slot outside the frozen size contract\n' >&2
   exit 1
 fi

@@ -26,7 +26,7 @@ cat >"${tmp}/bin/findmnt" <<'EOF'
 #!/bin/bash
 case "${*: -1}" in
   /) printf '%s\n' "${TEST_DEV}/disk0p2" ;;
-  /boot) printf '%s\n' "${TEST_DEV}/${BOOT_SOURCE:-disk0p1}" ;;
+  /boot|/boot/efi) printf '%s\n' "${TEST_DEV}/${BOOT_SOURCE:-disk0p1}" ;;
   /data) printf '%s\n' "${TEST_DEV}/disk0p4" ;;
   *) exit 1 ;;
 esac
@@ -67,6 +67,10 @@ inventory
 guard
 [[ ! -e "${CERALIVE_PARTLABEL_FAILURE}" ]] || { printf 'FAIL: clean disk marked unsafe\n' >&2; exit 1; }
 printf 'PASS: same-disk mounts and unique labels\n'
+sed 's| /boot | /boot/efi |' "$tmp/fstab" >"$tmp/efi-fstab"
+{ printf '[system]\nbootloader=grub\n'; cat "$tmp/system.conf"; } >"$tmp/efi-conf"
+CERALIVE_PARTLABEL_FSTAB="$tmp/efi-fstab" CERALIVE_PARTLABEL_RAUC_CONF="$tmp/efi-conf" guard
+[[ ! -e "$CERALIVE_PARTLABEL_FAILURE" ]] || { echo 'FAIL: EFI mount rejected'; exit 1; }
 
 printf 'PATH="%s/disk1p1" PKNAME="disk1" PARTLABEL="spare" TYPE="part"\n' "${TEST_DEV}" >>"${LSBLK_FIXTURE}"
 BOOT_SOURCE=disk1p1 guard

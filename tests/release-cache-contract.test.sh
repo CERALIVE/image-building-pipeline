@@ -321,6 +321,9 @@ preflash_run = steps[preflash_index]["run"]
 assert "tests/preflash-verify.sh" in preflash_run
 assert '--image "${raws[0]}"' in preflash_run
 assert 'stat -c %s "${raws[0]}"' in preflash_run
+assert 'ceralive_min_media_bytes' in preflash_run
+assert '(( raw_bytes <= profile_bytes ))' in preflash_run
+assert '--target-size-bytes "${profile_bytes}"' in preflash_run
 assert "*.raw.xz" not in preflash_run
 census_run = steps[census_index]["run"]
 assert "set -euo pipefail" in census_run

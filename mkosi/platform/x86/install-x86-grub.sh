@@ -56,7 +56,6 @@ die()  { printf '[install-x86-grub] ERROR: %s\n' "$*" >&2; exit 1; }
 # Board specifics from the environment (manifest-resolved).
 SERIAL_CONSOLE="${SERIAL_CONSOLE:-}"
 SINGLE_SLOT_FALLBACK="${SINGLE_SLOT_FALLBACK:-false}"
-BOOT_ATTEMPTS="${CERALIVE_BOOT_ATTEMPTS:-3}"
 
 # RAUC system compatible — read verbatim from the orchestrator (single source of
 # truth: ceralive-<board-slug>). NO local default: a value computed here could
@@ -166,20 +165,14 @@ install_rootfs() {
 [system]
 compatible=${COMPATIBLE}
 bootloader=grub
+# Keep the selector on the shared ESP. GRUB uses OK/TRY, not boot-attempts.
+grubenv=${GRUBENV_DEVICE_PATH}
 data-directory=/data/ceralive/rauc
 activate-installed=false
 
 [streaming]
 sandbox-user=ceralive-ota
 send-headers=boot-id;transaction-id
-# RAUC's BUILT-IN grub backend manages the A/B grubenv (ORDER / <slot>_OK /
-# <slot>_TRY) on the EFI System Partition via grub-editenv — no CeraLive custom
-# backend. grubenv MUST live on the ESP (never in a rootfs slot): a RAUC update
-# rewrites the inactive rootfs slot and would destroy boot-selection state.
-grubenv=${GRUBENV_DEVICE_PATH}
-# Boot attempts budget surfaced for parity with the RK3588 path. RAUC's grub
-# backend itself uses the boolean <slot>_OK/<slot>_TRY retry (one attempt/cycle).
-boot-attempts=${BOOT_ATTEMPTS}
 
 [handlers]
 post-install=/usr/lib/rauc/ceralive-post-install

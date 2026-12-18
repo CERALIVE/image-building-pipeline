@@ -56,7 +56,10 @@ Keep [physical bench-label verification](docs/DEFERRED.md) item 12 open without 
 ## WHERE TO LOOK
 | Code path or task | Contract |
 |---|---|
-| Rock 5B+ Type-C recovery and active USB guard | [Rock camera recovery](docs/agents/key-facts.md#rock-camera-recovery) |
+| Hostname reconcile and Rock recheck logging | [Polling services](docs/agents/key-facts.md#polling-services); `tests/runtime-services.bats` |
+| CeraUI build stamps across OTA, APT and rollback | [Migration contract](docs/agents/key-facts.md); `tests/ceraui-build-stamps.test.sh` |
+| Factory-only data expansion and existing OTA media [PARTIAL] | [Partition contract](docs/partition-contract.md#8-change-control), [qualification](docs/factory-storage.md) |
+| Rock 5B+ Type-C attachment budgets, active USB guard and dual restoration | [Rock camera recovery](docs/agents/key-facts.md#rock-camera-recovery) |
 | Before changing anything else here, open docs/agents/README.md and read the contract for the subsystem you touch | [Reference index](docs/agents/README.md) |
 | Repository scope and legacy context | [Overview (preamble)](docs/agents/overview.md) |
 | Role and ownership | [ROLE IN THE GROUP](docs/agents/role-in-the-group.md) |
