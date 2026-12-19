@@ -69,7 +69,7 @@ def test_candidate_sealing_binds_the_exact_private_producer_bundle() -> None:
     with tempfile.TemporaryDirectory() as temporary:
         work = Path(temporary)
         bundle = work / LOCAL_PATH_CANARY
-        version = "7.2.0-ceralive9"
+        version = "7.2.0-ceralive10"
         package = "linux-image-7.2.0-ceralive-rk3588"
         deb_name = f"{package}_{version}_arm64.deb"
         payloads = (deb_name, *CANDIDATE_META)
@@ -1091,7 +1091,7 @@ def test_host_reauthenticates_original_release_bytes_for_receipts() -> None:
         digest = "d" * 64
 
         def candidate_capsule(status: dict | None = None) -> tuple[dict, dict, dict[str, bytes]]:
-            version = "7.2.0-ceralive9"
+            version = "7.2.0-ceralive10"
             files = {name: name.encode() for name in (f"{kernel}_{version}_arm64.deb", *METADATA)}
             files["kernel-artifact.json"] = json.dumps(status or {}).encode()
             approvals = {name: {"sha256": hashlib.sha256(body).hexdigest(), "length": len(body)}
