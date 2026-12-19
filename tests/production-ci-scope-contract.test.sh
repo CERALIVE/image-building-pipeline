@@ -152,4 +152,14 @@ awk '
   END { exit failed || seen != 1 }
 ' "${PIPELINE_DIR}/.github/workflows/v2-ci.yml"
 
+# Given two places that export the kernel-stage rootfs (hosted CI and the runner VM),
+# when each pins debian:trixie, then both must name one and the same digest.
+debian_pin() { grep -ohE 'debian:trixie@sha256:[0-9a-f]{64}' "$1" | sort -u || true; }
+hosted_pin="$(debian_pin "${PIPELINE_DIR}/.github/workflows/v2-ci.yml")"
+runner_pin="$(debian_pin "${PIPELINE_DIR}/ci/kernel-runner/ci-tests.sh")"
+if [[ -z "${hosted_pin}" || "${hosted_pin}" != "${runner_pin}" || "$(wc -l <<<"${hosted_pin}")" -ne 1 ]]; then
+  echo "kernel-stage Debian pin differs between v2-ci.yml and ci/kernel-runner/ci-tests.sh" >&2
+  exit 1
+fi
+
 printf 'production CI/scope contract: PASS\n'
