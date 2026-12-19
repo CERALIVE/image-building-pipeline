@@ -47,7 +47,10 @@ def prepare_bootstrap(repo: Path, work: Path, gate: list[str], tag: str, selecte
 
 
 def api(path: str) -> dict:
-    return json.loads(command(["gh", "api", f"{API}/{path}"]))
+    response = json.loads(command(["gh", "api", f"{API}/{path}"]))
+    if not isinstance(response, dict):
+        raise KernelReleaseError(f"invalid GitHub API response for {path}")
+    return response
 
 
 def approved_context(repo: Path) -> tuple[str, str]:
@@ -111,9 +114,37 @@ def download_artifact(run_id: str, commit: str, name: str, dest: Path) -> None:
                     shutil.copyfileobj(source, output)
 
 
+def verify_candidate(run_id: str, commit: str) -> None:
+    if commit != os.environ["GITHUB_SHA"]:
+        raise KernelReleaseError("publish checkout differs from GITHUB_SHA")
+    path = f"actions/runs/{run_id}"
+    candidate = api(path)
+    expected = {
+        "id": int(run_id), "path": WORKFLOW, "event": "workflow_dispatch",
+        "conclusion": "success", "run_attempt": 1, "head_sha": commit,
+        "head_branch": "master", "status": "completed",
+    }
+    for field, value in expected.items():
+        if candidate.get(field) != value:
+            raise KernelReleaseError(f"candidate run {run_id}: invalid {field}")
+    repository = candidate.get("repository")
+    if not isinstance(repository, dict) or repository.get("full_name") != REPOSITORY:
+        raise KernelReleaseError(f"candidate run {run_id}: wrong repository")
+
+    # Bind the job evidence to the immutable first attempt, not a later rerun.
+    page = api(f"{path}/attempts/1/jobs?per_page=100")
+    jobs = page.get("jobs")
+    if not isinstance(jobs, list) or len(jobs) != page.get("total_count"):
+        raise KernelReleaseError(f"candidate run {run_id}: incomplete jobs response")
+    for name in ("tests", "candidate"):
+        results = [job["conclusion"] for job in jobs if job["name"] == name]
+        if results != ["success"]:
+            raise KernelReleaseError(f"candidate run {run_id}: expected one successful {name} job, got {results}")
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("operation", choices=("release", "prepare", "authorize", "dispatch"))
+    parser.add_argument("operation", choices=("verify", "release", "prepare", "authorize", "dispatch"))
     parser.add_argument("--candidate-run-id", required=True)
     parser.add_argument("--channel", choices=("beta", "stable"), required=True)
     parser.add_argument("--os-releases", type=Path, required=True)
@@ -125,15 +156,9 @@ def main(argv: list[str]) -> int:
     run_id, commit = approved_context(repo)
     if args.candidate_run_id == run_id:
         raise KernelReleaseError("candidate must be a completed earlier run")
-    candidate = api(f"actions/runs/{args.candidate_run_id}")
-    if (
-        candidate["id"] != int(args.candidate_run_id) or candidate["path"] != WORKFLOW
-        or candidate["event"] != "workflow_dispatch" or candidate["conclusion"] != "success"
-        or candidate["run_attempt"] != 1 or candidate["head_sha"] != commit
-        or candidate["head_branch"] != "master"
-        or candidate["repository"]["full_name"] != REPOSITORY
-    ):
-        raise KernelReleaseError("candidate run provenance refused")
+    verify_candidate(args.candidate_run_id, commit)
+    if args.operation == "verify":
+        return 0
     with tempfile.TemporaryDirectory() as temporary:
         work = Path(temporary)
         download_artifact(args.candidate_run_id, commit, f"kernel-candidate-{commit}", work)

@@ -141,6 +141,29 @@ for path in files:
         fail(path.name, "input", "jobs must be a nonempty mapping")
         continue
     shared = {key: value for key, value in workflow.items() if key != "jobs"}
+    if path.name == "kernel-release.yml":
+        master = "github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master'"
+        tested = master + " && inputs.mode == 'candidate' && needs.lint.result == 'success'"
+        predicates = {
+            "tests": tested,
+            "candidate": tested + " && needs.tests.result == 'success'",
+            "publish": master + " && inputs.mode != 'candidate' && !cancelled() && "
+                "needs.lint.result == 'success' && needs.tests.result == 'skipped'",
+        }
+        for name, expected in predicates.items():
+            job = jobs.get(name)
+            if not isinstance(job, dict) or job.get("if") != expected:
+                fail(f"{path.name} job {name}", 10, "invalid kernel mode or prerequisite gate")
+        publish = jobs.get("publish")
+        if isinstance(publish, dict):
+            if publish.get("permissions") != {"contents": "write", "actions": "read"}:
+                fail(path.name, 10, "kernel publish permissions changed")
+            commands = [step for step in publish.get("steps", []) if isinstance(step, dict)
+                        and "--publish " in step.get("run", "")]
+            if (not commands or not commands[0]["run"].startswith(
+                    'python3 ci/kernel-release.py --publish verify --candidate-run-id "$CANDIDATE_RUN" ')
+                    or "if" in commands[0] or "continue-on-error" in commands[0]):
+                fail(path.name, 10, "kernel publish requires unconditional candidate verification first")
     for name, job in jobs.items():
         location = f"{path.name} job {name}"
         if not isinstance(job, dict):

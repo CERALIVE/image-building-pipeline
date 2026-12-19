@@ -17,12 +17,18 @@ assert workflow['permissions'] == {'contents':'read'}
 assert workflow['concurrency']['cancel-in-progress'] == 'false'
 tag_input = workflow['on']['workflow_dispatch']['inputs']['tag']
 assert tag_input['type'] == 'string' and tag_input['required'] == 'true'
-def permits(condition: str, event: str, ref: str, mode: str) -> bool:
+def permits(condition: str, event: str, ref: str, mode: str, lint='success', tests=None, cancelled=False) -> bool:
+    if tests is None:
+        tests = 'success' if mode == 'candidate' else 'skipped'
     expression = condition.replace('&&',' and ').replace('||',' or ')
-    for field,value in {'github.event_name':event,'github.ref':ref,'inputs.mode':mode}.items():
+    for field,value in {'github.event_name':event,'github.ref':ref,'inputs.mode':mode,
+                        'needs.lint.result':lint,'needs.tests.result':tests,'!cancelled()':not cancelled}.items():
         expression = expression.replace(field,repr(value))
     return bool(eval(expression,{'__builtins__':{}}))
 jobs = workflow['jobs']
+assert 'if' not in jobs['lint'] and jobs['tests']['needs'] == 'lint'
+suite, = [step for step in jobs['tests']['steps'] if step.get('run') == 'bash ci/kernel-runner/ci-tests.sh']
+assert 'if' not in suite and 'continue-on-error' not in suite
 assert set(jobs['candidate']['needs']) == {'lint','tests'}
 assert set(jobs['publish']['needs']) == {'lint','tests'}
 vm_jobs = {name:job for name,job in jobs.items() if job['runs-on'] != 'ubuntu-latest'}
@@ -45,18 +51,36 @@ for name,job in vm_jobs.items():
             assert not permits(job['if'],event,ref,mode), (name,event,ref,mode)
     assert any(permits(job['if'],'workflow_dispatch','refs/heads/master',mode)
                for mode in workflow['on']['workflow_dispatch']['inputs']['mode']['options'])
+    for mode in ('candidate', 'release', 'apt-publish'):
+        args = job['if'], 'workflow_dispatch', 'refs/heads/master', mode
+        assert permits(*args) == ((name == 'publish') == (mode != 'candidate')), (name, mode)
+        for result in ('failure', 'cancelled', 'skipped'):
+            assert not permits(*args, lint=result), (name, mode, result)
+            if name == 'candidate':
+                assert not permits(*args, tests=result), (name, mode, result)
+        if name == 'publish':
+            assert not permits(*args, cancelled=True)
+            for result in ('success', 'failure', 'cancelled'):
+                assert not permits(*args, tests=result)
 for name in ('candidate','publish'):
     assert jobs[name]['env']['KERNEL_RELEASE_TAG'] == '${{ inputs.tag }}'
 assert jobs['publish']['concurrency'] == {'group':'ceralive-kernel-floor','cancel-in-progress':'false'}
 image = yaml.load((root/'.github/workflows/publish-release.yml').read_text(), Loader=yaml.BaseLoader)
 assert image['jobs']['publish']['concurrency'] == jobs['publish']['concurrency']
 steps = jobs['publish']['steps']
+assert jobs['publish']['env']['CANDIDATE_RUN'] == '${{ inputs.candidate_run_id }}'
+assert jobs['publish']['env']['GH_TOKEN'] == '${{ github.token }}'
+verify = next(i for i,s in enumerate(steps) if '--publish verify' in s.get('run',''))
+release = next(i for i,s in enumerate(steps) if '--publish release' in s.get('run',''))
+assert steps[verify]['run'] == steps[release]['run'].replace('--publish release', '--publish verify')
+assert verify < release
 authorize = next(i for i,s in enumerate(steps) if '--publish authorize' in s.get('run',''))
 upload = next(i for i,s in enumerate(steps) if s.get('with',{}).get('name') == 'publish-authorization')
 dispatch = next(i for i,s in enumerate(steps) if '--publish dispatch' in s.get('run',''))
 assert authorize < upload < dispatch
 prepare = next(i for i,s in enumerate(steps) if '--publish prepare' in s.get('run',''))
 assert prepare < authorize
+assert verify < prepare
 assert steps[prepare]['if'] == "inputs.mode == 'apt-publish' && inputs.bootstrap_owner != ''"
 assert workflow['on']['workflow_dispatch']['inputs']['bootstrap_owner']['required'] == 'false'
 assert jobs['publish']['env']['KERNEL_BOOTSTRAP_OWNER'] == '${{ inputs.bootstrap_owner }}'
@@ -64,6 +88,44 @@ assert all(s['with']['fetch-depth'] == '0' for job in jobs.values()
            for s in job['steps'] if s.get('uses','').startswith('actions/checkout@'))
 PY
 ok 'workflow gates, immutable attempts, VM routing and publication ordering'
+PYTHONPATH="${ROOT}/lib" python3 -B - <<'PY'
+import os
+import kernel_workflow as workflow
+
+commit = 'a' * 40
+os.environ['GITHUB_SHA'] = commit
+path = 'actions/runs/12345'
+run = dict(id=12345, path='.github/workflows/kernel-release.yml', event='workflow_dispatch',
+           head_branch='master', head_sha=commit, conclusion='success', status='completed',
+           run_attempt=1, repository={'full_name':'CERALIVE/image-building-pipeline'})
+tests = {'name':'tests', 'conclusion':'success'}
+build = {'name':'candidate', 'conclusion':'success'}
+responses = {path:run, path+'/attempts/1/jobs?per_page=100':{'jobs':[tests,build], 'total_count':2}}
+workflow.api = responses.__getitem__
+workflow.verify_candidate('12345', commit)
+
+def reject(reason):
+    try:
+        workflow.verify_candidate('12345', commit)
+    except workflow.KernelReleaseError as exc:
+        assert reason in str(exc), (reason, exc)
+    else:
+        raise AssertionError(f'accepted invalid candidate: {reason}')
+
+for field, wrong in dict(id=12346, path='.github/workflows/other.yml', head_sha='b'*40,
+                         event='push', head_branch='other', conclusion='failure', run_attempt=2,
+                         status='in_progress', repository={'full_name':'other/repo'}).items():
+    responses[path] = run | {field:wrong}
+    reject(field)
+responses[path] = run
+for job, other in ((tests, build), (build, tests)):
+    for bad in ([], [job, job], [job | {'conclusion':'failure'}], [job | {'conclusion':'skipped'}]):
+        responses[path+'/attempts/1/jobs?per_page=100'] = {'jobs':[other,*bad], 'total_count':1+len(bad)}
+        reject(job['name'])
+responses[path+'/attempts/1/jobs?per_page=100'] = {'jobs':[tests,build], 'total_count':3}
+reject('incomplete')
+PY
+ok 'candidate verification requires matching provenance and unique successful tests and candidate jobs'
 repo="${WORK}/repo"
 kernel_test_repo "${repo}"
 kernel_test_version "${repo}" 7.2.0-ceralive2
@@ -80,6 +142,7 @@ export GITHUB_REF=refs/heads/master GITHUB_RUN_ATTEMPT=1 GITHUB_EVENT_NAME=workf
 export GITHUB_RUN_ID=67890 KERNEL_PUBLISH_JOB_ID=100
 export KERNEL_RELEASE_TAG=kernel/v7.2.0-ceralive2
 export WF_STATE="${WORK}/state" WF_CANDIDATE="${WORK}/candidate" WF_COMMIT="${commit}"
+export GITHUB_SHA="${commit}"
 export CERALIVE_DISPATCH_TOKEN=fixture-token
 unset CERALIVE_KERNEL_HISTORY_DIR
 cat >"${WORK}/bin/gh" <<'PY'
@@ -118,8 +181,14 @@ if args[:1] == ['api']:
             for file in sorted(directory.iterdir()): archive.write(file, file.name)
             if fault == 'archive-path': archive.writestr('../escape','unsafe')
         sys.stdout.buffer.write(stream.getvalue())
+    elif path.endswith('/actions/runs/12345/attempts/1/jobs?per_page=100'):
+        if fault == 'jobs-api': sys.exit('candidate jobs API unavailable')
+        print(json.dumps({'total_count':2, 'jobs':[
+            {'name':'tests','conclusion':'failure' if fault == 'failed-tests' else 'success'},
+            {'name':'candidate','conclusion':'success'}]}))
     elif '/actions/runs/' in path:
         current = path.endswith('/67890')
+        if not current and fault == 'run-api': sys.exit('candidate run API unavailable')
         print(json.dumps({'id':67890 if current else 12345,'run_attempt':2 if fault == 'attempt' else 1,
             'path':'.github/workflows/other.yml' if fault == 'path' else '.github/workflows/kernel-release.yml',
             'head_sha':'0'*40 if fault == 'commit' else commit,'head_branch':'master',
@@ -164,6 +233,18 @@ refuse() {
   if invoke "$@" >"${WORK}/refused" 2>&1; then bad "${label}: accepted"; else ok "${label}"; fi
   [[ ! -e "${WF_STATE}/dispatch.json" ]] && ok "${label}: zero dispatches" || bad "${label}: dispatched"
 }
+invoke verify
+for endpoint in run jobs; do
+  WF_FAULT="${endpoint}-api" refuse "candidate ${endpoint} API failure blocks verification" verify
+  assert_contains 'failed API identified' "${WORK}/refused" "candidate ${endpoint} API unavailable"
+done
+GITHUB_SHA=wrong refuse 'checkout must match GITHUB_SHA' verify
+assert_contains 'checkout mismatch identified' "${WORK}/refused" 'checkout differs from GITHUB_SHA'
+for operation in verify release prepare authorize dispatch; do
+  WF_FAULT=failed-tests refuse "failed candidate tests block ${operation}" "${operation}"
+  assert_contains 'failed tests identified' "${WORK}/refused" 'expected one successful tests job'
+done
+[[ ! -e "${WF_STATE}/release" && ! -e "${WORK}/publish-authorization.json" ]] || bad 'premature publication'
 normal_candidate="${WF_CANDIDATE}"
 install -d -m 0700 "${WORK}/local-candidate"
 for input in "${normal_candidate}/"*; do
@@ -259,6 +340,7 @@ git -C "${repo}" -c user.name=Fixture -c user.email=fixture@example.invalid \
   -c commit.gpgsign=false commit -qm 'next workflow fixture'
 WF_COMMIT="$(git -C "${repo}" rev-parse HEAD)"
 export WF_COMMIT WF_VERSION=7.2.0-ceralive3
+export GITHUB_SHA="${WF_COMMIT}"
 export KERNEL_RELEASE_TAG=kernel/v7.2.0-ceralive3
 git -C "${repo}" tag kernel/v7.2.0-ceralive3
 kernel_test_artifact "${WORK}/candidate" 7.2.0-ceralive3 "${repo}"
@@ -311,6 +393,7 @@ git -C "${repo}" -c user.name=Fixture -c user.email=fixture@example.invalid \
   -c commit.gpgsign=false commit -qm 'single-step workflow fixture'
 WF_COMMIT="$(git -C "${repo}" rev-parse HEAD)"
 export WF_COMMIT WF_VERSION=7.2.0-ceralive4 KERNEL_RELEASE_TAG=kernel/v7.2.0-ceralive4 GITHUB_ACTOR=andrescera
+export GITHUB_SHA="${WF_COMMIT}"
 git -C "${repo}" tag kernel/v7.2.0-ceralive4
 kernel_test_artifact "${WORK}/candidate" 7.2.0-ceralive4 "${repo}"
 rm "${WORK}/candidate/"*_7.2.0-ceralive3_arm64.deb
