@@ -10,9 +10,10 @@ export ROOT WORK GIT_MASTER=1
 check_workflow() {
   PYTHONPATH="${ROOT}/tests/lib" python3 -B - "$1" <<'PY'
 import pathlib, sys, yaml
-from kernel_floor_contract import floor_errors, kernel_predicate, shell_commands
-root = pathlib.Path(sys.argv[1])
-workflow = yaml.load((root/'.github/workflows/kernel-release.yml').read_text(), Loader=yaml.BaseLoader)
+from kernel_workflow_snapshot import check_snapshot, load_workflow
+directory = pathlib.Path(sys.argv[1])
+workflow = load_workflow(directory/'kernel-release.yml')
+check_snapshot(workflow)
 assert workflow['on']['push'] == {'tags':['kernel/v*']}
 assert set(workflow['on']) == {'push', 'workflow_dispatch'}
 assert workflow['permissions'] == {'contents':'read'}
@@ -31,7 +32,7 @@ def permits(condition: str, event: str, ref: str, mode: str, lint='success', tes
     return bool(eval(expression,{'__builtins__':{}}))
 jobs = workflow['jobs']
 assert 'if' not in jobs['lint'] and jobs['tests']['needs'] == 'lint'
-suite, = [step for step in jobs['tests']['steps'] if step.get('run') == 'bash ci/kernel-runner/ci-tests.sh']
+suite, = [step for step in jobs['tests']['steps'] if step.get('name','').startswith('Full native suite')]
 assert 'if' not in suite and 'continue-on-error' not in suite
 assert set(jobs['candidate']['needs']) == {'lint','tests'}
 assert set(jobs['publish']['needs']) == {'lint','tests'}
@@ -40,12 +41,7 @@ assert set(vm_jobs) == {'tests','candidate','publish'}
 for name,job in vm_jobs.items():
     assert job['runs-on'] == {'group':'kernel-release','labels':'ceralive-kernel-vm'}, (name, 'runner')
     assert job.get('environment') == 'kernel-release', (name, 'environment')
-    condition = kernel_predicate(job['if'])
-    clauses = [part.strip() for part in condition.split('&&')]
-    assert "github.event_name == 'workflow_dispatch'" in clauses, (name,'event_name')
-    assert "github.ref == 'refs/heads/master'" in clauses, (name,'ref')
-    assert '||' not in condition
-    assert any('test "$GITHUB_RUN_ATTEMPT" = 1' in step.get('run','') for step in job['steps'])
+    condition = job['if']
     for event,ref in (
         ('push','refs/tags/kernel/v7.2.0-ceralive2'),
         ('workflow_dispatch','refs/tags/kernel/v7.2.0-ceralive2'),
@@ -69,46 +65,49 @@ for name,job in vm_jobs.items():
                 assert not permits(*args, tests=result)
 for name in ('candidate','publish'):
     assert jobs[name]['env']['KERNEL_RELEASE_TAG'] == '${{ inputs.tag }}'
-    errors = list(floor_errors(name, jobs[name]))
-    assert not errors, (name, errors)
+    assert jobs[name]['env']['OTA_MANIFEST_ROOT_CA_B64'] == '${{ vars.OTA_MANIFEST_ROOT_CA_B64 }}'
+    steps = jobs[name]['steps']
+    floor, = [i for i,step in enumerate(steps) if step.get('name','').startswith('Authenticate ')]
+    assert not {'if','continue-on-error','env','shell'}.intersection(steps[floor])
+    consumer = 'Build and seal' if name == 'candidate' else 'Verify candidate run'
+    assert floor < next(i for i,step in enumerate(steps) if step.get('name','').startswith(consumer))
 assert jobs['publish']['concurrency'] == {'group':'ceralive-kernel-floor','cancel-in-progress':'false'}
-image = yaml.load((root/'.github/workflows/publish-release.yml').read_text(), Loader=yaml.BaseLoader)
+image = yaml.load((directory/'publish-release.yml').read_text(), Loader=yaml.BaseLoader)
 assert image['jobs']['publish']['concurrency'] == jobs['publish']['concurrency']
-steps = [step | {'run': '\n'.join(shell_commands(step.get('run', '')))}
-         for step in jobs['publish']['steps']]
+steps = jobs['publish']['steps']
 assert jobs['publish']['env']['CANDIDATE_RUN'] == '${{ inputs.candidate_run_id }}'
 assert jobs['publish']['env']['GH_TOKEN'] == '${{ github.token }}'
-verify = next(i for i,s in enumerate(steps) if '--publish verify' in s.get('run',''))
-release = next(i for i,s in enumerate(steps) if '--publish release' in s.get('run',''))
-assert steps[verify]['run'] == steps[release]['run'].replace('--publish release', '--publish verify')
+def position(prefix: str) -> int:
+    index, = [i for i,step in enumerate(steps) if step.get('name','').startswith(prefix)]
+    return index
+verify = position('Verify candidate run')
+release = position('Create identity Release')
+assert not {'if','continue-on-error'}.intersection(steps[verify])
 assert verify < release
-authorize = next(i for i,s in enumerate(steps) if '--publish authorize' in s.get('run',''))
+authorize = position('Bind bench proof')
 upload = next(i for i,s in enumerate(steps) if s.get('with',{}).get('name') == 'publish-authorization')
-dispatch = next(i for i,s in enumerate(steps) if '--publish dispatch' in s.get('run',''))
+dispatch = position('Verify uploaded authorization')
 assert authorize < upload < dispatch
-prepare = next(i for i,s in enumerate(steps) if '--publish prepare' in s.get('run',''))
+prepare = position('Create the Release and bootstrap')
 assert prepare < authorize
 assert verify < prepare
-assert steps[prepare]['if'] == "inputs.mode == 'apt-publish' && inputs.bootstrap_owner != ''"
 assert workflow['on']['workflow_dispatch']['inputs']['bootstrap_owner']['required'] == 'false'
 assert jobs['publish']['env']['KERNEL_BOOTSTRAP_OWNER'] == '${{ inputs.bootstrap_owner }}'
 assert all(s['with']['fetch-depth'] == '0' for job in jobs.values()
            for s in job['steps'] if s.get('uses','').startswith('actions/checkout@'))
 PY
 }
-check_workflow "${ROOT}"
+check_workflow "${WORKFLOWS_DIR:-${ROOT}/.github/workflows}"
 ok 'workflow gates, immutable attempts, VM routing and publication ordering'
 
-fixtures="${WORK}/format/.github/workflows"
+fixtures="${WORK}/workflows"
 mkdir -p "${fixtures}"
 cp "${ROOT}/.github/workflows/publish-release.yml" "${fixtures}/"
-python3 -B "${ROOT}/tests/lib/kernel_workflow_formats.py" \
-  "${ROOT}/.github/workflows/kernel-release.yml" "${fixtures}"
-for style in redirect verify predicate rewrap; do
-  cp "${fixtures}/${style}.fixture" "${fixtures}/kernel-release.yml"
-  check_workflow "${WORK}/format"
-  WORKFLOWS_DIR="${fixtures}" bash "${ROOT}/tests/workflow-security-contract.test.sh"
-  ok "both kernel contracts accept reformatted workflow (${style})"
+python3 -B "${ROOT}/tests/lib/kernel_workflow_cases.py" "${fixtures}"
+for variant in "${fixtures}"/*.accepted; do
+  cp "${variant}" "${fixtures}/kernel-release.yml"
+  check_workflow "${fixtures}"
+  ok "kernel contract accepts ${variant##*/}"
 done
 
 PYTHONPATH="${ROOT}/lib" python3 -B - <<'PY'

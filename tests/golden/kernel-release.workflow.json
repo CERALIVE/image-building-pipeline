@@ -1,0 +1,297 @@
+{
+  "concurrency": {
+    "cancel-in-progress": "false",
+    "group": "kernel-release-${{ github.ref }}"
+  },
+  "defaults": {
+    "run": {
+      "shell": "bash"
+    }
+  },
+  "jobs": {
+    "candidate": {
+      "env": {
+        "AWS_ACCESS_KEY_ID": "${{ secrets.KERNEL_FLOOR_R2_ACCESS_KEY_ID }}",
+        "AWS_SECRET_ACCESS_KEY": "${{ secrets.KERNEL_FLOOR_R2_SECRET_ACCESS_KEY }}",
+        "GH_TOKEN": "${{ github.token }}",
+        "KERNEL_RELEASE_TAG": "${{ inputs.tag }}",
+        "OTA_MANIFEST_ROOT_CA_B64": "${{ vars.OTA_MANIFEST_ROOT_CA_B64 }}",
+        "R2_IMAGES_ENDPOINT": "${{ secrets.R2_IMAGES_ENDPOINT }}"
+      },
+      "environment": "kernel-release",
+      "if": "github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master' && inputs.mode == 'candidate' && needs.lint.result == 'success' && needs.tests.result == 'success'",
+      "needs": [
+        "lint",
+        "tests"
+      ],
+      "runs-on": {
+        "group": "kernel-release",
+        "labels": "ceralive-kernel-vm"
+      },
+      "steps": [
+        {
+          "name": "Refuse immutable run retries",
+          "run": "test \"$GITHUB_RUN_ATTEMPT\" = 1"
+        },
+        {
+          "uses": "actions/checkout@v7",
+          "with": {
+            "fetch-depth": "0",
+            "persist-credentials": "false"
+          }
+        },
+        {
+          "name": "Assert pristine generated paths",
+          "run": "for path in mkosi/build mkosi/cache .mkosi-workspace; do test ! -e \"$path\"; done\ntest -z \"$(git status --porcelain)\""
+        },
+        {
+          "uses": "actions/cache@v6",
+          "with": {
+            "key": "kernel-builder-${{ runner.os }}-${{ hashFiles('ci/Dockerfile.kernel', 'manifests/families/rk3588.yaml') }}",
+            "path": "~/.cache/pip\nmkosi/cache\n${{ runner.temp }}/kernel-builder.tar"
+          }
+        },
+        {
+          "name": "Restore Docker dependency layers",
+          "run": "if test -f \"$RUNNER_TEMP/kernel-builder.tar\"; then docker load -i \"$RUNNER_TEMP/kernel-builder.tar\"; fi\npython3 -m venv \"$RUNNER_TEMP/python\"\necho \"$RUNNER_TEMP/python/bin\" >>\"$GITHUB_PATH\"\n\"$RUNNER_TEMP/python/bin/pip\" install --quiet --requirement ci/requirements-ci.txt"
+        },
+        {
+          "name": "Authenticate current OS kernel floor",
+          "run": "eval \"$(bash lib/resolve.sh rock-5b-plus)\"\ntest \"$KERNEL_RELEASE_TAG\" = \"kernel/v$KERNEL_SOURCE_PACKAGE_VERSION\"\ntest \"$(git rev-list -n 1 \"$KERNEL_RELEASE_TAG\")\" = \"$GITHUB_SHA\"\nmkdir -p \"$RUNNER_TEMP/trust\"\nprintf '%s' \"$OTA_MANIFEST_ROOT_CA_B64\" | base64 -d >\"$RUNNER_TEMP/trust/root-ca.pem\"\nOTA_MANIFEST_SIGNER_DIR=\"$RUNNER_TEMP/trust\" bash ci/publish-release.sh kernel-floor \\\n  --kernel-version \"$KERNEL_SOURCE_PACKAGE_VERSION\" --os-releases \"$RUNNER_TEMP/os-history\"\necho \"KERNEL_VERSION=$KERNEL_SOURCE_PACKAGE_VERSION\" >>\"$GITHUB_ENV\""
+        },
+        {
+          "env": {
+            "CHANNEL": "${{ inputs.channel }}"
+          },
+          "name": "Build and seal the immutable family candidate",
+          "run": "python3 ci/kernel-release.py rk3588 --candidate-run-id \"$GITHUB_RUN_ID\" \\\n  --channel \"${CHANNEL}\" --os-releases \"$RUNNER_TEMP/os-history\""
+        },
+        {
+          "name": "Save Docker dependency layers",
+          "run": "mapfile -t images < <(docker image ls --format '{{.Repository}}:{{.Tag}}' | grep '^ceralive-kernel-builder:')\n((${#images[@]} > 0))\ndocker save -o \"$RUNNER_TEMP/kernel-builder.tar\" \"${images[@]}\""
+        },
+        {
+          "uses": "actions/upload-artifact@v7",
+          "with": {
+            "if-no-files-found": "error",
+            "name": "kernel-candidate-${{ github.sha }}",
+            "path": "mkosi/build/kernel-releases/${{ env.KERNEL_VERSION }}/*.deb\nmkosi/build/kernel-releases/${{ env.KERNEL_VERSION }}/kernel-artifact.json\nmkosi/build/kernel-releases/${{ env.KERNEL_VERSION }}/resolved.config\nmkosi/build/kernel-releases/${{ env.KERNEL_VERSION }}/built-modules.txt\nmkosi/build/kernel-releases/${{ env.KERNEL_VERSION }}/SHA256SUMS",
+            "retention-days": "30"
+          }
+        }
+      ],
+      "timeout-minutes": "360"
+    },
+    "lint": {
+      "runs-on": "ubuntu-latest",
+      "steps": [
+        {
+          "uses": "actions/checkout@v7",
+          "with": {
+            "fetch-depth": "0",
+            "persist-credentials": "false"
+          }
+        },
+        {
+          "uses": "actions/setup-python@v7",
+          "with": {
+            "python-version": "3.x"
+          }
+        },
+        {
+          "uses": "actions/cache@v6",
+          "with": {
+            "key": "kernel-pip-${{ runner.os }}-${{ hashFiles('ci/requirements-ci.txt') }}",
+            "path": "~/.cache/pip"
+          }
+        },
+        {
+          "name": "Install validators",
+          "run": "sudo apt-get update -qq\nsudo apt-get install -y --no-install-recommends shellcheck\npip install --quiet --requirement ci/requirements-ci.txt"
+        },
+        {
+          "name": "Gate exact source without path exclusions",
+          "run": "mapfile -t files < <(git ls-files '**/*.sh' build dev-push run-tests)\nshellcheck --severity=warning -x \"${files[@]}\"\nci/check-suite-literals.sh --self-test\nci/check-suite-literals.sh\npython3 ci/check-first-party-pins.py\npython3 ci/validate-manifests.py"
+        }
+      ],
+      "timeout-minutes": "15"
+    },
+    "publish": {
+      "concurrency": {
+        "cancel-in-progress": "false",
+        "group": "ceralive-kernel-floor"
+      },
+      "env": {
+        "AWS_ACCESS_KEY_ID": "${{ secrets.KERNEL_FLOOR_R2_ACCESS_KEY_ID }}",
+        "AWS_SECRET_ACCESS_KEY": "${{ secrets.KERNEL_FLOOR_R2_SECRET_ACCESS_KEY }}",
+        "CANDIDATE_RUN": "${{ inputs.candidate_run_id }}",
+        "CHANNEL": "${{ inputs.channel }}",
+        "GH_TOKEN": "${{ github.token }}",
+        "KERNEL_BOOTSTRAP_OWNER": "${{ inputs.bootstrap_owner }}",
+        "KERNEL_RELEASE_TAG": "${{ inputs.tag }}",
+        "OTA_MANIFEST_ROOT_CA_B64": "${{ vars.OTA_MANIFEST_ROOT_CA_B64 }}",
+        "R2_IMAGES_ENDPOINT": "${{ secrets.R2_IMAGES_ENDPOINT }}"
+      },
+      "environment": "kernel-release",
+      "if": "github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master' && inputs.mode != 'candidate' && !cancelled() && needs.lint.result == 'success' && needs.tests.result == 'skipped'",
+      "needs": [
+        "lint",
+        "tests"
+      ],
+      "permissions": {
+        "actions": "read",
+        "contents": "write"
+      },
+      "runs-on": {
+        "group": "kernel-release",
+        "labels": "ceralive-kernel-vm"
+      },
+      "steps": [
+        {
+          "name": "Refuse immutable run retries",
+          "run": "test \"$GITHUB_RUN_ATTEMPT\" = 1"
+        },
+        {
+          "uses": "actions/checkout@v7",
+          "with": {
+            "fetch-depth": "0",
+            "persist-credentials": "false"
+          }
+        },
+        {
+          "name": "Install validators",
+          "run": "python3 -m venv \"$RUNNER_TEMP/python\"\necho \"$RUNNER_TEMP/python/bin\" >>\"$GITHUB_PATH\"\n\"$RUNNER_TEMP/python/bin/pip\" install --quiet --requirement ci/requirements-ci.txt"
+        },
+        {
+          "name": "Authenticate floor inside shared publication exclusion",
+          "run": "eval \"$(bash lib/resolve.sh rock-5b-plus)\"\ntest \"$KERNEL_RELEASE_TAG\" = \"kernel/v$KERNEL_SOURCE_PACKAGE_VERSION\"\ntest \"$(git rev-list -n 1 \"$KERNEL_RELEASE_TAG\")\" = \"$GITHUB_SHA\"\nmkdir -p \"$RUNNER_TEMP/trust\"\nprintf '%s' \"$OTA_MANIFEST_ROOT_CA_B64\" | base64 -d >\"$RUNNER_TEMP/trust/root-ca.pem\"\nOTA_MANIFEST_SIGNER_DIR=\"$RUNNER_TEMP/trust\" bash ci/publish-release.sh kernel-floor \\\n  --kernel-version \"$KERNEL_SOURCE_PACKAGE_VERSION\" --os-releases \"$RUNNER_TEMP/os-history\""
+        },
+        {
+          "name": "Resolve current publication job ID",
+          "run": "job=\"$(gh api \"repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs\" \\\n  --jq '.jobs[] | select(.name == \"publish\" and .status == \"in_progress\") | .id')\"\n[[ \"$job\" =~ ^[1-9][0-9]*$ ]]\necho \"KERNEL_PUBLISH_JOB_ID=$job\" >>\"$GITHUB_ENV\""
+        },
+        {
+          "name": "Verify candidate run and full suite before publication",
+          "run": "python3 ci/kernel-release.py --publish verify --candidate-run-id \"$CANDIDATE_RUN\" \\\n  --channel \"$CHANNEL\" --os-releases \"$RUNNER_TEMP/os-history\" \\\n  --authorization \"$RUNNER_TEMP/publish-authorization.json\""
+        },
+        {
+          "if": "inputs.mode == 'release'",
+          "name": "Create identity Release without APT or bench gate",
+          "run": "python3 ci/kernel-release.py --publish release --candidate-run-id \"$CANDIDATE_RUN\" \\\n  --channel \"$CHANNEL\" --os-releases \"$RUNNER_TEMP/os-history\" \\\n  --authorization \"$RUNNER_TEMP/publish-authorization.json\""
+        },
+        {
+          "if": "inputs.mode == 'apt-publish' && inputs.bootstrap_owner != ''",
+          "name": "Create the Release and bootstrap statement in this run (single-step first publication)",
+          "run": "python3 ci/kernel-release.py --publish prepare --candidate-run-id \"$CANDIDATE_RUN\" \\\n  --channel \"$CHANNEL\" --os-releases \"$RUNNER_TEMP/os-history\" \\\n  --authorization \"$RUNNER_TEMP/publish-authorization.json\""
+        },
+        {
+          "if": "inputs.mode == 'apt-publish'",
+          "name": "Bind bench proof to this approved APT publication",
+          "run": "python3 ci/kernel-release.py --publish authorize --candidate-run-id \"$CANDIDATE_RUN\" \\\n  --channel \"$CHANNEL\" --os-releases \"$RUNNER_TEMP/os-history\" \\\n  --authorization \"$RUNNER_TEMP/publish-authorization.json\""
+        },
+        {
+          "if": "inputs.mode == 'apt-publish'",
+          "uses": "actions/upload-artifact@v7",
+          "with": {
+            "if-no-files-found": "error",
+            "name": "publish-authorization",
+            "path": "${{ runner.temp }}/publish-authorization.json"
+          }
+        },
+        {
+          "env": {
+            "CERALIVE_DISPATCH_TOKEN": "${{ secrets.CERALIVE_DISPATCH_TOKEN }}"
+          },
+          "if": "inputs.mode == 'apt-publish'",
+          "name": "Verify uploaded authorization then dispatch sole publisher",
+          "run": "python3 ci/kernel-release.py --publish dispatch --candidate-run-id \"$CANDIDATE_RUN\" \\\n  --channel \"$CHANNEL\" --os-releases \"$RUNNER_TEMP/os-history\" \\\n  --authorization \"$RUNNER_TEMP/publish-authorization.json\""
+        }
+      ],
+      "timeout-minutes": "60"
+    },
+    "tests": {
+      "environment": "kernel-release",
+      "if": "github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master' && inputs.mode == 'candidate' && needs.lint.result == 'success'",
+      "needs": "lint",
+      "runs-on": {
+        "group": "kernel-release",
+        "labels": "ceralive-kernel-vm"
+      },
+      "steps": [
+        {
+          "name": "Refuse immutable run retries",
+          "run": "test \"$GITHUB_RUN_ATTEMPT\" = 1"
+        },
+        {
+          "uses": "actions/checkout@v7",
+          "with": {
+            "fetch-depth": "0",
+            "persist-credentials": "false"
+          }
+        },
+        {
+          "uses": "actions/cache@v6",
+          "with": {
+            "key": "kernel-pip-${{ runner.os }}-${{ hashFiles('ci/requirements-ci.txt') }}",
+            "path": "~/.cache/pip"
+          }
+        },
+        {
+          "name": "Full native suite with all four required real contracts",
+          "run": "bash ci/kernel-runner/ci-tests.sh"
+        }
+      ],
+      "timeout-minutes": "90"
+    }
+  },
+  "name": "Kernel release",
+  "on": {
+    "push": {
+      "tags": [
+        "kernel/v*"
+      ]
+    },
+    "workflow_dispatch": {
+      "inputs": {
+        "bootstrap_owner": {
+          "description": "apt-publish only - first publication in one step; GitHub login of the dispatching owner attesting the bootstrap statement (creates the Release if absent)",
+          "required": "false",
+          "type": "string"
+        },
+        "candidate_run_id": {
+          "description": "Successful candidate dispatch on this exact master/tag commit",
+          "required": "false",
+          "type": "string"
+        },
+        "channel": {
+          "default": "beta",
+          "description": "APT channel (release identity is channel independent)",
+          "options": [
+            "beta",
+            "stable"
+          ],
+          "required": "true",
+          "type": "choice"
+        },
+        "mode": {
+          "description": "Build a candidate, create its immutable Release, or authorize APT",
+          "options": [
+            "candidate",
+            "release",
+            "apt-publish"
+          ],
+          "required": "true",
+          "type": "choice"
+        },
+        "tag": {
+          "description": "Existing kernel/vVERSION tag at this exact master commit",
+          "required": "true",
+          "type": "string"
+        }
+      }
+    }
+  },
+  "permissions": {
+    "contents": "read"
+  }
+}

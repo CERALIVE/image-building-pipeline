@@ -380,6 +380,12 @@ sequencing is in [`ota-activation.md`](ota-activation.md) and
 
 ## 7. Tests
 
+The contracts compare the entire parsed `kernel-release.yml` with
+`tests/golden/kernel-release.workflow.json`, ignoring mapping order and trailing
+newlines but pinning all other command and condition text, including spaces.
+For an intentional change, run `python3 tests/lib/kernel_workflow_snapshot.py --update`,
+review the snapshot diff and include it in the same PR.
+
 The separate unregistered `vm.py image` profile is documented in
 [offline image measurement](image-measurement.md). It uses a dedicated 128 GiB
 base, four vCPUs, 20 GiB RAM and no NIC. Its capsule/artifact protocol and
