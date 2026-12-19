@@ -11,7 +11,7 @@ import tempfile
 from pathlib import Path
 
 import yaml
-from kernel_floor_contract import floor_errors
+from kernel_floor_contract import floor_errors, kernel_predicate, shell_commands
 
 HOSTED = {"ubuntu-latest", "ubuntu-24.04", "ubuntu-22.04"}
 RUNNER_FILES = {
@@ -157,7 +157,7 @@ for path in files:
         }
         for name, expected in predicates.items():
             job = jobs.get(name)
-            if not isinstance(job, dict) or job.get("if") != expected:
+            if not isinstance(job, dict) or kernel_predicate(job.get("if", "")) != expected:
                 fail(f"{path.name} job {name}", 10, "invalid kernel mode or prerequisite gate")
                 continue
             location = f"{path.name} job {name}"
@@ -180,11 +180,12 @@ for path in files:
                 fail(path.name, 10, "publish requires non-cancelling ceralive-kernel-floor lock")
             if publish.get("permissions") != {"contents": "write", "actions": "read"}:
                 fail(path.name, 10, "kernel publish permissions changed")
-            commands = [step for step in publish.get("steps", []) if isinstance(step, dict)
-                        and "--publish " in step.get("run", "")]
-            if (not commands or not commands[0]["run"].startswith(
+            first = next((step for step in publish.get("steps", [])
+                          if isinstance(step, dict) and "--publish" in step.get("run", "")), {})
+            commands = shell_commands(first.get("run", ""))
+            if (len(commands) != 1 or not commands[0].startswith(
                     'python3 ci/kernel-release.py --publish verify --candidate-run-id "$CANDIDATE_RUN" ')
-                    or "if" in commands[0] or "continue-on-error" in commands[0]):
+                    or "if" in first or "continue-on-error" in first):
                 fail(path.name, 10, "kernel publish requires unconditional candidate verification first")
     for name, job in jobs.items():
         location = f"{path.name} job {name}"

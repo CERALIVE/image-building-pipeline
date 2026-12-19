@@ -1,6 +1,29 @@
 """Shared assertions for the parsed kernel-release workflow (BaseLoader)."""
 
+import re
 from collections.abc import Iterator
+
+
+def kernel_predicate(condition: str) -> str:
+    """Fold YAML whitespace and unwrap an optional Actions expression."""
+    condition = " ".join(condition.split())
+    if condition.startswith("${{") and condition.endswith("}}"):
+        return condition[3:-2].strip()
+    return condition
+
+
+def shell_commands(script: str) -> list[str]:
+    """Keep command boundaries, quotes and operators in the release steps."""
+    commands = []
+    for line in script.replace("\\\n", "").splitlines():
+        # These commands use pipes and output redirects. Keep >> distinct
+        # from > and preserve quoted expansions rather than unquoting argv.
+        tokens = re.findall(r'''#[^\n]*|[>|]+|(?:'[^']*'|"[^"]*"|[^\s>|'"]+)+|['"]''', line)
+        if tokens and tokens[-1].startswith("#"):
+            tokens.pop()
+        if tokens:
+            commands.append(" ".join(tokens))
+    return commands
 
 
 def floor_errors(name: str, job: dict) -> Iterator[str]:
@@ -31,11 +54,10 @@ def floor_errors(name: str, job: dict) -> Iterator[str]:
     floor = steps[floors[0]]
     if "if" in floor or "continue-on-error" in floor or "env" in floor or "shell" in floor:
         yield "floor must run unconditionally with the job environment and default shell"
-    lines = floor["run"].replace("\\\n", "").splitlines()
-    commands = [" ".join(line.split()) for line in lines if line.strip() and not line.lstrip().startswith("#")]
-    if commands != expected:
+    if shell_commands(floor["run"]) != shell_commands("\n".join(expected)):
         yield "invalid manifest, tag, commit or authenticated floor commands"
     for index in consumers:
-        command = " ".join(steps[index]["run"].replace("\\\n", "").split())
-        if '--os-releases "$RUNNER_TEMP/os-history"' not in command:
+        commands = shell_commands(steps[index]["run"])
+        if not any("ci/kernel-release.py" in cmd and '--os-releases "$RUNNER_TEMP/os-history"' in cmd
+                   for cmd in commands):
             yield "kernel-release.py must consume the authenticated floor"

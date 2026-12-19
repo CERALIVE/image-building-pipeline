@@ -7,9 +7,10 @@ source "${ROOT}/tests/lib/kernel-release-fixtures.sh"
 WORK="$(mktemp -d)"
 trap 'rm -rf -- "${WORK}"' EXIT
 export ROOT WORK GIT_MASTER=1
-PYTHONPATH="${ROOT}/tests/lib" python3 -B - "${ROOT}" <<'PY'
+check_workflow() {
+  PYTHONPATH="${ROOT}/tests/lib" python3 -B - "$1" <<'PY'
 import pathlib, sys, yaml
-from kernel_floor_contract import floor_errors
+from kernel_floor_contract import floor_errors, kernel_predicate, shell_commands
 root = pathlib.Path(sys.argv[1])
 workflow = yaml.load((root/'.github/workflows/kernel-release.yml').read_text(), Loader=yaml.BaseLoader)
 assert workflow['on']['push'] == {'tags':['kernel/v*']}
@@ -39,10 +40,11 @@ assert set(vm_jobs) == {'tests','candidate','publish'}
 for name,job in vm_jobs.items():
     assert job['runs-on'] == {'group':'kernel-release','labels':'ceralive-kernel-vm'}, (name, 'runner')
     assert job.get('environment') == 'kernel-release', (name, 'environment')
-    clauses = [part.strip() for part in job['if'].split('&&')]
+    condition = kernel_predicate(job['if'])
+    clauses = [part.strip() for part in condition.split('&&')]
     assert "github.event_name == 'workflow_dispatch'" in clauses, (name,'event_name')
     assert "github.ref == 'refs/heads/master'" in clauses, (name,'ref')
-    assert '||' not in job['if']
+    assert '||' not in condition
     assert any('test "$GITHUB_RUN_ATTEMPT" = 1' in step.get('run','') for step in job['steps'])
     for event,ref in (
         ('push','refs/tags/kernel/v7.2.0-ceralive2'),
@@ -51,11 +53,11 @@ for name,job in vm_jobs.items():
         ('pull_request','refs/pull/1/merge'),
     ):
         for mode in workflow['on']['workflow_dispatch']['inputs']['mode']['options']:
-            assert not permits(job['if'],event,ref,mode), (name,event,ref,mode)
-    assert any(permits(job['if'],'workflow_dispatch','refs/heads/master',mode)
+            assert not permits(condition,event,ref,mode), (name,event,ref,mode)
+    assert any(permits(condition,'workflow_dispatch','refs/heads/master',mode)
                for mode in workflow['on']['workflow_dispatch']['inputs']['mode']['options'])
     for mode in ('candidate', 'release', 'apt-publish'):
-        args = job['if'], 'workflow_dispatch', 'refs/heads/master', mode
+        args = condition, 'workflow_dispatch', 'refs/heads/master', mode
         assert permits(*args) == ((name == 'publish') == (mode != 'candidate')), (name, mode)
         for result in ('failure', 'cancelled', 'skipped'):
             assert not permits(*args, lint=result), (name, mode, result)
@@ -72,7 +74,8 @@ for name in ('candidate','publish'):
 assert jobs['publish']['concurrency'] == {'group':'ceralive-kernel-floor','cancel-in-progress':'false'}
 image = yaml.load((root/'.github/workflows/publish-release.yml').read_text(), Loader=yaml.BaseLoader)
 assert image['jobs']['publish']['concurrency'] == jobs['publish']['concurrency']
-steps = jobs['publish']['steps']
+steps = [step | {'run': '\n'.join(shell_commands(step.get('run', '')))}
+         for step in jobs['publish']['steps']]
 assert jobs['publish']['env']['CANDIDATE_RUN'] == '${{ inputs.candidate_run_id }}'
 assert jobs['publish']['env']['GH_TOKEN'] == '${{ github.token }}'
 verify = next(i for i,s in enumerate(steps) if '--publish verify' in s.get('run',''))
@@ -92,7 +95,22 @@ assert jobs['publish']['env']['KERNEL_BOOTSTRAP_OWNER'] == '${{ inputs.bootstrap
 assert all(s['with']['fetch-depth'] == '0' for job in jobs.values()
            for s in job['steps'] if s.get('uses','').startswith('actions/checkout@'))
 PY
+}
+check_workflow "${ROOT}"
 ok 'workflow gates, immutable attempts, VM routing and publication ordering'
+
+fixtures="${WORK}/format/.github/workflows"
+mkdir -p "${fixtures}"
+cp "${ROOT}/.github/workflows/publish-release.yml" "${fixtures}/"
+python3 -B "${ROOT}/tests/lib/kernel_workflow_formats.py" \
+  "${ROOT}/.github/workflows/kernel-release.yml" "${fixtures}"
+for style in redirect verify predicate rewrap; do
+  cp "${fixtures}/${style}.fixture" "${fixtures}/kernel-release.yml"
+  check_workflow "${WORK}/format"
+  WORKFLOWS_DIR="${fixtures}" bash "${ROOT}/tests/workflow-security-contract.test.sh"
+  ok "both kernel contracts accept reformatted workflow (${style})"
+done
+
 PYTHONPATH="${ROOT}/lib" python3 -B - <<'PY'
 import os
 import kernel_workflow as workflow
@@ -111,13 +129,13 @@ responses = {path:run, jobs_path:{'jobs':[tests,build], 'total_count':2}}
 workflow.api = responses.__getitem__
 workflow.verify_candidate('12345', commit)
 
-def reject(reason):
+def reject(reason, run_id='12345'):
     try:
-        workflow.verify_candidate('12345', commit)
+        workflow.verify_candidate(run_id, commit)
     except workflow.KernelReleaseError as exc:
         assert reason in str(exc), (reason, exc)
     else:
-        raise AssertionError(f'accepted invalid candidate: {reason}: {responses[jobs_path]}')
+        raise AssertionError(f'accepted invalid candidate: {reason}: {responses}')
 
 for field, wrong in dict(id=12346, path='.github/workflows/other.yml', head_sha='b'*40,
                          event='push', head_branch='other', conclusion='failure', run_attempt=2,
@@ -125,6 +143,16 @@ for field, wrong in dict(id=12346, path='.github/workflows/other.yml', head_sha=
     responses[path] = run | {field:wrong}
     reject(field)
 responses[path] = run
+
+# True and 1.0 compare equal to 1. Keep the job evidence valid for that ID.
+responses['actions/runs/1/attempts/1/jobs?per_page=100'] = {
+    'jobs': [job | {'run_id': 1} for job in (tests, build)], 'total_count': 2,
+}
+for field in ('id', 'run_attempt'):
+    for wrong in (True, 1.0, '1', 0, -1):
+        responses['actions/runs/1'] = run | {'id': 1} | {field: wrong}
+        reject(f'candidate run 1: invalid {field}', '1')
+
 def reject_jobs(rows, reason):
     responses[jobs_path] = {'jobs':rows, 'total_count':len(rows)}
     reject(reason)
