@@ -274,7 +274,18 @@ recovery_nm() {
       file="${FIXTURE_NM}/$4"
       [[ -f "${file}" ]] || return 0
       case "$5" in
-        connection.autoconnect) sed -i '3s/.*/yes/;4s/.*/yes/' "${file}" ;;
+        connection.autoconnect)
+          if [[ "${STUB_SAVE:-}" == absent ]]; then
+            rm -f "${file}" "${FIXTURE_NM}/station-wlP2p33s0"
+            exit 1
+          fi
+          sed -i '3s/.*/yes/;4s/.*/yes/' "${file}" || exit 1
+          case "${STUB_SAVE:-}" in
+            lost) exit 1 ;;
+            timeout) exit 137 ;;
+            different) sed -i '1s/.*/OtherNetwork/' "${file}"; exit 1 ;;
+            switched) printf '%s\n' "${SAME_NAME_STATION}" >"${FIXTURE_NM}/station-wlP2p33s0"; exit 1 ;;
+          esac ;;
         connection.interface-name) sed -i '2s/.*//' "${file}" ;;
       esac
       exit ;;
@@ -317,6 +328,11 @@ recovery_nm() {
           802-11-wireless.ssid) echo SavedNet ;;
           *) echo "" ;;
         esac
+      elif [[ "${field}" == connection.uuid,connection.autoconnect,802-11-wireless.ssid ]]; then
+        printf '%s\n' "${STUB_PROFILE_DIAGNOSTIC:-}" >&2
+        printf '%s\n' "${uuid}"
+        tail -n1 "${file}"
+        head -n1 "${file}"
       elif [[ "${field}" == 802-11-wireless.ssid ]]; then
         [[ "${STUB_SSID_ERROR:-}" != 1 ]] || exit 1
         head -n1 "${file}"

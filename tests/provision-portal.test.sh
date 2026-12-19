@@ -331,7 +331,7 @@ ln -s "${SANDBOX}/unrelated" "${STATE}/last-error"
 setup_recovery_ap && [[ "$(stat -c %a "${SANDBOX}/unrelated")" == 644 ]] &&
   pass "repair does not chmod a symlink target" || fail "repair does not chmod a symlink target"
 
-for outcome in success failure; do
+for outcome in success failure lost timeout absent different switched; do
   seed_legacy_state
   export CERALIVE_PROVISION_ACTIVE_FLAG="${SANDBOX}/run-${outcome}/portal-active"
   ssid="PrivateNet-333-${outcome}"
@@ -346,9 +346,10 @@ for outcome in success failure; do
     env SHELLOPTS=xtrace CERALIVE_USER_CON_NAME="${ssid}" STUB_LOG_FILE="${NM_LOG}" bash "${PORTAL}" serve 2>>"${NM_LOG}")"
   up_rc=0 expected=0
   if [[ "${outcome}" == failure ]]; then up_rc=4 expected=1; fi
+  if [[ "${outcome}" == @(absent|different|switched) ]]; then expected=1; fi
   : >"${SANDBOX}/worker-journal"
-  run_queued_worker SHELLOPTS=xtrace STUB_USER_UP_RC="${up_rc}" STUB_CONNECTIVITY=none \
-    STUB_PROFILE_DIAGNOSTIC="${ssid} ${psk}" STUB_LOG_FILE="${SANDBOX}/worker-journal" \
+  run_queued_worker SHELLOPTS=xtrace STUB_USER_UP_RC="${up_rc}" STUB_CONNECTIVITY=none STUB_SAVE="${outcome}" \
+    STUB_PROFILE_DIAGNOSTIC="${ssid} ${psk} ${SUBMISSION}" STUB_LOG_FILE="${SANDBOX}/worker-journal" \
     >"${SANDBOX}/worker-out" 2>"${SANDBOX}/worker-err"
   rc=$?
   if [[ "${rc}" != "${expected}" || "${OUT}" != *"Connecting to ${ssid}"* || "${OUT}" == *"${psk}"* ||
@@ -356,11 +357,32 @@ for outcome in success failure; do
     ! called "wifi-sec.psk ${psk}" || ! called "connection up uuid ${SUBMISSION} ifname"; then
     fail "exercise detached join (${outcome})"
   fi
+  if [[ "${outcome}" == @(absent|different|switched) ]]; then
+    called "connection modify uuid ${SUBMISSION} connection.autoconnect yes" &&
+      [[ -f "${STATE}/force-portal" && "$(<"${STATE}/last-error")" == "ssid=${ssid}"$'\nreason=auth_or_timeout' ]] &&
+      setup_closed && pass "unconfirmed save keeps forced setup (${outcome})" ||
+      fail "unconfirmed save keeps forced setup (${outcome})"
+  elif [[ "${outcome}" == @(lost|timeout) ]]; then
+    [[ ! -e "${STATE}/force-portal" && ! -e "${STATE}/last-error" &&
+       ! -e "${CERALIVE_PROVISION_ACTIVE_FLAG}" &&
+       "$(<"${FIXTURE_NM}/${SUBMISSION}")" == "${ssid}"$'\n*\nyes\nyes' &&
+       "$(<"${FIXTURE_NM}/station-wlP2p33s0")" == "${SUBMISSION}" ]] && setup_closed &&
+      pass "saved join clears forced setup (${outcome})" || fail "saved join clears forced setup (${outcome})"
+    STUB_LOG_FILE="${NM_LOG}" run_worker_hooks && STUB_LOG_FILE="${NM_LOG}" run_settle_service ||
+      fail "settle saved join (${outcome})"
+    : >"${CALL_LOG}"
+    STUB_LOG_FILE="${NM_LOG}" STUB_RADIOS="${USB_ROW}" STUB_CONNECTIVITY=full \
+      bash "${PROVISION}" start >>"${NM_LOG}" 2>&1 && setup_closed &&
+      ! called 'stop ceralive.service' && ! called 'start ceralive-portal.socket' &&
+      ! called 'connection add type wifi' &&
+      pass "connected restart keeps CeraUI without setup (${outcome})" ||
+      fail "connected restart keeps CeraUI without setup (${outcome})"
+  fi
   # The socket response intentionally names the target once in the heading.
   printf '%s\n' "${OUT/Connecting to "${ssid}"/}" >"${SANDBOX}/response"
   for sink in "${NM_LOG}" "${SANDBOX}"/worker-{out,err,journal} "${SANDBOX}/response"; do
     grep -qF -e "${ssid}" -e "${psk}" -e 'CeraLive-Setup-f00d' -e 'ceralive-setup' \
-      -e "${SUBMISSION}" -e "${ap_uuid}" "${sink}"
+      -e "${SUBMISSION}" -e "${ap_uuid}" -e "${SAME_NAME_STATION}" -e OtherNetwork "${sink}"
     [[ $? == 1 ]] && pass "private ${sink##*/} (${outcome})" || fail "private ${sink##*/} (${outcome})"
   done
   [[ "$(stat -c %a "${STATE}/scan.txt")" == 600 ]] &&

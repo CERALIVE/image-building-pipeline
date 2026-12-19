@@ -229,6 +229,11 @@ running.
   refuses credentials once it exists. Each revocation carries a fresh token. An
   actor that began earlier (a start, a join that is just finishing) replaces only
   the revocation it last saw, so a later stop or shutdown always stands.
+- If the final save returns an error or times out, the worker checks the
+  submitted profile once within its time limit. It completes normal teardown
+  only if the UUID and network name match, autoconnect is enabled, and the
+  same radio is still connected through that UUID with verified connectivity.
+  Otherwise the usual failure path keeps `force-portal` armed if it was set.
 - A teardown (the verb, a verified join, or another uplink taking over) also
   writes `teardown-requested` on `/data`. It stays owed until the teardown
   completes. A stop or shutdown recorded meanwhile keeps its own behavior (the

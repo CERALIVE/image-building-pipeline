@@ -979,6 +979,21 @@ station_has_connectivity() {
   return 1
 }
 
+verified_join() {
+  [[ "$(radio_phy "$1")" == "$2" ]] &&
+    station_has_connectivity "$1" &&
+    joined_on_radio "$1" "$3"
+}
+
+# A failed reply can follow a completed save. Read back the exact submission
+# once, without retrying the write or exposing profile diagnostics.
+submission_saved() {
+  local profile
+  profile="$(work_call 2 "${NMCLI}" -g connection.uuid,connection.autoconnect,802-11-wireless.ssid \
+    connection show uuid "$1" 2>/dev/null)" || return 1
+  [[ -n "$2" && "${profile}" == "$1"$'\nyes\n'"$2" ]]
+}
+
 connect_target() {
   local con="$1" ap_uuid="$2" iface index mac phy attempt_ssid now autoconnect active_rc=0
   local down_rc=1 submission_removed=yes
@@ -1036,11 +1051,10 @@ connect_target() {
     work_call 4 "${WIFI_SELECT}" check-radio "${iface}" "${index}" "${mac}" &&
     session_wanted &&
     bounded_connect "${con}" "${iface}" &&
-    [[ "$(radio_phy "${iface}")" == "${phy}" ]] &&
-    station_has_connectivity "${iface}" &&
-    joined_on_radio "${iface}" "${con}" &&
+    verified_join "${iface}" "${phy}" "${con}" &&
     session_wanted &&
-    work_call 4 "${NMCLI}" connection modify uuid "${con}" connection.autoconnect yes >/dev/null 2>&1; then
+    { work_call 4 "${NMCLI}" connection modify uuid "${con}" connection.autoconnect yes >/dev/null 2>&1 ||
+      { submission_saved "${con}" "${attempt_ssid}" && verified_join "${iface}" "${phy}" "${con}"; }; }; then
     log "joined target network on ${iface}; finalising provisioning teardown"
     finish_teardown
     return "$?"
