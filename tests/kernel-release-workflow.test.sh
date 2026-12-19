@@ -7,14 +7,17 @@ source "${ROOT}/tests/lib/kernel-release-fixtures.sh"
 WORK="$(mktemp -d)"
 trap 'rm -rf -- "${WORK}"' EXIT
 export ROOT WORK GIT_MASTER=1
-python3 - "${ROOT}" <<'PY'
+PYTHONPATH="${ROOT}/tests/lib" python3 -B - "${ROOT}" <<'PY'
 import pathlib, sys, yaml
+from kernel_floor_contract import floor_errors
 root = pathlib.Path(sys.argv[1])
 workflow = yaml.load((root/'.github/workflows/kernel-release.yml').read_text(), Loader=yaml.BaseLoader)
 assert workflow['on']['push'] == {'tags':['kernel/v*']}
 assert set(workflow['on']) == {'push', 'workflow_dispatch'}
 assert workflow['permissions'] == {'contents':'read'}
 assert workflow['concurrency']['cancel-in-progress'] == 'false'
+assert workflow['concurrency']['group'] == 'kernel-release-${{ github.ref }}'
+assert workflow['defaults']['run']['shell'] == 'bash'
 tag_input = workflow['on']['workflow_dispatch']['inputs']['tag']
 assert tag_input['type'] == 'string' and tag_input['required'] == 'true'
 def permits(condition: str, event: str, ref: str, mode: str, lint='success', tests=None, cancelled=False) -> bool:
@@ -34,8 +37,8 @@ assert set(jobs['publish']['needs']) == {'lint','tests'}
 vm_jobs = {name:job for name,job in jobs.items() if job['runs-on'] != 'ubuntu-latest'}
 assert set(vm_jobs) == {'tests','candidate','publish'}
 for name,job in vm_jobs.items():
-    assert job['runs-on'] == {'group':'kernel-release','labels':'ceralive-kernel-vm'}
-    assert job['environment'] == 'kernel-release'
+    assert job['runs-on'] == {'group':'kernel-release','labels':'ceralive-kernel-vm'}, (name, 'runner')
+    assert job.get('environment') == 'kernel-release', (name, 'environment')
     clauses = [part.strip() for part in job['if'].split('&&')]
     assert "github.event_name == 'workflow_dispatch'" in clauses, (name,'event_name')
     assert "github.ref == 'refs/heads/master'" in clauses, (name,'ref')
@@ -64,6 +67,8 @@ for name,job in vm_jobs.items():
                 assert not permits(*args, tests=result)
 for name in ('candidate','publish'):
     assert jobs[name]['env']['KERNEL_RELEASE_TAG'] == '${{ inputs.tag }}'
+    errors = list(floor_errors(name, jobs[name]))
+    assert not errors, (name, errors)
 assert jobs['publish']['concurrency'] == {'group':'ceralive-kernel-floor','cancel-in-progress':'false'}
 image = yaml.load((root/'.github/workflows/publish-release.yml').read_text(), Loader=yaml.BaseLoader)
 assert image['jobs']['publish']['concurrency'] == jobs['publish']['concurrency']
@@ -98,9 +103,11 @@ path = 'actions/runs/12345'
 run = dict(id=12345, path='.github/workflows/kernel-release.yml', event='workflow_dispatch',
            head_branch='master', head_sha=commit, conclusion='success', status='completed',
            run_attempt=1, repository={'full_name':'CERALIVE/image-building-pipeline'})
-tests = {'name':'tests', 'conclusion':'success'}
-build = {'name':'candidate', 'conclusion':'success'}
-responses = {path:run, path+'/attempts/1/jobs?per_page=100':{'jobs':[tests,build], 'total_count':2}}
+success = dict(run_id=12345, run_attempt=1, head_sha=commit, status='completed', conclusion='success')
+tests = success | {'name':'tests'}
+build = success | {'name':'candidate'}
+jobs_path = path+'/attempts/1/jobs?per_page=100'
+responses = {path:run, jobs_path:{'jobs':[tests,build], 'total_count':2}}
 workflow.api = responses.__getitem__
 workflow.verify_candidate('12345', commit)
 
@@ -110,7 +117,7 @@ def reject(reason):
     except workflow.KernelReleaseError as exc:
         assert reason in str(exc), (reason, exc)
     else:
-        raise AssertionError(f'accepted invalid candidate: {reason}')
+        raise AssertionError(f'accepted invalid candidate: {reason}: {responses[jobs_path]}')
 
 for field, wrong in dict(id=12346, path='.github/workflows/other.yml', head_sha='b'*40,
                          event='push', head_branch='other', conclusion='failure', run_attempt=2,
@@ -118,12 +125,31 @@ for field, wrong in dict(id=12346, path='.github/workflows/other.yml', head_sha=
     responses[path] = run | {field:wrong}
     reject(field)
 responses[path] = run
+def reject_jobs(rows, reason):
+    responses[jobs_path] = {'jobs':rows, 'total_count':len(rows)}
+    reject(reason)
+
 for job, other in ((tests, build), (build, tests)):
-    for bad in ([], [job, job], [job | {'conclusion':'failure'}], [job | {'conclusion':'skipped'}]):
-        responses[path+'/attempts/1/jobs?per_page=100'] = {'jobs':[other,*bad], 'total_count':1+len(bad)}
-        reject(job['name'])
-responses[path+'/attempts/1/jobs?per_page=100'] = {'jobs':[tests,build], 'total_count':3}
-reject('incomplete')
+    name = job['name']
+    reject_jobs([other], name)
+    reject_jobs([other, job, job], name)
+    for conclusion in ('failure', 'skipped', 'cancelled', 'neutral', ['success']):
+        reject_jobs([other, job | {'conclusion':conclusion}], name)
+    for altered in (name.upper(), name+' '):
+        reject_jobs([other, job | {'name':altered}], name)
+    for field, wrong in (('run_id', 12346), ('run_attempt', 2), ('head_sha', 'b'*40),
+                         ('status', 'in_progress'), ('run_id', 12345.0), ('run_attempt', True)):
+        reject_jobs([other, job | {field:wrong}], f'{name} job {field}')
+    for field in job:
+        partial = job.copy()
+        del partial[field]
+        reject_jobs([other, partial], 'malformed job' if field == 'name' else name)
+for malformed in (None, {'name':123}):
+    reject_jobs([tests, build, malformed], 'malformed job')
+for page in ({'jobs':[tests,build], 'total_count':3}, {'jobs':[tests,build], 'total_count':2.0},
+             {'jobs':[tests,build]}, {'total_count':2}, {'jobs':{}, 'total_count':0}):
+    responses[jobs_path] = page
+    reject('incomplete')
 PY
 ok 'candidate verification requires matching provenance and unique successful tests and candidate jobs'
 repo="${WORK}/repo"
@@ -183,9 +209,10 @@ if args[:1] == ['api']:
         sys.stdout.buffer.write(stream.getvalue())
     elif path.endswith('/actions/runs/12345/attempts/1/jobs?per_page=100'):
         if fault == 'jobs-api': sys.exit('candidate jobs API unavailable')
+        job = dict(run_id=12345, run_attempt=1, head_sha=commit, status='completed')
         print(json.dumps({'total_count':2, 'jobs':[
-            {'name':'tests','conclusion':'failure' if fault == 'failed-tests' else 'success'},
-            {'name':'candidate','conclusion':'success'}]}))
+            job | {'name':'tests','conclusion':'failure' if fault == 'failed-tests' else 'success'},
+            job | {'name':'candidate','conclusion':'success'}]}))
     elif '/actions/runs/' in path:
         current = path.endswith('/67890')
         if not current and fault == 'run-api': sys.exit('candidate run API unavailable')

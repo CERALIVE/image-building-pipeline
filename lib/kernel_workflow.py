@@ -125,7 +125,7 @@ def verify_candidate(run_id: str, commit: str) -> None:
         "head_branch": "master", "status": "completed",
     }
     for field, value in expected.items():
-        if candidate.get(field) != value:
+        if type(candidate.get(field)) is not type(value) or candidate[field] != value:
             raise KernelReleaseError(f"candidate run {run_id}: invalid {field}")
     repository = candidate.get("repository")
     if not isinstance(repository, dict) or repository.get("full_name") != REPOSITORY:
@@ -134,12 +134,19 @@ def verify_candidate(run_id: str, commit: str) -> None:
     # Bind the job evidence to the immutable first attempt, not a later rerun.
     page = api(f"{path}/attempts/1/jobs?per_page=100")
     jobs = page.get("jobs")
-    if not isinstance(jobs, list) or len(jobs) != page.get("total_count"):
+    if not isinstance(jobs, list) or type(page.get("total_count")) is not int or len(jobs) != page["total_count"]:
         raise KernelReleaseError(f"candidate run {run_id}: incomplete jobs response")
+    if any(not isinstance(job, dict) or not isinstance(job.get("name"), str) for job in jobs):
+        raise KernelReleaseError(f"candidate run {run_id}: malformed job")
+    evidence = {"run_id": int(run_id), "run_attempt": 1, "head_sha": commit, "status": "completed"}
     for name in ("tests", "candidate"):
-        results = [job["conclusion"] for job in jobs if job["name"] == name]
-        if results != ["success"]:
-            raise KernelReleaseError(f"candidate run {run_id}: expected one successful {name} job, got {results}")
+        matches = [job for job in jobs if job["name"] == name]
+        if len(matches) != 1 or matches[0].get("conclusion") != "success":
+            raise KernelReleaseError(f"candidate run {run_id}: expected one successful {name} job")
+        for field, value in evidence.items():
+            actual = matches[0].get(field)
+            if type(actual) is not type(value) or actual != value:
+                raise KernelReleaseError(f"candidate run {run_id}: invalid {name} job {field}")
 
 
 def main(argv: list[str]) -> int:

@@ -339,8 +339,9 @@ satisfy; the report attached to the Release is the receipt.
 Before either publication mode can write anything, `publish` checks the supplied
 `candidate_run_id` through GitHub. It must identify a successful first-attempt
 `kernel-release.yml` **workflow_dispatch** in this repository on `master` at
-this exact `GITHUB_SHA`. Both `tests` and `candidate` must have concluded
-`success` in that attempt. A missing or skipped job, mismatched run or API error
+this exact `GITHUB_SHA`. Exactly one `tests` job and one `candidate` job must
+each report `completed` and `success`, the candidate run ID, attempt 1 and
+that same commit. Missing job evidence, a mismatched run or an API error
 stops publication. A tag push cannot satisfy the master-only runner restriction.
 Every operation still requires master HEAD == the kernel tag commit. A rerun
 is refused; a new explicitly approved dispatch is a new authorization, not an
