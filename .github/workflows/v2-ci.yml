@@ -286,8 +286,11 @@ jobs:
         run: |
           set -euo pipefail
           source manifests/target-release.env
-          docker pull "debian:${RELEASE}"
-          container="$(docker create --network none "debian:${RELEASE}")"
+          # Pinned: an unpinned tag moved on 2026-12-19 and its apt broke kernel-stage-real. Bump deliberately.
+          image=debian:trixie@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2
+          [[ "$image" == "debian:${RELEASE}@"* ]]
+          docker pull "$image"
+          container="$(docker create --network none "$image")"
           trap 'docker rm "$container"' EXIT
           docker export "$container" >"$RUNNER_TEMP/kernel-stage-rootfs.tar"
 
