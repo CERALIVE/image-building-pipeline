@@ -256,6 +256,23 @@ for dimension in sha package version attempt corrupt control-package control-ver
   [[ ! -e "${STATE}" ]] && ok "${dimension}: no staging record or target writes" || bad "${dimension}: mutated"
 done
 
+# Exercise the installed slot-sync reader without a sibling mirror library.
+: >"${WORK}/empty-lib"
+printf 'slot_mirror_copy_verify() { return 42; }\n' >"${WORK}/failed-call"
+printf 'slot_mirror_copy_verify() { return 0; }\nreturn 42\n' >"${WORK}/failed-load"
+for failure in missing-lib empty-lib failed-load failed-call; do
+  stage_fixture_reset
+  rm -f "${CERALIVE_SYNC_RECEIPT_FILE}"
+  CERALIVE_SLOT_SYNC_LIB="${WORK}/payload/usr/libexec/ceralive/ceralive-slot-sync" \
+    CERALIVE_SLOT_MIRROR_LIB="${WORK}/${failure}" stage_run >"${WORK}/out" 2>&1
+  assert_eq "${failure}: staging aborts" 75 "$?"
+  grep -qxF 'rauc status mark-good other' "${FIXTURE}/events" \
+    && bad "${failure}: marked other good" || ok "${failure}: no mark-good"
+  [[ ! -e "${CERALIVE_SYNC_RECEIPT_FILE}" ]] \
+    && ok "${failure}: no receipt" || bad "${failure}: published receipt"
+  [[ ! -e "${FIXTURE}/installed" ]] && ok "${failure}: no install" || bad "${failure}: installed kernel"
+done
+
 # A killed attempt's dirty slot is always replaced, never resumed in place.
 stage_fixture_reset
 printf 'untrusted previous attempt\n' >"${CERALIVE_KERNEL_STAGE_TARGET}/leftover"
@@ -398,10 +415,11 @@ printf '{"status":"confirmed","attempt":"booted","kernel":{"package":"fixture"}}
 (
   # shellcheck source=mkosi/runtime/ceralive-slot-sync.sh
   source "${CERALIVE_SLOT_SYNC_LIB}"
+  require_slot_mirror || exit 1
   OTHER_SLOT_OBJECT='{"bootname":"B"}'
   mkdir -p "${SOURCE_MNT}" "${TARGET_MNT}"
   export RSYNC_BIN=/usr/bin/rsync
-  slot_mirror_copy_verify -a --checksum --delete
+  slot_mirror_copy_verify -a --checksum --delete || exit 1
   mirror_slot_overlay
 ) >"${WORK}/out" 2>&1
 assert_eq "verified mirror replaces invalid overlay" 0 "$?"

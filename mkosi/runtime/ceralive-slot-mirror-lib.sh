@@ -1,11 +1,28 @@
 #!/bin/bash
 # Copy/verify only. The caller owns mounts, locks, receipts and slot eligibility.
 
-dpkg_verify_filtered() {
-  local root="$1" out line path keep prune
-  out="$("${DPKG_BIN}" --root="${root}" --verify 2>&1)"
+dpkg_verify_filtered() (
+  local root="$1" out errors line path keep prune rc=0
+  local finding='^(missing|[?](M[?.5]|[?]5)[?]{6}) +(c )?/'
+  errors="$(mktemp)" || return 1
+  trap 'rm -f -- "${errors}"' EXIT
+  out="$(LC_ALL=C "${DPKG_BIN}" --root="${root}" --verify --verify-format=rpm 2>"${errors}")" || rc=$?
+  if [[ -s "${errors}" ]]; then
+    cat "${errors}" >&2
+    (( rc == 0 )) || return "${rc}"
+  fi
+  # dpkg(1): status 1 can mean a false check, but only file findings
+  # establish that verification ran. Validate before pruning any evidence.
+  case "${rc}" in
+    0) ;;
+    1) [[ -n "${out}" ]] || return 1 ;;
+    *) return "${rc}" ;;
+  esac
   while IFS= read -r line; do
     [[ -n "${line}" ]] || continue
+    if (( rc == 1 )) && [[ ! "${line}" =~ ${finding} ]]; then
+      return 1
+    fi
     path="${line##* }"
     keep=1
     if [[ -r "${PRUNE_PATHS_FILE}" ]]; then
@@ -16,9 +33,11 @@ dpkg_verify_filtered() {
         case "${path}" in ${prune}) keep=0; break ;; esac
       done <"${PRUNE_PATHS_FILE}"
     fi
-    [[ "${keep}" -eq 1 ]] && printf '%s\n' "${line}"
+    if [[ "${keep}" -eq 1 ]]; then
+      printf '%s\n' "${line}" || return 1
+    fi
   done <<<"${out}"
-}
+)
 
 slot_mirror_copy_verify() {
   local rc source_verify target_verify
@@ -31,7 +50,7 @@ slot_mirror_copy_verify() {
   WORKER_PID=""
   [[ "${rc}" -eq 0 ]] || die "rsync mirror failed (rc=${rc})"
   "${SYNC_BIN}" || die "mirror sync failed"
-  source_verify="$(dpkg_verify_filtered "${SOURCE_MNT}" | sort)"
-  target_verify="$(dpkg_verify_filtered "${TARGET_MNT}" | sort)"
+  source_verify="$(dpkg_verify_filtered "${SOURCE_MNT}" | sort)" || die "dpkg --verify failed on source (rc=$?)"
+  target_verify="$(dpkg_verify_filtered "${TARGET_MNT}" | sort)" || die "dpkg --verify failed on target (rc=$?)"
   [[ "${source_verify}" == "${target_verify}" ]] || die "dpkg --verify mismatch between source and target"
 }

@@ -8,7 +8,10 @@ set -uo pipefail
 # Reuse slot-sync's exact six gates, identity readers and COPY/VERIFY library.
 # Sourcing does not run its CLI or acquire either lock.
 # shellcheck source=mkosi/runtime/ceralive-slot-sync.sh
-source "${CERALIVE_SLOT_SYNC_LIB:-/usr/libexec/ceralive/ceralive-slot-sync}"
+source "${CERALIVE_SLOT_SYNC_LIB:-/usr/libexec/ceralive/ceralive-slot-sync}" || {
+  printf 'cannot load slot-sync library\n' >&2
+  exit 75
+}
 # shellcheck source=mkosi/runtime/ceralive-kernel-state-lib.sh
 source "${CERALIVE_KERNEL_STATE_LIB:-/usr/lib/ceralive/ceralive-kernel-state-lib.sh}"
 # shellcheck source=lib/shared/slot-reserve.sh
@@ -325,6 +328,7 @@ stage_main() {
   [[ "$(kernel_json_field "${HEALTHY_STATE_FILE}" slot)" == "${BOOTED_NAME}" ||
      "$(kernel_json_field "${HEALTHY_STATE_FILE}" slot)" == "${BOOTED_SLOT}" ]] || die healthy_slot_mismatch
   capture_base_identity || { log booted_rauc_byte_identity_unavailable; die kernel_identity_mismatch; }
+  require_slot_mirror || die "slot mirror unavailable"
 
   mkdir -p "${UPDATE_STATE_DIR}" || die state_directory_failed
   STATE_TIMESTAMPS=()
@@ -352,7 +356,8 @@ stage_main() {
   SOURCE_MOUNTED=1
   slot_mirror_copy_verify -aHAXS --checksum --numeric-ids --delete \
     --include=/dev/ --include=/dev/null --include=/dev/zero --include=/dev/console \
-    --include=/dev/tty --include=/dev/random --include=/dev/urandom "--exclude-from=${EXCLUDE_FILE}"
+    --include=/dev/tty --include=/dev/random --include=/dev/urandom "--exclude-from=${EXCLUDE_FILE}" \
+    || die "slot mirror failed (rc=$?)"
   read -r available block_size total free < <(stat -f -c '%a %S %c %d' "${TARGET_MNT}")
   for required in "${available}" "${block_size}" "${total}" "${free}"; do
     [[ "${required}" =~ ^[0-9]{1,15}$ ]] || die capacity_unknown
