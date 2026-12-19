@@ -66,6 +66,8 @@ tests/kernel-state-machine.bats	bats	unit	default-bats	kernel activation and hea
 tests/hdmirx-edid-contract.bats	bats	unit	default-bats	HDMI-RX EDID install/enable wiring, unit ordering, per-profile blob hashes, runtime profile resolution + fallback, negative conformance fixtures
 tests/journal-diagnosability.bats	bats	unit	default-bats	journald retention budget, validated persistent machine-id, one-time journal-dir migration
 tests/variant-contract.bats	bats	unit	default-bats	family variants, kernel-source pins, production-baseline byte parity
+tests/affected-tests.bats	bats	unit	default-bats	offline affected-test selector contracts on synthetic trees
+tests/affected_tests_test.py	tool	unit	invoked-by-suite	driven by affected-tests.bats; standalone --replay additionally needs local PR 354 objects
 tests/bootloader-variant.bats	bats	unit	default-bats	per-variant U-Boot selection, committed blob-identity map, readback verification and unmapped-tuple refusal
 tests/rk3588-ab-contract.bats	bats	integration	default-bats	real RK3588 A/B disk geometry and preflash gate, no hardware
 tests/bench-partlabels.bats	bats	unit	default-bats	opt-in bench PARTLABEL overlay and its production no-op
