@@ -71,6 +71,10 @@ case "$*" in
     slot="$(sed -n 's/rauc.slot=//p' "$FIXTURE/cmdline")"
     printf 'mark-good %s\n' "$slot" >>"$FIXTURE/calls"
     "$BOOT_STATE_BIN" set-state "$slot" good || exit
+    if [[ "${CRASH_BOUNDARY:-}" == damage-before-confirmation ]]; then
+      printf '\0' >>"$FIXTURE/state/kernel-state.json"
+      cp "$FIXTURE/state/kernel-state.json" "$FIXTURE/damaged"
+    fi
     [[ "${CRASH_BOUNDARY:-}" != after-mark-good-before-marker ]] || { kill -KILL "$PPID"; exit 99; } ;;
   *) exit 90 ;;
 esac
@@ -99,6 +103,10 @@ case "${CRASH_BOUNDARY:-}:$1" in
     grep -q '"state":"succeeded"' "$FIXTURE/state/kernel-state.json" && { kill -KILL "$PPID"; exit 99; } ;;
   after-terminal-rolled-back:*/state)
     grep -q '"state":"rolled_back"' "$FIXTURE/state/kernel-state.json" && { kill -KILL "$PPID"; exit 99; } ;;
+  stale-confirmation:*/state)
+    if jq -e '.status=="confirmed"' "$FIXTURE/state/slot-overlay-B.json" >/dev/null; then
+      cp "$FIXTURE/pending" "$FIXTURE/state/slot-overlay-B.json"
+    fi ;;
 esac
 exec "$REAL_SYNC" "$@"
 SH
@@ -155,6 +163,113 @@ assert_state() {
   snapshot succeeded
 }
 
+damaged_record() {
+  local file="$FIXTURE/state/$1.json"
+  jq '[.kernel]' "$FIXTURE/state/slot-overlay-B.json" >"$FIXTURE/state/kernel-quarantine.json"
+  truncate -s -1 "$file"
+  printf '\0' >>"$file"
+  cp -r "$FIXTURE/state" "$FIXTURE/before"
+  run bash "$HEALTH_SCRIPT"
+  echo "$1: healthcheck=$status"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"invalid kernel state"* || "$output" == *"kernel identity or reconciliation failed"* ]]
+  [ ! -s "$FIXTURE/calls" ]
+  diff -qr "$FIXTURE/before" "$FIXTURE/state"
+}
+
+@test "NUL in staged journal prevents mark-good" { damaged_record kernel-state; }
+@test "NUL in pending overlay prevents mark-good" { damaged_record slot-overlay-B; }
+@test "NUL in quarantine prevents mark-good" { damaged_record kernel-quarantine; }
+
+@test "damage between health admission and journal edit is not overwritten" {
+  bash "$ACTIVATE_SCRIPT" --arm
+  bash "$ACTIVATE_SCRIPT" --now
+  boot_target
+  run env CRASH_BOUNDARY=damage-before-confirmation bash "$HEALTH_SCRIPT"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"kernel confirmation persistence failed"* ]]
+  cmp "$FIXTURE/damaged" "$FIXTURE/state/kernel-state.json"
+  jq -e '.status=="pending"' "$FIXTURE/state/slot-overlay-B.json"
+}
+
+@test "quarantine validates every identity and keeps whitespace inside values significant" {
+  local file="$FIXTURE/state/kernel-quarantine.json"
+  for mutation in 'del(.version)' '.extra=1' '.package |= .+" "' '.deb_sha256="short"'; do
+    jq -S "[.kernel, (.kernel | $mutation)]" "$FIXTURE/state/slot-overlay-B.json" >"$file"
+    run bash "$ACTIVATE_SCRIPT" --arm
+    [ "$status" -eq 1 ]
+    [ ! -e "$FIXTURE/state/activation-armed" ]
+  done
+  jq -S '[.kernel, (.kernel | .version="7.2.0-ceralive1")]' "$FIXTURE/state/slot-overlay-B.json" >"$file"
+  bash "$ACTIVATE_SCRIPT" --arm
+  assert_state armed
+}
+
+@test "non-JSON control bytes cannot act as journal whitespace" {
+  local file="$FIXTURE/state/kernel-state.json"
+  for byte in 001 013 014 036 177; do
+    write_state staged
+    printf '%b' "\\0$byte" >>"$file"
+    run bash "$ACTIVATE_SCRIPT" --arm
+    [ "$status" -eq 1 ]
+    [ ! -e "$FIXTURE/state/activation-armed" ]
+  done
+}
+
+@test "stale overlay read-back fails confirmation and a healthy retry finishes it" {
+  bash "$ACTIVATE_SCRIPT" --arm
+  bash "$ACTIVATE_SCRIPT" --now
+  boot_target
+  cp "$FIXTURE/state/slot-overlay-B.json" "$FIXTURE/pending"
+  CRASH_BOUNDARY=stale-confirmation run bash "$HEALTH_SCRIPT"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"kernel confirmation persistence failed"* ]]
+  cmp "$FIXTURE/pending" "$FIXTURE/state/slot-overlay-B.json"
+  bash "$HEALTH_SCRIPT"
+  jq -e '.status=="confirmed"' "$FIXTURE/state/slot-overlay-B.json"
+  [ "$(grep -c 'mark-good B' "$FIXTURE/calls")" -eq 1 ]
+}
+
+next_stage() (
+  umask 022
+  local previous="$FIXTURE/state" WORK="$FIXTURE/next" REPO="$ROOT"
+  PATH="${PATH#"$FIXTURE/bin:"}"
+  source "$ROOT/tests/lib/kernel-stage-fixture.sh"
+  stage_fixture_init || exit 1
+  stage_fixture_reset
+  stage_fixture_boot_b
+  cp "$previous"/{kernel-state,slot-overlay-B}.json "$FIXTURE/state/"
+  stage_run || exit $?
+  jq -e '.state=="staged" and .target_slot=="A"' "$FIXTURE/state/kernel-state.json"
+)
+
+confirm_layout() {
+  local overlay="$FIXTURE/state/slot-overlay-B.json"
+  cp "$overlay" "$FIXTURE/input"
+  case "$1" in
+    compact) jq -c . "$FIXTURE/input" >"$overlay" ;;
+    multiline) sed 's/"status":/"status":\n/' "$FIXTURE/input" >"$overlay" ;;
+    indented) jq --indent 4 . "$FIXTURE/input" >"$overlay" ;;
+    reordered) jq -S . "$FIXTURE/input" >"$overlay" ;;
+  esac
+  jq -es '.[0]==.[1] and .[1].status=="pending"' "$FIXTURE/input" "$overlay"
+  bash "$ACTIVATE_SCRIPT" --arm
+  bash "$ACTIVATE_SCRIPT" --now
+  boot_target
+  bash "$HEALTH_SCRIPT"
+  bash "$HEALTH_SCRIPT"
+  assert_state succeeded
+  run next_stage
+  echo "$1: overlay=$(jq -r .status "$overlay") next=$status $output"
+  [ "$status" -eq 0 ]
+  jq -es '(.[0] | .status="confirmed")==.[1]' "$FIXTURE/input" "$overlay"
+}
+
+@test "compact overlay confirms and permits the next update" { confirm_layout compact; }
+@test "multiline overlay confirms and permits the next update" { confirm_layout multiline; }
+@test "indented overlay confirms and permits the next update" { confirm_layout indented; }
+@test "reordered overlay confirms and permits the next update" { confirm_layout reordered; }
+
 @test "disarm preserves staged overlay and allows a later rearm" {
   bash "$ACTIVATE_SCRIPT" --arm
   run bash "$ACTIVATE_SCRIPT" --disarm
@@ -203,6 +318,7 @@ assert_state() {
     '.kernel.package = "linux-image-7.3.0-ceralive-rk3588"' \
     '.kernel.version = "7.2.0-ceralive3"' \
     '.kernel.deb_sha256 = ("b" * 64)' \
+    'del(.reason)' \
     '.status = "invalid"'; do
     jq "$mutation" "$FIXTURE/valid-overlay" >"$FIXTURE/state/slot-overlay-B.json"
     run bash "$ACTIVATE_SCRIPT" --arm

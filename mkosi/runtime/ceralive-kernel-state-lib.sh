@@ -1,11 +1,22 @@
 #!/bin/bash
 # allow: SIZE_OK - one module owns validation, durable writes and recovery transitions for kernel state and overlays.
 # Shared durable writer for kernel state and per-slot overlays (schema 1).
-# Values read by kernel_json_field are image-owned flat strings, never eval'd.
+# Map forbidden bytes to one error byte before Bash can discard NUL. The sentinel retains
+# every trailing newline for byte-exact write verification. Only JSON whitespace
+# is allowed among control bytes. Return 2 for storage damage, not a schema error.
+kernel_read_document() {
+  local LC_ALL=C bytes
+  [[ -f "$1" && ! -L "$1" && -r "$1" ]] || return 1
+  bytes="$(LC_ALL=C tr '\000-\010\013\014\016-\037\177' '\001' <"$1" && printf .)" || return 2
+  bytes="${bytes%.}"
+  [[ "${bytes}" != *$'\001'* ]] || return 2
+  kernel_json_valid "${bytes}" || return 1
+  printf -v "$2" '%s' "${bytes}"
+}
+
 kernel_json_field() {
   local record
-  [[ -f "$1" && ! -L "$1" && -r "$1" ]] || return 1
-  record="$(<"$1")" && kernel_json_valid "${record}" && kernel_json_string "${record}" "$2"
+  kernel_read_document "$1" record && kernel_json_string "${record}" "$2"
 }
 
 kernel_json_string() {
@@ -44,14 +55,19 @@ kernel_reason_json() {
 }
 
 kernel_atomic_write() {
-  local file="$1" tmp
+  local file="$1" tmp persisted
+  kernel_json_valid "$2" || return 1
   tmp="$(mktemp "${file}.tmp.XXXXXX")" || return 1
   (umask 077; printf '%s\n' "$2" >"${tmp}") || return 1
   # -T: a directory at the record path is an error, never a destination to move into.
   if "${SYNC_BIN:-sync}" "${tmp}" &&
     mv -f -T -- "${tmp}" "${file}" &&
     "${SYNC_BIN:-sync}" "$(dirname "${file}")"; then
-    return 0
+    if kernel_read_document "${file}" persisted && [[ "${persisted}" == "$2"$'\n' ]]; then
+      return 0
+    fi
+    printf 'kernel state read-back failed: %s\n' "${file}" >&2
+    return 1
   fi
   rm -f -- "${tmp}"
   return 1
@@ -91,16 +107,37 @@ kernel_json_read_object() {
   done <<<"${members}"
 }
 
+# Replace only existing top-level members of a schema-checked snapshot.
+kernel_json_edit() {
+  local -A object=()
+  local current key result=''
+  # Health checks can take time. Do not replace a changed or damaged snapshot.
+  kernel_read_document "$1" current && [[ "${current}" == "$2" ]] || return 1
+  kernel_json_read_object "${current}" object "$3" || return 1
+  shift 3
+  while (($#)); do
+    [[ $# -ge 2 && -v "object[$1]" ]] || return 1
+    object[$1]="$2"
+    shift 2
+  done
+  for key in "${!object[@]}"; do
+    result+="${result:+,}\"${key}\":${object[${key}]}"
+  done
+  printf '{%s}' "${result}"
+}
+
+kernel_journal_keys='schema attempt package version deb_sha256 target_slot booted_slot_at_stage boot_id_at_activation state reason timestamps acknowledged'
+kernel_overlay_keys='status attempt kernel base_bundle_identity reason'
+
 kernel_load_state() {
   KERNEL_STATE_FILE="$1/kernel-state.json"
   KERNEL_STATE="" KERNEL_RECORD=""
+  kernel_load_quarantine "$1/kernel-quarantine.json" || return 1
   [[ -e "${KERNEL_STATE_FILE}" || -L "${KERNEL_STATE_FILE}" ]] || return 0
-  [[ -f "${KERNEL_STATE_FILE}" && ! -L "${KERNEL_STATE_FILE}" ]] || return 1
-  KERNEL_RECORD="$(<"${KERNEL_STATE_FILE}")" || return 1
+  kernel_read_document "${KERNEL_STATE_FILE}" KERNEL_RECORD || return 1
   local key value
   local -A journal=() stamps=()
-  kernel_json_read_object "${KERNEL_RECORD}" journal \
-    'schema attempt package version deb_sha256 target_slot booted_slot_at_stage boot_id_at_activation state reason timestamps acknowledged' || return 1
+  kernel_json_read_object "${KERNEL_RECORD}" journal "${kernel_journal_keys}" || return 1
   [[ "${journal[schema]:-}" == 1 && "${journal[acknowledged]-true}" =~ ^(true|false)$ ]] || return 1
   KERNEL_STATE="$(kernel_json_unquote "${journal[state]:-}")" &&
     KERNEL_ATTEMPT="$(kernel_json_unquote "${journal[attempt]:-}")" &&
@@ -153,33 +190,35 @@ kernel_transition() {
     [[ "${stamps}" =~ ^\{[[:space:]]*$ ]] || stamps+=,
     stamps+="\"${next}\":\"${now}\"}"
   fi
-  record="${KERNEL_RECORD/"${KERNEL_TIMESTAMPS}"/"${stamps}"}"
-  # Match the whole validated document: whitespace around a colon can include newlines.
-  record="$(printf '%s' "${record}" | sed -zE \
-    -e "s/(\"state\"[[:space:]]*:[[:space:]]*)\"[^\"]*\"/\\1\"${next}\"/" \
-    -e "s/(\"reason\"[[:space:]]*:[[:space:]]*)(null|\"[^\"]*\")/\\1${reason}/")" || return 1
   if [[ -n "${boot}" ]]; then
     kernel_uuid_valid "${boot}" || return 1
-    record="$(printf '%s' "${record}" | sed -zE "s/(\"boot_id_at_activation\"[[:space:]]*:[[:space:]]*)(null|\"[^\"]*\")/\\1\"${boot}\"/")" || return 1
+    boot="\"${boot}\""
+  else
+    boot=null
   fi
+  record="$(kernel_json_edit "${KERNEL_STATE_FILE}" "${KERNEL_RECORD}" "${kernel_journal_keys}" state "\"${next}\"" \
+    reason "${reason}" timestamps "${stamps}" boot_id_at_activation "${boot}")" || return 1
   kernel_atomic_write "${KERNEL_STATE_FILE}" "${record}" || return 1
   kernel_load_state "$(dirname "${KERNEL_STATE_FILE}")" &&
-    [[ "${KERNEL_STATE}" == "${next}" && "${KERNEL_RECORD}" == "${record}" ]]
+    [[ "${KERNEL_STATE}" == "${next}" && "${KERNEL_RECORD}" == "${record}"$'\n' ]]
 }
 
-# kernel_overlay_valid <file> <status> — a complete pending/confirmed overlay with that
-# status: the only kind of record that may vouch for a slot's bytes. Sets
-# KERNEL_OVERLAY_RECORD and KERNEL_OVERLAY_KERNEL for the caller.
-kernel_overlay_valid() {
-  local file="$1" status="$2" record key reason
+# An invalidation carries an attempt but never vouches for the slot's bytes.
+kernel_load_overlay() {
+  local file="$1" record key reason
   local -A overlay=() base=() kernel=()
   KERNEL_OVERLAY_RECORD="" KERNEL_OVERLAY_KERNEL=""
-  [[ -f "${file}" && ! -L "${file}" && -r "${file}" ]] || return 1
-  record="$(<"${file}")" || return 1
-  kernel_json_read_object "${record}" overlay 'status attempt kernel base_bundle_identity reason' || return 1
-  [[ "${overlay[status]:-}" == "\"${status}\"" ]] &&
-    kernel_uuid_valid "$(kernel_json_unquote "${overlay[attempt]:-}")" || return 1
-  if [[ "${overlay[reason]-null}" != null ]]; then
+  kernel_read_document "${file}" record || return $?
+  kernel_json_read_object "${record}" overlay "${kernel_overlay_keys}" || return 1
+  KERNEL_OVERLAY_STATUS="$(kernel_json_unquote "${overlay[status]:-}")" &&
+    KERNEL_OVERLAY_ATTEMPT="$(kernel_json_unquote "${overlay[attempt]:-}")" &&
+    kernel_uuid_valid "${KERNEL_OVERLAY_ATTEMPT}" || return 1
+  case "${KERNEL_OVERLAY_STATUS}" in
+    invalid) [[ "${#overlay[@]}" == 3 && "${overlay[reason]:-}" == '"kernel_staging"' ]]; return $? ;;
+    pending|confirmed) [[ "${#overlay[@]}" == 5 ]] || return 1 ;;
+    *) return 1 ;;
+  esac
+  if [[ "${overlay[reason]}" != null ]]; then
     reason="$(kernel_json_unquote "${overlay[reason]}")" && [[ "${reason}" =~ ^[a-z][a-z0-9_]*$ ]] || return 1
   fi
   kernel_json_read_object "${overlay[base_bundle_identity]:-}" base 'slot bundleHash checksum installedAt installedCount' &&
@@ -197,52 +236,62 @@ kernel_overlay_valid() {
   KERNEL_OVERLAY_RECORD="${record}" KERNEL_OVERLAY_KERNEL="${overlay[kernel]}"
 }
 
+kernel_overlay_valid() {
+  kernel_load_overlay "$1" && [[ "${KERNEL_OVERLAY_STATUS}" == "$2" ]]
+}
+
 # kernel_overlay_matches <file> <status> — a valid overlay bound to the loaded attempt.
 kernel_overlay_matches() {
   kernel_overlay_valid "$1" "$2" || return 1
-  [[ "$(kernel_json_string "${KERNEL_OVERLAY_RECORD}" attempt)" == "${KERNEL_ATTEMPT}" &&
+  [[ "${KERNEL_OVERLAY_ATTEMPT}" == "${KERNEL_ATTEMPT}" &&
      "$(kernel_json_string "${KERNEL_OVERLAY_KERNEL}" package)" == "${KERNEL_PACKAGE}" &&
      "$(kernel_json_string "${KERNEL_OVERLAY_KERNEL}" version)" == "${KERNEL_VERSION}" &&
      "$(kernel_json_string "${KERNEL_OVERLAY_KERNEL}" deb_sha256)" == "${KERNEL_SHA}" ]]
 }
 
-kernel_reconcile_terminal() {
-  local dir file record entry item remainder found=0
+# Each quarantine entry is flat and its three values cannot contain braces.
+# Consume the entire validated array, never strip whitespace from string values.
+kernel_load_quarantine() {
+  local record rest item package version sha
+  local first='^[[:space:]]*\[[[:space:]]*(.*)\][[:space:]]*$'
+  local element='^(\{[^{}]*\})[[:space:]]*(,[[:space:]]*)?(.*)$'
   local -A identity=()
+  KERNEL_QUARANTINE=''
+  [[ -e "$1" || -L "$1" ]] || return 0
+  kernel_read_document "$1" record && [[ "${record}" =~ ${first} ]] || return 1
+  rest="${BASH_REMATCH[1]}"
+  while [[ -n "${rest}" ]]; do
+    [[ "${rest}" =~ ${element} ]] || return 1
+    item="${BASH_REMATCH[1]}" rest="${BASH_REMATCH[3]}"
+    kernel_json_read_object "${item}" identity 'package version deb_sha256' || return 1
+    package="$(kernel_json_unquote "${identity[package]:-}")" &&
+      version="$(kernel_json_unquote "${identity[version]:-}")" &&
+      sha="$(kernel_json_unquote "${identity[deb_sha256]:-}")" || return 1
+    [[ "${version}" =~ ^[0-9]+[.][0-9]+[.][0-9]+-ceralive[0-9]+$ &&
+       "${package}" == "linux-image-${version%%-ceralive*}-ceralive-rk3588" &&
+       "${sha}" =~ ^[a-f0-9]{64}$ ]] || return 1
+    KERNEL_QUARANTINE+="${KERNEL_QUARANTINE:+,}{\"package\":\"${package}\",\"version\":\"${version}\",\"deb_sha256\":\"${sha}\"}"
+  done
+}
+
+kernel_reconcile_terminal() {
+  local dir file record entry
   dir="$(dirname "${KERNEL_STATE_FILE}")"
   case "${KERNEL_STATE}" in
     succeeded)
       file="${dir}/slot-overlay-${KERNEL_TARGET}.json"
       # A later verified mirror or full install may have retired this overlay.
-      [[ -e "${file}" ]] || return 0
-      kernel_overlay_matches "${file}" confirmed && return 0
-      kernel_overlay_matches "${file}" pending || return 0
-      record="$(sed -E 's/("status"[[:space:]]*:[[:space:]]*)"pending"/\1"confirmed"/' "${file}")"
-      kernel_atomic_write "${file}" "${record}" ;;
+      [[ -e "${file}" || -L "${file}" ]] || return 0
+      kernel_overlay_valid "${file}" confirmed && return 0
+      kernel_overlay_matches "${file}" pending || return 1
+      record="$(kernel_json_edit "${file}" "${KERNEL_OVERLAY_RECORD}" "${kernel_overlay_keys}" status '"confirmed"')" || return 1
+      kernel_atomic_write "${file}" "${record}" && kernel_overlay_matches "${file}" confirmed ;;
     rolled_back)
       file="${dir}/kernel-quarantine.json"
-      record='[]'
-      [[ ! -e "${file}" ]] || record="$(<"${file}")"
-      kernel_json_valid "${record}" && [[ "${record}" =~ ^[[:space:]]*\[ ]] || return 1
+      kernel_load_quarantine "${file}" || return 1
       entry="$(printf '{"package":"%s","version":"%s","deb_sha256":"%s"}' "${KERNEL_PACKAGE}" "${KERNEL_VERSION}" "${KERNEL_SHA}")"
-      record="$(printf '%s' "${record}" | tr -d '[:space:]')"
-      remainder="$(printf '%s' "${record}" | sed -E 's/\{[^{}]*\}//g')"
-      [[ "${remainder}" =~ ^\[,*\]$ ]] || return 1
-      while IFS= read -r item; do
-        kernel_json_read_object "${item}" identity 'package version deb_sha256' || return 1
-        [[ "$(kernel_json_unquote "${identity[package]:-}")" =~ ^linux-image-[0-9]+[.][0-9]+[.][0-9]+-ceralive-rk3588$ &&
-           "$(kernel_json_unquote "${identity[version]:-}")" =~ ^[0-9]+[.][0-9]+[.][0-9]+-ceralive[0-9]+$ &&
-           "$(kernel_json_unquote "${identity[deb_sha256]:-}")" =~ ^[a-f0-9]{64}$ ]] || return 1
-        if [[ "${identity[package]}" == "\"${KERNEL_PACKAGE}\"" &&
-              "${identity[version]}" == "\"${KERNEL_VERSION}\"" &&
-              "${identity[deb_sha256]}" == "\"${KERNEL_SHA}\"" ]]; then
-          found=1
-        fi
-      done < <(printf '%s' "${record}" | grep -oE '\{[^{}]*\}')
-      [[ "${found}" == 0 ]] || return 0
-      record="${record%]}"
-      [[ "${record}" == '[' ]] || record+=,
-      kernel_atomic_write "${file}" "${record}${entry}]" ;;
+      [[ "${KERNEL_QUARANTINE}" != *"${entry}"* ]] || return 0
+      kernel_atomic_write "${file}" "[${KERNEL_QUARANTINE}${KERNEL_QUARANTINE:+,}${entry}]" ;;
   esac
 }
 
@@ -261,7 +310,10 @@ kernel_reconcile_boot() {
   KERNEL_CONFIRM_PENDING=0
   case "${KERNEL_STATE}" in
     succeeded|rolled_back) kernel_reconcile_terminal; return $? ;;
-    activating|activated) ;;
+    staged|armed|activating|activated)
+      overlay="$(dirname "${KERNEL_STATE_FILE}")/slot-overlay-${KERNEL_TARGET}.json"
+      kernel_overlay_matches "${overlay}" pending || return 1
+      [[ "${KERNEL_STATE}" == activating || "${KERNEL_STATE}" == activated ]] || return 0 ;;
     *) return 0 ;;
   esac
   primary="$("${BOOT_STATE_BIN:-ceralive-boot-state}" get-primary)" || return 1
@@ -276,8 +328,6 @@ kernel_reconcile_boot() {
     return $?
   fi
   if [[ "${slot}" == "${KERNEL_TARGET}" ]]; then
-    overlay="$(dirname "${KERNEL_STATE_FILE}")/slot-overlay-${KERNEL_TARGET}.json"
-    kernel_overlay_matches "${overlay}" pending || return 1
     KERNEL_CONFIRM_PENDING=1
   else
     state="$("${BOOT_STATE_BIN:-ceralive-boot-state}" get-state "${KERNEL_TARGET}")" || return 1

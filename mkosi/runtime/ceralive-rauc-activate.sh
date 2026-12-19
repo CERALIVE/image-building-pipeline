@@ -103,7 +103,8 @@ case "${KERNEL_STATE}" in
     kernel_pending=1 ;;
   staging|activating|activated) die 'kernel transaction is not ready for activation' ;;
 esac
-if [[ "${kernel_pending}" == 0 && -e "${STATE_DIR}/slot-overlay-${bootnames[$other_idx]}.json" ]]; then
+other_overlay="${STATE_DIR}/slot-overlay-${bootnames[$other_idx]}.json"
+if [[ "${kernel_pending}" == 0 && ( -e "${other_overlay}" || -L "${other_overlay}" ) ]]; then
   die 'other slot has no staged kernel identity'
 fi
 

@@ -975,6 +975,12 @@ out="$(run_run 2>&1)"; rc=$?
 assert_eq "upgraded booted slot mirror succeeds" 0 "${rc}"
 cmp -s "${CERALIVE_UPDATE_STATE_DIR}/slot-overlay-A.json" "${CERALIVE_UPDATE_STATE_DIR}/slot-overlay-B.json" \
   && ok 'verified mirror copies upgraded booted overlay bytes' || bad 'mirror overlay differs'
+reset_happy_fixtures
+printf '\0' >>"${CERALIVE_UPDATE_STATE_DIR}/slot-overlay-A.json"
+out="$(run_run 2>&1)"; rc=$?
+assert_eq "damaged booted overlay aborts mirror" 1 "${rc}"
+[[ "${out}" == *"invalid booted kernel overlay"* ]] && ! grep -Fq 'mark-good' "${RAUC_CALLS}" \
+  && ok 'damaged identity never certifies OTHER' || bad "damaged identity mirror: ${out}"
 rm "${CERALIVE_UPDATE_STATE_DIR}"/slot-overlay-{A,B}.json
 
 # Both writers use the same connectivity admission; exercise their actual
@@ -1273,7 +1279,8 @@ as_root() {
   if [[ "$(id -u)" == "0" ]]; then "$@"; else sudo -n "$@"; fi
 }
 
-if real_slot_sync_available; then
+# Explicit skip must not even probe sudo. Unset retains automatic detection.
+if [[ "${CERALIVE_RUN_REAL_SLOT_SYNC_CONTRACT:-}" != skip ]] && real_slot_sync_available; then
   PRIV_WORK="${WORK}/priv"
   mkdir -p "${PRIV_WORK}"
   loop_dev=""

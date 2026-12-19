@@ -151,10 +151,10 @@ export CERALIVE_KERNEL_STAGE_PIN_FILE="$ROOT/manifests/first-party-deb-versions.
 version="$(awk -F= '$1 == "ceralive-device[arm64]" {print $2}' "$CERALIVE_KERNEL_STAGE_PIN_FILE")"
 export KERNEL_STAGE_MIN_CERAUI="$version"
 mkdir -p "$WORK/root/usr/bin"
-printf '#!/bin/bash\nBOOT_STATE_RECORD_VERSION=2\n' >"$WORK/root/usr/bin/ceralive-boot-state"
-printf '#!/bin/bash\nreadonly KERNEL_STAGE_RECOVER_CONTRACT_VERSION=2\n' \
-  >"$WORK/root/usr/lib/ceralive/ceralive-kernel-stage"
-chmod 0755 "$WORK/root/usr/bin/ceralive-boot-state" "$WORK/root/usr/lib/ceralive/ceralive-kernel-stage"
+adapter="$WORK/root/usr/bin/ceralive-boot-state"
+stager="$WORK/root/usr/lib/ceralive/ceralive-kernel-stage"
+install -m 0755 "$ROOT/mkosi/platform/boot/ceralive-boot-state.sh" "$adapter"
+install -m 0755 "$ROOT/mkosi/runtime/ceralive-kernel-stage.sh" "$stager"
 capability_has_recover() {
   jq -e '.features | index("kernel-stage-recover") != null' "$WORK/root/usr/lib/ceralive/update-capabilities.json" >/dev/null
 }
@@ -165,6 +165,14 @@ if capability_has_recover; then bad 'recover advertised without a CeraUI minimum
 export KERNEL_STAGE_RECOVER_MIN_CERAUI="$version"
 check emit
 check capability_has_recover
+for script in "$adapter" "$stager"; do
+  cp "$script" "$WORK/original"
+  sed -i 's/_VERSION=2$/_VERSION=1/' "$script"
+  check emit
+  check capability_has_kernel
+  if capability_has_recover; then bad "changed $script advertised recovery"; else ok "changed $script disables recovery"; fi
+  mv "$WORK/original" "$script"
+done
 mv "$helper" "$WORK/healthy-state-lib"
 check emit
 if jq -e '.features | (index("kernel-apt-stage") == null) and (index("kernel-stage-recover") == null)' \
@@ -189,13 +197,12 @@ export KERNEL_STAGE_RECOVER_MIN_CERAUI="$version"
 printf '#!/bin/bash\n# legacy text-record adapter\n' >"$WORK/root/usr/bin/ceralive-boot-state"
 check emit
 if capability_has_recover; then bad 'recover advertised over a legacy selector'; else ok 'legacy selector keeps recover OFF'; fi
-printf '#!/bin/bash\nBOOT_STATE_RECORD_VERSION=2\n' >"$WORK/root/usr/bin/ceralive-boot-state"
+install -m 0755 "$ROOT/mkosi/platform/boot/ceralive-boot-state.sh" "$adapter"
 printf '#!/bin/bash\n# ceralive-kernel-stage-recover: exit 0 only once the record is settled.\n' \
   >"$WORK/root/usr/lib/ceralive/ceralive-kernel-stage"
 check emit
 if capability_has_recover; then bad 'recover advertised without the v2 stager'; else ok 'pre-v2 stager keeps recover OFF'; fi
-printf '#!/bin/bash\nreadonly KERNEL_STAGE_RECOVER_CONTRACT_VERSION=2\n' \
-  >"$WORK/root/usr/lib/ceralive/ceralive-kernel-stage"
+install -m 0755 "$ROOT/mkosi/runtime/ceralive-kernel-stage.sh" "$stager"
 export KERNEL_STAGE_MIN_CERAUI=""
 check emit
 if capability_has_recover; then bad 'recover advertised without kernel staging'; else ok 'no kernel staging, no recover'; fi

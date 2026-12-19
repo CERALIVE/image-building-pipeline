@@ -639,7 +639,9 @@ for point in before_staging before_mark_bad after_mark_bad index_retired after_i
       crash=before_mark_bad; want_snapshot='staging/absent/listed'; rm -f "${OVERLAY}" ;;
     legacy_mid|orphan_dirty_intent) crash=during_mirror ;;
     staged_*) crash=after_staged; want_snapshot='staged/pending/unlisted'; cut_reason=kernel_staging_failed ;;
-    *) crash=before_staged; want_snapshot='staging/pending/unlisted' ;;
+    corrupt_state|nested_terminal|missing_state|corrupt_stamps|legacy_staging|corrupt_intent|contradictory_intent|\
+    swapped_identity|failed_mark_bad|exhausted_listed|sole_admitted|unreadable_record|legacy_selector)
+      crash=before_staged; want_snapshot='staging/pending/unlisted' ;;
   esac
   case "${point}" in
     # A valid marker-free journal from the base writer, before its first revocation.
@@ -651,6 +653,12 @@ for point in before_staging before_mark_bad after_mark_bad index_retired after_i
   RECOVERY_NETWORK=online FAIL_TOOL="${failure}" KILL_AT="${crash}" stage_run >"${WORK}/crash.out" 2>&1
   rc=$?
   snapshot="$(tuple)"
+  case "${point}" in
+    after_invalid|before_write_intent|after_write_intent|during_repair|after_target_mount|after_source_mount|\
+    mirror|during_mirror|after_mirror|after_package_copy|after_child_mounts|dpkg|after_dpkg|boot_artifacts|\
+    boot_verify|firmware|after_unmount|reserve|final_fsck|before_overlay)
+      assert_contains "${label}: reached named cut" "${FIXTURE}/events" "interrupted ${point}" ;;
+  esac
   if [[ "${rc}" != 137 || "${snapshot}" != "${want_snapshot}" ]]; then
     bad "${label}: crash setup expected 137 ${want_snapshot}, got ${rc} ${snapshot}"
     continue
@@ -658,9 +666,10 @@ for point in before_staging before_mark_bad after_mark_bad index_retired after_i
   boot_safe || { bad "${label}: the selector can boot an uncommitted replacement at the cut ($(boots))"; continue; }
   case "${crash}" in
     during_repair)
-      if [[ ! -f "${target}/repair-write" || "$(jq -r .target_write "${INTENT}")" != possible ]]; then
+      if [[ ! -f "${target}/repair-write" || -e "${FIXTURE}/installed" || "$(jq -r .target_write "${INTENT}")" != possible ]]; then
         bad "${label}: first target write lacked durable write intent"; continue
-      fi ;;
+      fi
+      ok "${label}: possible intent precedes partial repair and installation" ;;
     during_mirror) [[ "$(<"${target}/rollback")" == 'partially copied' ]] || { bad "${label}: partial mirror did not write"; continue; } ;;
     after_mirror|after_package_copy|after_child_mounts|dpkg|after_dpkg|boot_artifacts|boot_verify|firmware|after_unmount|\
     reserve|final_fsck|before_overlay|after_overlay|before_staged|after_staged|after_mark_good|before_failed|after_failed)
@@ -881,6 +890,36 @@ RECOVERY_NETWORK=online run_refused kernel_interrupted
 RECOVERY_NETWORK=online stage_run >"${WORK}/out" 2>&1
 assert_eq "marker directory: the next request stages" 0/staged/pending/listed "$?/$(tuple)"
 
+for damaged in kernel-state slot-overlay-B kernel-quarantine; do
+  stage_fixture_reset
+  cp "${WORK}/staged-state.json" "${STATE}"
+  cp "${WORK}/pending-overlay.json" "${OVERLAY}"
+  jq '[.kernel]' "${OVERLAY}" >"${FIXTURE}/state/kernel-quarantine.json"
+  file="${FIXTURE}/state/${damaged}.json"
+  truncate -s -1 "${file}"
+  printf '\0' >>"${file}"
+  cp -r "${FIXTURE}/state" "${WORK}/before-${damaged}"
+  stage_recover >"${WORK}/out" 2>&1
+  assert_eq "${damaged} NUL: recovery refuses" 75 "$?"
+  assert_eq "${damaged} NUL: selector excludes OTHER" unlisted "$(listing)"
+  arm >"${WORK}/out" 2>&1
+  assert_eq "${damaged} NUL: activation refuses" 1 "$?"
+  diff -qr "${WORK}/before-${damaged}" "${FIXTURE}/state" >/dev/null \
+    && ok "${damaged} NUL: evidence unchanged, no activation marker" || bad "${damaged} NUL: records changed"
+done
+
+for fault in nul-readback truncated-readback; do
+  stage_fixture_reset
+  KILL_AT=during_mirror stage_run >"${WORK}/out" 2>&1
+  assert_eq "${fault}: interrupted during mirror" 137 "$?"
+  cp "${INTENT}" "${WORK}/original-intent"
+  FAIL_TOOL="${fault}" stage_recover >"${WORK}/out" 2>&1
+  assert_eq "${fault}: recovery refuses" 75 "$?"
+  assert_contains "${fault}: settlement failure" "${WORK}/out" state_settlement_failed
+  cmp -s "${INTENT}" "${WORK}/original-intent" && [[ "$(listing)" == unlisted ]] \
+    && ok "${fault}: intent retained" || bad "${fault}: lost intent or admitted OTHER"
+done
+
 # Recovery must settle the same interrupted transaction regardless of JSON layout.
 for layout in compact multiline indented reordered truncated stale-readback; do
   stage_fixture_reset
@@ -984,8 +1023,9 @@ done
 stage_fixture_reset
 printf '{"status":"invalid","attempt":"failed"}\n' >"${OVERLAY}"
 printf '{"status":"confirmed","attempt":"booted","kernel":{"package":"fixture"}}\n' >"${FIXTURE}/state/slot-overlay-A.json"
+cp "${OVERLAY}" "${WORK}/invalid-before-mirror"
 # Drive the real shared overlay writer after the real copy/verify primitive.
-(
+verified_mirror() (
   # shellcheck source=mkosi/runtime/ceralive-slot-sync.sh
   source "${CERALIVE_SLOT_SYNC_LIB}"
   require_slot_mirror || exit 1
@@ -994,7 +1034,14 @@ printf '{"status":"confirmed","attempt":"booted","kernel":{"package":"fixture"}}
   export RSYNC_BIN=/usr/bin/rsync
   slot_mirror_copy_verify -a --checksum --delete || exit 1
   mirror_slot_overlay
-) >"${WORK}/out" 2>&1
+)
+verified_mirror >"${WORK}/out" 2>&1
+assert_eq "incomplete confirmed overlay cannot certify a mirror" 1 "$?"
+assert_contains "mirror rejects the incomplete source" "${WORK}/out" "invalid booted kernel overlay"
+cmp -s "${OVERLAY}" "${WORK}/invalid-before-mirror" \
+  && ok "rejected mirror retains invalid identity" || bad "rejected mirror changed the target identity"
+booted_overlay confirmed
+verified_mirror >"${WORK}/out" 2>&1
 assert_eq "verified mirror replaces invalid overlay" 0 "$?"
 cmp -s "${OVERLAY}" "${FIXTURE}/state/slot-overlay-A.json" \
   && ok "target reports booted overlay, never retained bundle" || bad "overlay not mirrored"

@@ -1381,6 +1381,8 @@ release gates; this helper alone does not enable kernel updates.
 The [activation lifecycle](docs/ota-activation.md#local-kernel-activation-and-recovery-partial)
 now reconciles kernel boot identity, outcomes and quarantine before health
 confirmation, and retires overlays on verified mirror or full OS install.
+Kernel state readers reject forbidden control bytes before interpreting JSON.
+Writers verify the persisted bytes before reporting a successful transition.
 Host crash-boundary tests cover these helpers; images that carry the stager and pin a
 CeraUI payload at or above the default minimum `2026.10.1` advertise `kernel-apt-stage`.
 Images that carry it (`2026.10.102`, then `2026.11.1`) are published to the beta channel only; no OS image is on stable. Kernels are published to the stable APT channel only: the kernel-only path was bench-drilled on both boards with `7.2.0-ceralive3` (2026-11-02, which reached only the beta APT) and `7.2.0-ceralive4` (2026-11-03), and `7.2.0-ceralive4` is on the stable APT.

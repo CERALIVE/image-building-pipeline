@@ -70,26 +70,20 @@ write_intent() {
 # read_intent [attempt] — absent (INTENT_STATE empty) or well-formed, and bound to
 # <attempt> when given. Anything else is damaged evidence.
 read_intent() {
-  local record pattern='^\{"attempt":"([0-9a-f-]+)","target_write":"(pristine|possible)"\}$'
+  local record
+  local -A marker=()
   INTENT_STATE="" INTENT_ATTEMPT=""
   [[ -e "${INTENT}" || -L "${INTENT}" ]] || return 0
-  [[ -f "${INTENT}" && ! -L "${INTENT}" ]] && record="$(<"${INTENT}")" || return 1
-  [[ "${record}" =~ ${pattern} ]] || return 1
-  INTENT_ATTEMPT="${BASH_REMATCH[1]}" INTENT_STATE="${BASH_REMATCH[2]}"
+  kernel_read_document "${INTENT}" record || return $?
+  kernel_json_read_object "${record}" marker 'attempt target_write' || return 1
+  INTENT_STATE="$(kernel_json_unquote "${marker[target_write]:-}")" &&
+    [[ "${INTENT_STATE}" =~ ^(pristine|possible)$ ]] &&
+    INTENT_ATTEMPT="$(kernel_json_unquote "${marker[attempt]:-}")" || return 1
   kernel_uuid_valid "${INTENT_ATTEMPT}" || { INTENT_ATTEMPT="" INTENT_STATE=""; return 1; }
   [[ -z "${1:-}" || "${INTENT_ATTEMPT}" == "$1" ]]
 }
 
 settle_intent() { rm -rf -- "${INTENT}" && "${SYNC_BIN}" "${UPDATE_STATE_DIR}"; }
-
-# What OTHER's overlay vouches for. Only a complete record counts as confirmed or
-# pending; anything else present (invalid, damaged, foreign) is dirty evidence.
-overlay_status() {
-  if [[ ! -e "${OVERLAY}" && ! -L "${OVERLAY}" ]]; then printf absent
-  elif kernel_overlay_valid "${OVERLAY}" confirmed; then printf confirmed
-  elif kernel_overlay_valid "${OVERLAY}" pending; then printf pending
-  else printf dirty; fi
-}
 
 format_base_identity() {
   local hash="$1" digest="$2" stamp="$3" count="$4"
@@ -305,8 +299,8 @@ recover_without_journal() {
   revoke_other || die eligibility_revocation_failed
   # CeraUI requires a UUID attempt on an invalid overlay; never invent one.
   ATTEMPT="${INTENT_ATTEMPT}"
-  [[ -n "${ATTEMPT}" ]] || ATTEMPT="$(kernel_json_field "${OVERLAY}" attempt)" || true
-  if kernel_uuid_valid "${ATTEMPT}" && [[ "$1" != dirty || "$(kernel_json_field "${OVERLAY}" status)" != invalid ]]; then
+  [[ -n "${ATTEMPT}" ]] || ATTEMPT="${KERNEL_OVERLAY_ATTEMPT:-}"
+  if kernel_uuid_valid "${ATTEMPT}" && [[ "$1" != invalid ]]; then
     write_invalid_overlay || die overlay_invalidation_failed
     acted=1
   fi
@@ -318,14 +312,21 @@ recover_without_journal() {
 # keep a committed attempt for activation, quarantine an uncommitted one, preserve an
 # untouched rollback slot while offline, or refuse with the evidence in place.
 recover_staging() {
-  local overlay untouched=0
-  overlay="$(overlay_status)"
-  if [[ ! -e "${STATE}" && ! -L "${STATE}" ]]; then
+  local overlay=absent untouched=0
+  if [[ -e "${OVERLAY}" || -L "${OVERLAY}" ]]; then
+    if kernel_load_overlay "${OVERLAY}"; then
+      overlay="${KERNEL_OVERLAY_STATUS}"
+    else
+      [[ $? != 2 ]] || refuse_untrusted dirty journal
+      overlay=dirty
+      KERNEL_OVERLAY_ATTEMPT=""
+    fi
+  fi
+  read_intent || [[ $? != 2 ]] || refuse_untrusted dirty journal
+  kernel_load_state "${UPDATE_STATE_DIR}" || refuse_untrusted "${overlay}" journal
+  if [[ -z "${KERNEL_STATE}" ]]; then
     recover_without_journal "${overlay}"
     return
-  fi
-  if [[ ! -f "${STATE}" || -L "${STATE}" ]] || ! kernel_load_state "${UPDATE_STATE_DIR}"; then
-    refuse_untrusted "${overlay}" journal
   fi
   case "${KERNEL_STATE}" in
     failed|succeeded|rolled_back) settle_intent || die intent_settlement_failed; RECOVERY=settled; return ;;

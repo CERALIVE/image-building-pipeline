@@ -21,7 +21,8 @@ the selector pair (`selector-not-qualified`, `selector-state-invalid`,
 record, the record must read as version 2, and it must list the booted slot). Booted
 and primary must agree; target resolution uses the other RAUC rootfs slot's PARTLABEL.
 An armed activation, pending OS install or nonterminal kernel transaction refuses
-staging. Every refusal happens before any write.
+staging. Admission checks precede writes for a new attempt. Recovery can revoke
+OTHER and settle an interrupted attempt before refusing the new request.
 
 The stager-private `kernel-stage-intent.json` beside the journal records
 `{"attempt":"<attempt>","target_write":"pristine"}` before the `staging` journal
@@ -89,6 +90,11 @@ healthcheck), and the persistence failures `overlay_invalidation_failed`,
 settle a predecessor refuses with `kernel_interrupted`; the stage CLI is unchanged.
 
 Recovery decides from the durable records only:
+
+Before applying the table, recovery rejects forbidden control bytes (including
+NUL) in the journal, target overlay, quarantine or intent. It preserves the
+records and refuses with `kernel_identity_mismatch`, revoking OTHER when the
+records cannot vouch for it. Failed settlement read-back retains the intent.
 
 | Journal | Marker / overlay / OTHER | Outcome |
 |---|---|---|

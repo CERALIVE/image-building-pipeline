@@ -149,7 +149,10 @@ snapshot. Nested or duplicate fields do not certify the current boot.
 
 All kernel JSON writes share `ceralive-kernel-state-lib.sh`: create a mode-0600
 temporary file beside the destination, fsync it, rename it, then fsync the
-directory. The records live in `/data/ceralive/update-state`:
+directory. The writer then reads the destination and checks every byte, including
+the final newline. Readers accept JSON whitespace and any member order, but
+reject NUL and other forbidden controls. A damaged quarantine blocks activation
+and health confirmation. The records live in `/data/ceralive/update-state`:
 
 - `kernel-state.json`: schema 1, `attempt`, `package`, `version`, `deb_sha256`,
   `target_slot`, `booted_slot_at_stage`, `boot_id_at_activation` (null until

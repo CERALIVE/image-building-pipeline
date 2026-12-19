@@ -780,8 +780,9 @@ mirror_slot_overlay() {
     || die "overlay slot identity invalid"
   source="${UPDATE_STATE_DIR}/slot-overlay-${booted}.json"
   target="${UPDATE_STATE_DIR}/slot-overlay-${other}.json"
-  if [[ -f "${source}" ]]; then
-    kernel_atomic_write "${target}" "$(<"${source}")" || die "overlay mirror failed"
+  if [[ -e "${source}" || -L "${source}" ]]; then
+    kernel_overlay_valid "${source}" confirmed || die "invalid booted kernel overlay"
+    kernel_atomic_write "${target}" "${KERNEL_OVERLAY_RECORD%$'\n'}" || die "overlay mirror failed"
   else
     rm -f -- "${target}" || die "overlay removal failed"
   fi

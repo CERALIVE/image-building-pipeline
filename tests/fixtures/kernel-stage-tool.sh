@@ -5,6 +5,7 @@ tool="${0##*/}"
 event() { printf '%s\n' "$*" >>"${FIXTURE}/events"; }
 checkpoint() {
   if [[ "${KILL_AT:-}" == "$1" ]]; then
+    event "interrupted $1"
     kill -KILL "${STAGE_PID}"
     exit 0
   fi
@@ -230,6 +231,18 @@ Free inodes: ${CAPACITY_FINAL_FREE:-100000}
 EOF
     ;;
   mv)
+    if [[ "${*: -1}" == "${FIXTURE}/state/kernel-state.json" ]]; then
+      case "${FAIL_TOOL:-}" in
+        nul-readback|truncated-readback)
+          /usr/bin/mv "$@" || exit 1
+          if [[ "${FAIL_TOOL}" == nul-readback ]]; then
+            printf '\0' >>"${*: -1}"
+          else
+            truncate -s -2 "${*: -1}"
+          fi
+          exit $? ;;
+      esac
+    fi
     # Simulate a successful rename followed by a read of the old valid journal.
     if [[ "${FAIL_TOOL:-}" == stale-readback && "${*: -1}" == "${FIXTURE}/state/kernel-state.json" ]]; then
       exit 0
