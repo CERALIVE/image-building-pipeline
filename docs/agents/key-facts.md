@@ -3804,6 +3804,15 @@ write `sync-receipt.json` (RAUC's own slot status keeps the OLD bundle version
 for a slot this script wrote, so the UI and drills read the mirrored version
 from this receipt instead), then `rauc status mark-good other`.
 
+Slot-sync and kernel staging load the mirror library and check for
+`slot_mirror_copy_verify` before changing OTHER. A failed mirror stops the
+transaction before receipt publication, kernel installation or mark-good.
+Both roots must complete `dpkg --verify`. Compare only stdout. Status 0
+succeeds. Accept status 1 only with empty stderr and nonempty stdout made
+up of RPM-format file findings (missing, mode or digest differences).
+Check this before pruning. Any other status aborts, even if both roots
+produce the same output. The target stays bad after a failed copy or check.
+
 Pre-mirror repair accepts only e2fsck rc 0 or 1 (corrected); every other result
 aborts before mounting or copying and leaves the target bad. This repairs the
 orphan-list metadata left by a crash during dpkg that rsync cannot clear (F-B3,
@@ -3850,7 +3859,8 @@ which then keeps the lock held for as long as it happens to keep running,
 producing a spurious `update-lock-busy` refusal on the very next invocation.
 
 Tests: `tests/slot-sync.test.sh` — the full six-gate + two-lock refusal matrix,
-the `check` JSON shape, the dpkg-verify comparison (mismatch aborts, identical
+the `check` JSON shape, the dpkg-verify comparison (either check failing or
+a mismatch aborts, identical
 non-empty passes, a prune-paths.list-matched difference is a non-issue), the
 mark-bad-before-mark-good ordering, target repair (rc 1 recovery, rc 2/3/4/8
 failure, mounted/command-error refusal), stale-mount recovery and busy-mount
