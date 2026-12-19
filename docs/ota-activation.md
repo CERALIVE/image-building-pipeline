@@ -203,8 +203,8 @@ the record is settled) over the version-2 boot-state record. It is emitted only 
 the pinned payload at or above `KERNEL_STAGE_RECOVER_MIN_CERAUI`. CeraUI's capability
 reader rejects the whole file on an unknown feature, so the minimum has no default:
 the feature stays OFF until a CeraUI release that knows the token is pinned.
-The current pin (`3c400b3d320d99749f795a704c06a9c7120dbe2c`) does not call
-`--recover`. Pin the separate CeraUI recovery change only after a paired
+[`versions.yaml`](../versions.yaml) defines the current CeraUI pin (`CeraUI.pin`).
+Pin the separate CeraUI recovery change only after a paired
 update-path conformance run; the host producer contract is not that receipt.
 
 `tests/kernel-state-machine.bats` drives the real activation and healthcheck
