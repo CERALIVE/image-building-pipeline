@@ -412,6 +412,27 @@ Bulk/dry-run forms cut across every cell: `./build --all`, `./build --only
 plan with no image written (see the executed transcript in
 [`docs/DEVICE-BRINGUP.md`](docs/DEVICE-BRINGUP.md) §2).
 
+### Local affected-test preflight [EXISTS]
+
+Before pushing, run `python3 -I ci/affected-tests.py` to see likely registry
+tests and why they match. It compares the merge base with `origin/master`
+(`--base REV` overrides it) and includes staged, unstaged and untracked files.
+`--head REV` explains a historical tree instead, without checking it out.
+
+On a **trusted checkout** with the normal test dependencies installed, add
+`--run` to stop at the first failure. Only the two RK3588 pin assertions,
+the image and capsule Python cases through Bats, and the offline MPP shell
+contract are eligible, and only when selected. They run serially at nice +10.
+Other matches are advisory. Exit 2 means no selection, a lookup error, or
+incomplete execution. Dynamic paths may be missed and shared helpers can
+overselect. **Always keep the full gate.**
+
+Check the selector with `python3 -I tests/affected_tests_test.py`. Add
+`--replay` for the separate static PR #354 check (requires the original
+bump, failed and fixed commits locally, not just the squash).
+
+### Full test gate
+
 The complete hardware-free CI/test entrypoint is
 `CERALIVE_RUN_REAL_AVAHI_CONTRACT=required
 CERALIVE_RUN_REAL_RAUC_CONTRACT=required
