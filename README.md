@@ -24,7 +24,9 @@ support for Intel N100/N200 and AMD platforms.
 
 The [kernel release lane](docs/kernel-release.md) builds immutable family
 candidates in single-job KVM runners on the owner's workstation [PARTIAL:
-GitHub settings and actual publication remain owner actions]. The approved
+GitHub settings and actual publication remain owner actions]. Only candidate
+dispatches run the full kernel release suite. Both publication modes verify
+the successful tests and build from that exact commit. The approved
 workflow creates the identity Release, then dispatches apt-worker only with a
 matching bench report and immutable publication authorization.
 

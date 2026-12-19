@@ -74,7 +74,18 @@ The publish job retains the `release` approval environment.
 run. A workflow dispatch started by the built-in workflow token fails the
 image-builder actor check. The scheduled audit is the explicit exception.
 Kernel jobs use the separate workflow-restricted `kernel-release` group and
-throwaway KVM runners; preserve that contract.
+throwaway KVM runners. Every mode requires hosted lint. Candidate dispatches
+require `tests` to succeed before `candidate`. Only `release` and `apt-publish`
+admit `publish` with `tests` skipped. Before any publication, the job token
+(`actions: read`) must verify the exact master dispatch and successful `tests`
+and `candidate` jobs for the same commit. See the
+[owner sequence](../kernel-release.md#5-owner-release-sequence-manual).
+
+The snapshot pins the entire parsed `kernel-release.yml`, ignoring mapping order
+and trailing newlines only in step `run` scripts and job or step `if` conditions.
+For intentional changes, run `python3 tests/lib/kernel_workflow_snapshot.py --update`
+locally (refused when `CI` or `GITHUB_ACTIONS` is nonempty), then review and
+commit `tests/golden/kernel-release.workflow.json` in the same PR.
 
 Before anyone else receives write access, complete this checklist:
 

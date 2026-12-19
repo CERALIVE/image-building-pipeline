@@ -71,7 +71,9 @@ jobs:
           python3 ci/validate-manifests.py
 
   tests:
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master'
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master' &&
+      inputs.mode == 'candidate' && needs.lint.result == 'success'
     needs: lint
     runs-on:
       group: kernel-release
@@ -93,7 +95,10 @@ jobs:
         run: bash ci/kernel-runner/ci-tests.sh
 
   candidate:
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master' && inputs.mode == 'candidate'
+    # Only a real suite pass in this run can produce a candidate.
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master' &&
+      inputs.mode == 'candidate' && needs.lint.result == 'success' && needs.tests.result == 'success'
     needs: [lint, tests]
     runs-on:
       group: kernel-release
@@ -165,7 +170,11 @@ jobs:
             mkosi/build/kernel-releases/${{ env.KERNEL_VERSION }}/SHA256SUMS
 
   publish:
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master' && inputs.mode != 'candidate'
+    # Override implicit success() only for the intentional skip; verify the candidate's jobs below.
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master' &&
+      inputs.mode != 'candidate' && !cancelled() &&
+      needs.lint.result == 'success' && needs.tests.result == 'skipped'
     needs: [lint, tests]
     runs-on:
       group: kernel-release
@@ -215,6 +224,11 @@ jobs:
             --jq '.jobs[] | select(.name == "publish" and .status == "in_progress") | .id')"
           [[ "$job" =~ ^[1-9][0-9]*$ ]]
           echo "KERNEL_PUBLISH_JOB_ID=$job" >>"$GITHUB_ENV"
+      - name: Verify candidate run and full suite before publication
+        run: |
+          python3 ci/kernel-release.py --publish verify --candidate-run-id "$CANDIDATE_RUN" \
+            --channel "$CHANNEL" --os-releases "$RUNNER_TEMP/os-history" \
+            --authorization "$RUNNER_TEMP/publish-authorization.json"
       - name: Create identity Release without APT or bench gate
         if: inputs.mode == 'release'
         run: |

@@ -74,7 +74,7 @@ Keep [physical bench-label verification](docs/DEFERRED.md) item 12 open without 
 | Reusable kernel boot staging, board-boot.json and root/tar verification [EXISTS] | [Kernel mapping](docs/kernel-build-from-source.md#4-the-dtb-install-mapping) |
 | Family kernel-only builds, fingerprints and shared Bluetooth/UHID closure checks [EXISTS] | [Kernel-only lane](docs/kernel-build-from-source.md#kernel-only-build-lane-exists) |
 | Immutable kernel versions, APT image reuse and signed OS kernel floors [EXISTS] | [Artifact reuse](docs/kernel-build-from-source.md#released-kernel-reuse-exists); [channel publishing](docs/RELEASE-PROCESS.md#signed-channel-publishing-ceraui-os-agent) |
-| Immutable kernel candidates and owner-approved single-job KVM release runners [PARTIAL: settings/publication manual] | [Kernel release runbook](docs/kernel-release.md) |
+| Immutable kernel candidates, suite verification and owner-approved single-job KVM runners [PARTIAL: settings/publication manual] | [Kernel release runbook](docs/kernel-release.md) |
 | Isolated offline image/rootfs measurement, host metadata discovery and bounded uncredentialed BSP redirects [PARTIAL: real VM/build qualification pending] | [Image measurement](docs/image-measurement.md); `ci/discover-image-metadata.py`; `tests/image-route.bats`; `tests/capsule-producer.bats` |
 | Fork CI, image-builder admission, owner-only jobs and runner registration [PARTIAL: group/move/probes owner-gated] | [CI security contract](docs/agents/ci-security.md) |
 | Kernel activation, boot identity, durable overlays/quarantine and owner-gated capability [PARTIAL] | [Activation lifecycle](docs/ota-activation.md) |

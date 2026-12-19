@@ -2,7 +2,7 @@
 # Parse the workflow security boundary; WORKFLOWS_DIR permits isolated mutations.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-python3 - "${WORKFLOWS_DIR:-${ROOT}/.github/workflows}" "${BASH_SOURCE[0]}" <<'PY'
+PYTHONPATH="${ROOT}/tests/lib" python3 -B - "${WORKFLOWS_DIR:-${ROOT}/.github/workflows}" "${BASH_SOURCE[0]}" <<'PY'
 import os
 import re
 import subprocess
@@ -11,6 +11,7 @@ import tempfile
 from pathlib import Path
 
 import yaml
+from kernel_workflow_snapshot import check_snapshot, load_workflow
 
 HOSTED = {"ubuntu-latest", "ubuntu-24.04", "ubuntu-22.04"}
 RUNNER_FILES = {
@@ -119,7 +120,11 @@ if not files:
 for path in files:
     try:
         # BaseLoader preserves 'on' and boolean-looking inputs as strings.
-        workflow = yaml.load(path.read_text(), Loader=yaml.BaseLoader)
+        if path.name == "kernel-release.yml":
+            workflow = load_workflow(path)
+            check_snapshot(workflow)
+        else:
+            workflow = yaml.load(path.read_text(), Loader=yaml.BaseLoader)
     except (OSError, yaml.YAMLError) as exc:
         fail(path.name, "input", f"cannot parse workflow ({type(exc).__name__})")
         continue
@@ -141,6 +146,32 @@ for path in files:
         fail(path.name, "input", "jobs must be a nonempty mapping")
         continue
     shared = {key: value for key, value in workflow.items() if key != "jobs"}
+    if path.name == "kernel-release.yml":
+        if workflow.get("concurrency") != {"group": "kernel-release-${{ github.ref }}", "cancel-in-progress": "false"}:
+            fail(path.name, 10, "invalid kernel workflow lock")
+        if workflow.get("defaults", {}).get("run", {}).get("shell") != "bash":
+            fail(path.name, 10, "kernel gates require bash")
+        for name in ("tests", "candidate", "publish"):
+            job = jobs.get(name)
+            if not isinstance(job, dict) or "if" not in job:
+                fail(f"{path.name} job {name}", 10, "invalid kernel mode or prerequisite gate")
+                continue
+            location = f"{path.name} job {name}"
+            if job.get("environment") != "kernel-release":
+                fail(location, 10, "requires environment kernel-release")
+            if job.get("runs-on") != {"group": "kernel-release", "labels": "ceralive-kernel-vm"}:
+                fail(location, 10, "requires kernel-release group and ceralive-kernel-vm label")
+            if "continue-on-error" in job:
+                fail(location, 10, "kernel job failures must block release")
+            first = next(iter(job.get("steps", [])), {})
+            if "run" not in first or "if" in first or "continue-on-error" in first:
+                fail(location, 10, "requires first-attempt check before checkout")
+        publish = jobs.get("publish")
+        if isinstance(publish, dict):
+            if publish.get("concurrency") != {"group": "ceralive-kernel-floor", "cancel-in-progress": "false"}:
+                fail(path.name, 10, "publish requires non-cancelling ceralive-kernel-floor lock")
+            if publish.get("permissions") != {"contents": "write", "actions": "read"}:
+                fail(path.name, 10, "kernel publish permissions changed")
     for name, job in jobs.items():
         location = f"{path.name} job {name}"
         if not isinstance(job, dict):

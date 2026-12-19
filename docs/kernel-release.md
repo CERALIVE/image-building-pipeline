@@ -60,6 +60,9 @@ Kernel compilation runs only inside a dedicated KVM guest on the owner's
 workstation, never on GitHub-hosted runners or a remote machine. Cheap lint
 can run on GitHub-hosted compute; the full tests, candidate and publication
 jobs use the `kernel-release` runner group and `ceralive-kernel-vm` label.
+Lint runs on every dispatch. Only `candidate` launches a `tests` VM.
+Each `release` or `apt-publish` dispatch needs just one fresh VM and one
+environment approval for `publish`, one fewer VM and approval per dispatch.
 
 The offline release contracts clear inherited `GITHUB_*` and `RUNNER_*`
 variables before defining their scenarios. Workflow-adapter scenarios then set
@@ -302,7 +305,7 @@ satisfy; the report attached to the Release is the receipt.
    candidate engine. Retain the successful run ID and five-file immutable
    `kernel-candidate-<commit>` artifact.
 3. Dispatch `mode=release`, the same tag/candidate run ID/channel and exact master
-   commit. Approve it and provide fresh VMs for tests and publish. Under the
+   commit. Approve `publish` and start one fresh VM. Under the
    shared non-cancelling `ceralive-kernel-floor` job group it checks GitHub
    provenance, tag/manifest/commit, checksums, `--published` and `--floor`, then
    creates the identity Release. This mode needs no bench report and never
@@ -312,8 +315,8 @@ satisfy; the report attached to the Release is the receipt.
    decides bootstrap eligibility. Later versions need both boards' passing
    happy/forced-rollback/restore observations. Never invent a passing report.
 5. Dispatch `mode=apt-publish` with the same successful candidate ID, exact
-   master/tag commit, explicit tag input and chosen channel. Approve and provide new VMs for tests
-   and publish. The adapter compares all five released files to the candidate,
+   master/tag commit, explicit tag input and chosen channel. Approve `publish`
+   and start one fresh VM. The adapter compares all five released files to the candidate,
    validates the raw bench bytes, uploads `publish-authorization` **before**
    dispatch and reads that immutable artifact back before sending `apt-reindex`.
    apt-worker independently checks the approved workflow and authorization,
@@ -333,10 +336,13 @@ satisfy; the report attached to the Release is the receipt.
    a capable OS release. Images fetch the released kernel only from authenticated
    APT, never the Release's `.deb`; a production miss refuses `kernel_not_on_apt`.
 
-Candidate provenance is a successful first-attempt **workflow_dispatch** on
-master, rather than the original tag-push build: a tag workflow cannot satisfy
-the owner's master-only runner-group restriction. The additional `candidate`
-mode separates completed build provenance from later approval/publication.
+Before either publication mode can write anything, `publish` checks the supplied
+`candidate_run_id` through GitHub. It must identify a successful first-attempt
+`kernel-release.yml` **workflow_dispatch** in this repository on `master` at
+this exact `GITHUB_SHA`. Exactly one `tests` job and one `candidate` job must
+each report `completed` and `success`, the candidate run ID, attempt 1 and
+that same commit. Missing job evidence, a mismatched run or an API error
+stops publication. A tag push cannot satisfy the master-only runner restriction.
 Every operation still requires master HEAD == the kernel tag commit. A rerun
 is refused; a new explicitly approved dispatch is a new authorization, not an
 immutable candidate overwrite.
@@ -373,6 +379,12 @@ sequencing is in [`ota-activation.md`](ota-activation.md) and
 [`kernel-staging.md`](kernel-staging.md).
 
 ## 7. Tests
+
+The contracts compare the entire parsed `kernel-release.yml` with
+`tests/golden/kernel-release.workflow.json`, ignoring mapping order and trailing
+newlines only in step `run` scripts and job or step `if` expressions.
+For an intentional change, run `python3 tests/lib/kernel_workflow_snapshot.py --update`
+locally (not in CI), review the snapshot diff and include it in the same PR.
 
 The separate unregistered `vm.py image` profile is documented in
 [offline image measurement](image-measurement.md). It uses a dedicated 128 GiB
