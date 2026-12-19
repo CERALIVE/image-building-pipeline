@@ -610,13 +610,36 @@ done
 #    and prune-paths.list filtering makes a pruned-only difference a non-issue.
 # ===========================================================================
 
-for failure in target source both diagnostic; do
+# Use the installed layout: no sibling mirror library beside the executable.
+cp "${SCRIPT}" "${WORK}/slot-sync"
+: >"${WORK}/empty-lib"
+printf 'slot_mirror_copy_verify() { return 42; }\n' >"${WORK}/failed-call"
+printf 'slot_mirror_copy_verify() { return 0; }\nreturn 42\n' >"${WORK}/failed-load"
+for failure in missing-lib empty-lib failed-load failed-call; do
+  reset_happy_fixtures
+  out="$(CERALIVE_SLOT_MIRROR_LIB="${WORK}/${failure}" \
+    CERALIVE_KERNEL_STATE_LIB="${ROOT}/mkosi/runtime/ceralive-kernel-state-lib.sh" \
+    bash "${WORK}/slot-sync" run 2>&1)"; rc=$?
+  assert_eq "${failure}: mirror aborts" 1 "${rc}"
+  grep -qxF 'status mark-good other' "${RAUC_CALLS}" \
+    && bad "${failure}: marked other good" || ok "${failure}: no mark-good"
+  [[ ! -e "${CERALIVE_SYNC_RECEIPT_FILE}" ]] \
+    && ok "${failure}: no receipt" || bad "${failure}: published receipt"
+done
+
+printf '??5?????? c /etc/modified-conffile.conf\n' >"${WORK}/verify-both.txt"
+for failure in target source both diagnostic stderr-only mixed; do
   reset_happy_fixtures
   case "${failure}" in
     target) export DPKG_VERIFY_TARGET_EXIT=1 ;;
     source) export DPKG_VERIFY_SOURCE_EXIT=137 ;;
     both) export DPKG_VERIFY_SOURCE_EXIT=2 DPKG_VERIFY_TARGET_EXIT=2 DPKG_VERIFY_ERROR='dpkg: error: cannot read database' ;;
     diagnostic) export DPKG_VERIFY_SOURCE_EXIT=1 DPKG_VERIFY_TARGET_EXIT=1 DPKG_VERIFY_ERROR='cannot read database' ;;
+    stderr-only|mixed)
+      export DPKG_VERIFY_SOURCE_EXIT=1 DPKG_VERIFY_TARGET_EXIT=1 DPKG_VERIFY_ERROR='missing /var/lib/dpkg/status'
+      if [[ "${failure}" == mixed ]]; then
+        export DPKG_VERIFY_SOURCE_FIXTURE="${WORK}/verify-both.txt" DPKG_VERIFY_TARGET_FIXTURE="${WORK}/verify-both.txt"
+      fi ;;
   esac
   out="$(run_run 2>&1)"; rc=$?
   assert_eq "${failure} verify failure aborts" 1 "${rc}"
@@ -637,11 +660,11 @@ grep -qF 'status mark-good other' "${RAUC_CALLS}" && bad "mark-good called despi
 grep -qF "${CERALIVE_SLOT_SYNC_TARGET}" "${UMOUNT_CALLS}" && ok "target unmounted after an aborted verify comparison" || bad "target was not unmounted: $(<"${UMOUNT_CALLS}")"
 
 reset_happy_fixtures
-printf '??5?????? c /etc/modified-conffile.conf\n' >"${WORK}/verify-both.txt"
 export DPKG_VERIFY_SOURCE_FIXTURE="${WORK}/verify-both.txt"
 export DPKG_VERIFY_TARGET_FIXTURE="${WORK}/verify-both.txt"
 out="$(run_run 2>&1)"; rc=$?
 assert_eq "identical non-empty verify output (conffile modified on both) does not fail" 0 "${rc}"
+[[ -s "${CERALIVE_SYNC_RECEIPT_FILE}" ]] && ok "stdout findings publish receipt" || bad "stdout findings lost receipt"
 grep -qF 'status mark-good other' "${RAUC_CALLS}" && ok "mark-good called when verify output is identical, even though non-empty" || bad "mark-good not called: $(<"${RAUC_CALLS}")"
 
 reset_happy_fixtures

@@ -3804,11 +3804,14 @@ write `sync-receipt.json` (RAUC's own slot status keeps the OLD bundle version
 for a slot this script wrote, so the UI and drills read the mirrored version
 from this receipt instead), then `rauc status mark-good other`.
 
-Slot-sync and kernel staging require completed `dpkg --verify` checks on both
-roots. Status 0 means success. Accept status 1 only with nonempty RPM-format
-file findings (missing, mode or digest differences), never silence or diagnostics.
-Check this before pruning. Any other status aborts, even if both roots produce
-the same output. The target stays bad.
+Slot-sync and kernel staging load the mirror library and check for
+`slot_mirror_copy_verify` before changing OTHER. A failed mirror stops the
+transaction before receipt publication, kernel installation or mark-good.
+Both roots must complete `dpkg --verify`. Compare only stdout. Status 0
+succeeds. Accept status 1 only with empty stderr and nonempty stdout made
+up of RPM-format file findings (missing, mode or digest differences).
+Check this before pruning. Any other status aborts, even if both roots
+produce the same output. The target stays bad after a failed copy or check.
 
 Pre-mirror repair accepts only e2fsck rc 0 or 1 (corrected); every other result
 aborts before mounting or copying and leaves the target bad. This repairs the

@@ -110,12 +110,6 @@
 set -uo pipefail
 
 # Also sourceable as the shared, read-only six-gate reader for kernel staging.
-# shellcheck source=mkosi/runtime/ceralive-slot-mirror-lib.sh
-if [[ -f "$(dirname "${BASH_SOURCE[0]}")/ceralive-slot-mirror-lib.sh" ]]; then
-  source "$(dirname "${BASH_SOURCE[0]}")/ceralive-slot-mirror-lib.sh"
-else
-  source "${CERALIVE_SLOT_MIRROR_LIB:-/usr/lib/ceralive/ceralive-slot-mirror-lib.sh}"
-fi
 state_lib="$(dirname "${BASH_SOURCE[0]}")/ceralive-kernel-state-lib.sh"
 [[ -f "${state_lib}" ]] || state_lib=/usr/lib/ceralive/ceralive-kernel-state-lib.sh
 # shellcheck source=mkosi/runtime/ceralive-kernel-state-lib.sh
@@ -199,6 +193,16 @@ die() {
   fail "$*"
   cleanup_mounts
   exit 1
+}
+
+# Load only for writes, with the transaction owner's die handler in place.
+require_slot_mirror() {
+  local lib
+  lib="$(dirname "${BASH_SOURCE[0]}")/ceralive-slot-mirror-lib.sh"
+  [[ -f "${lib}" ]] || lib="${CERALIVE_SLOT_MIRROR_LIB:-/usr/lib/ceralive/ceralive-slot-mirror-lib.sh}"
+  # shellcheck source=mkosi/runtime/ceralive-slot-mirror-lib.sh
+  source "${lib}" || die "cannot load slot mirror library: ${lib}"
+  declare -F slot_mirror_copy_verify >/dev/null || die "slot_mirror_copy_verify missing from ${lib}"
 }
 
 on_sigterm() {
@@ -580,6 +584,7 @@ cmd_run() {
   gate_healthy_state || refuse_exit
 
   [[ -n "${OTHER_SLOT_DEVICE}" ]] || die "other slot device could not be resolved from rauc status"
+  require_slot_mirror || die "slot mirror unavailable"
   log "all gates passed — mirroring booted slot onto ${OTHER_SLOT_NAME} (${OTHER_SLOT_DEVICE})"
 
   "${RAUC_BIN}" status mark-bad other >/dev/null || die "rauc status mark-bad other failed"
@@ -632,7 +637,7 @@ cmd_run() {
     --include=/dev/random --include=/dev/urandom
     "--exclude-from=${EXCLUDE_FILE}"
   )
-  slot_mirror_copy_verify "${rsync_args[@]}"
+  slot_mirror_copy_verify "${rsync_args[@]}" || die "slot mirror failed (rc=$?)"
 
   local state_sha256
   state_sha256="$(current_dpkg_status_sha256)"

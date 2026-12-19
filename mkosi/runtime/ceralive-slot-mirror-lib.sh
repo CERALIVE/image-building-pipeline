@@ -1,10 +1,16 @@
 #!/bin/bash
 # Copy/verify only. The caller owns mounts, locks, receipts and slot eligibility.
 
-dpkg_verify_filtered() {
-  local root="$1" out line path keep prune rc=0
+dpkg_verify_filtered() (
+  local root="$1" out errors line path keep prune rc=0
   local finding='^(missing|[?](M[?.5]|[?]5)[?]{6}) +(c )?/'
-  out="$(LC_ALL=C "${DPKG_BIN}" --root="${root}" --verify --verify-format=rpm 2>&1)" || rc=$?
+  errors="$(mktemp)" || return 1
+  trap 'rm -f -- "${errors}"' EXIT
+  out="$(LC_ALL=C "${DPKG_BIN}" --root="${root}" --verify --verify-format=rpm 2>"${errors}")" || rc=$?
+  if [[ -s "${errors}" ]]; then
+    cat "${errors}" >&2
+    (( rc == 0 )) || return "${rc}"
+  fi
   # dpkg(1): status 1 can mean a false check, but only file findings
   # establish that verification ran. Validate before pruning any evidence.
   case "${rc}" in
@@ -31,7 +37,7 @@ dpkg_verify_filtered() {
       printf '%s\n' "${line}" || return 1
     fi
   done <<<"${out}"
-}
+)
 
 slot_mirror_copy_verify() {
   local rc source_verify target_verify
