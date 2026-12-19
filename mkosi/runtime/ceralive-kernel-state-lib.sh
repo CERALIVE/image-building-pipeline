@@ -154,15 +154,17 @@ kernel_transition() {
     stamps+="\"${next}\":\"${now}\"}"
   fi
   record="${KERNEL_RECORD/"${KERNEL_TIMESTAMPS}"/"${stamps}"}"
-  record="$(printf '%s' "${record}" | sed -E \
+  # Match the whole validated document: whitespace around a colon can include newlines.
+  record="$(printf '%s' "${record}" | sed -zE \
     -e "s/(\"state\"[[:space:]]*:[[:space:]]*)\"[^\"]*\"/\\1\"${next}\"/" \
     -e "s/(\"reason\"[[:space:]]*:[[:space:]]*)(null|\"[^\"]*\")/\\1${reason}/")" || return 1
   if [[ -n "${boot}" ]]; then
     kernel_uuid_valid "${boot}" || return 1
-    record="$(printf '%s' "${record}" | sed -E "s/(\"boot_id_at_activation\"[[:space:]]*:[[:space:]]*)(null|\"[^\"]*\")/\\1\"${boot}\"/")"
+    record="$(printf '%s' "${record}" | sed -zE "s/(\"boot_id_at_activation\"[[:space:]]*:[[:space:]]*)(null|\"[^\"]*\")/\\1\"${boot}\"/")" || return 1
   fi
   kernel_atomic_write "${KERNEL_STATE_FILE}" "${record}" || return 1
-  kernel_load_state "$(dirname "${KERNEL_STATE_FILE}")"
+  kernel_load_state "$(dirname "${KERNEL_STATE_FILE}")" &&
+    [[ "${KERNEL_STATE}" == "${next}" && "${KERNEL_RECORD}" == "${record}" ]]
 }
 
 # kernel_overlay_valid <file> <status> — a complete pending/confirmed overlay with that

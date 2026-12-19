@@ -230,6 +230,10 @@ Free inodes: ${CAPACITY_FINAL_FREE:-100000}
 EOF
     ;;
   mv)
+    # Simulate a successful rename followed by a read of the old valid journal.
+    if [[ "${FAIL_TOOL:-}" == stale-readback && "${*: -1}" == "${FIXTURE}/state/kernel-state.json" ]]; then
+      exit 0
+    fi
     [[ "${FAIL_RECORD_IO:-}" != rename || "${*: -1}" != "${CERALIVE_BOOT_STATE_FILE}" ]] || exit 1
     exec /usr/bin/mv "$@" ;;
   sync)

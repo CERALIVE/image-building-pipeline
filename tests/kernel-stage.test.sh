@@ -279,22 +279,38 @@ for dimension in sha package version attempt corrupt control-package control-ver
   [[ ! -e "${STATE}" ]] && ok "${dimension}: no staging record or target writes" || bad "${dimension}: mutated"
 done
 
-# Exercise the installed slot-sync reader without a sibling mirror library.
+# Keep both readers beside installed slot-sync, but leave the mirror injectable.
+sync_dir="${WORK}/payload/usr/libexec/ceralive"
+cp "${WORK}/payload/usr/lib/ceralive/ceralive-"{kernel,healthy}-state-lib.sh "${sync_dir}/"
 : >"${WORK}/empty-lib"
 printf 'slot_mirror_copy_verify() { return 42; }\n' >"${WORK}/failed-call"
 printf 'slot_mirror_copy_verify() { return 0; }\nreturn 42\n' >"${WORK}/failed-load"
 for failure in missing-lib empty-lib failed-load failed-call; do
   stage_fixture_reset
   rm -f "${CERALIVE_SYNC_RECEIPT_FILE}"
-  CERALIVE_SLOT_SYNC_LIB="${WORK}/payload/usr/libexec/ceralive/ceralive-slot-sync" \
+  CERALIVE_SLOT_SYNC_LIB="${sync_dir}/ceralive-slot-sync" \
     CERALIVE_SLOT_MIRROR_LIB="${WORK}/${failure}" stage_run >"${WORK}/out" 2>&1
   assert_eq "${failure}: staging aborts" 75 "$?"
+  case "${failure}" in
+    missing-lib|failed-load) reason="cannot load slot mirror library: ${WORK}/${failure}" ;;
+    empty-lib) reason="slot_mirror_copy_verify missing from ${WORK}/${failure}" ;;
+    failed-call) reason="slot mirror failed (rc=42)" ;;
+  esac
+  assert_contains "${failure}: mirror refusal" "${WORK}/out" "ceralive-kernel-stage: ${reason}"
   grep -qxF 'rauc status mark-good other' "${FIXTURE}/events" \
     && bad "${failure}: marked other good" || ok "${failure}: no mark-good"
   [[ ! -e "${CERALIVE_SYNC_RECEIPT_FILE}" ]] \
     && ok "${failure}: no receipt" || bad "${failure}: published receipt"
   [[ ! -e "${FIXTURE}/installed" ]] && ok "${failure}: no install" || bad "${failure}: installed kernel"
 done
+
+stage_fixture_reset
+rm -f "${CERALIVE_SYNC_RECEIPT_FILE}"
+CERALIVE_SLOT_SYNC_LIB="${sync_dir}/ceralive-slot-sync" \
+  CERALIVE_SLOT_MIRROR_LIB="${WORK}/payload/usr/lib/ceralive/ceralive-slot-mirror-lib.sh" stage_run >"${WORK}/out" 2>&1
+assert_eq "installed mirror: staging succeeds" 0 "$?"
+grep -qxF mirror "${FIXTURE}/events" && ok "installed mirror: copied slot" || bad "installed mirror: no copy"
+[[ -e "${FIXTURE}/installed" ]] && ok "installed mirror: installed kernel" || bad "installed mirror: no install"
 
 # A killed attempt's dirty slot is always replaced, never resumed in place.
 stage_fixture_reset
@@ -864,6 +880,42 @@ RECOVERY_NETWORK=online run_refused kernel_interrupted
   && ok "marker directory: settled as damaged evidence, nothing written to the target" || bad "marker directory: $(tuple)"
 RECOVERY_NETWORK=online stage_run >"${WORK}/out" 2>&1
 assert_eq "marker directory: the next request stages" 0/staged/pending/listed "$?/$(tuple)"
+
+# Recovery must settle the same interrupted transaction regardless of JSON layout.
+for layout in compact multiline indented reordered truncated stale-readback; do
+  stage_fixture_reset
+  KILL_AT=during_mirror stage_run >"${WORK}/out" 2>&1
+  assert_eq "${layout}: interrupted during mirror" 137 "$?"
+  cp "${STATE}" "${WORK}/original-state"
+  case "${layout}" in
+    multiline) sed 's/"state":/"state":\n/' "${WORK}/original-state" >"${STATE}" ;;
+    indented) jq --indent 4 . "${WORK}/original-state" >"${STATE}" ;;
+    reordered) jq -S . "${WORK}/original-state" | sed 's/"reason": /"reason" :\n  /' >"${STATE}" ;;
+    truncated) head -c -2 "${WORK}/original-state" >"${STATE}" ;;
+  esac
+  if [[ "${layout}" == truncated || "${layout}" == stale-readback ]]; then
+    cp "${STATE}" "${WORK}/unsettled"
+    reason=kernel_identity_mismatch
+    [[ "${layout}" != stale-readback ]] || reason=state_settlement_failed
+    FAIL_TOOL="${layout}" stage_recover >"${WORK}/out" 2>&1
+    assert_eq "${layout}: recovery refuses" 75 "$?"
+    assert_contains "${layout}: refusal reason" "${WORK}/out" "${reason}"
+    cmp -s "${WORK}/unsettled" "${STATE}" && [[ -f "${INTENT}" && "$(listing)" == unlisted ]] \
+      && ok "${layout}: evidence retained" || bad "${layout}: lost evidence or admitted OTHER"
+    continue
+  fi
+  jq -es '.[0] == .[1]' "${WORK}/original-state" "${STATE}" >/dev/null
+  assert_eq "${layout}: unchanged journal contents" 0 "$?"
+  for pass in 1 2; do
+    stage_recover >"${WORK}/out" 2>&1
+    assert_eq "${layout}: recovery ${pass}" 0/failed/invalid/unlisted "$?/$(tuple)"
+    [[ ! -e "${INTENT}" && "$(stat -c %a "${STATE}")" == 600 ]] &&
+      jq -e '.reason == "kernel_interrupted" and (.timestamps.failed | endswith("Z"))' "${STATE}" >/dev/null \
+      && ok "${layout}: settled journal ${pass}" || bad "${layout}: incomplete settlement ${pass}"
+  done
+  TEST_ATTEMPT=bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb stage_run >"${WORK}/out" 2>&1
+  assert_eq "${layout}: fresh staging succeeds" 0/staged/pending/listed "$?/$(tuple)"
+done
 
 for bootname in A B; do
   stage_fixture_reset
