@@ -1,6 +1,7 @@
 """Pin the complete release workflow, including literal script and predicate text."""
 
 import json
+import os
 import sys
 from difflib import unified_diff
 from pathlib import Path
@@ -25,14 +26,18 @@ class WorkflowLoader(yaml.BaseLoader):
         return mapping
 
 
-def normalize(value: Tree) -> Tree:
+def normalize(value: Tree, path: tuple[str | int, ...] = ()) -> Tree:
+    # Keys named "run" or "if" inside env or with are data, not executable fields.
     match value:
         case str():
-            return value.rstrip("\n")
+            match path:
+                case ("jobs", _, "if") | ("jobs", _, "steps", int(), "run" | "if"):
+                    return value.rstrip("\n")
+            return value
         case list():
-            return [normalize(item) for item in value]
+            return [normalize(item, (*path, i)) for i, item in enumerate(value)]
         case dict():
-            return {key: normalize(item) for key, item in value.items()}
+            return {key: normalize(item, (*path, key)) for key, item in value.items()}
 
 
 def load_workflow(path: Path) -> Tree:
@@ -64,21 +69,25 @@ def first_difference(before: Tree, after: Tree, path: str = "$") -> str:
 
 
 def check_snapshot(workflow: Tree) -> None:
+    if not GOLDEN.is_file() or not GOLDEN.stat().st_size:
+        raise SystemExit(f"kernel release snapshot missing or empty: {GOLDEN}")
     expected = json.loads(GOLDEN.read_text())
     if expected != workflow:
         raise SystemExit(
             f"kernel-release.yml snapshot mismatch at {first_difference(expected, workflow)}\n"
-            "Commands and conditions are pinned exactly. For an intentional change, "
-            f"regenerate and review the snapshot in the same PR:\n{UPDATE}"
+            "Only run and if allow different trailing newlines. For an intentional change, "
+            f"regenerate locally and review the snapshot in the same PR:\n{UPDATE}"
         )
 
 
 if __name__ == "__main__":
-    current = load_workflow(SOURCE)
     if sys.argv[1:] == ["--update"]:
+        if os.environ.get("CI") or os.environ.get("GITHUB_ACTIONS"):
+            sys.exit("refusing --update: CI or GITHUB_ACTIONS is set; regenerate locally")
+        current = load_workflow(SOURCE)
         GOLDEN.parent.mkdir(exist_ok=True)
         GOLDEN.write_text(render(current) + "\n")
     elif len(sys.argv) == 1:
-        check_snapshot(current)
+        check_snapshot(load_workflow(SOURCE))
     else:
         sys.exit("usage: kernel_workflow_snapshot.py [--update]")

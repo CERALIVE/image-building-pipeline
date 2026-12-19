@@ -48,7 +48,7 @@
           "uses": "actions/cache@v6",
           "with": {
             "key": "kernel-builder-${{ runner.os }}-${{ hashFiles('ci/Dockerfile.kernel', 'manifests/families/rk3588.yaml') }}",
-            "path": "~/.cache/pip\nmkosi/cache\n${{ runner.temp }}/kernel-builder.tar"
+            "path": "~/.cache/pip\nmkosi/cache\n${{ runner.temp }}/kernel-builder.tar\n"
           }
         },
         {
@@ -75,7 +75,7 @@
           "with": {
             "if-no-files-found": "error",
             "name": "kernel-candidate-${{ github.sha }}",
-            "path": "mkosi/build/kernel-releases/${{ env.KERNEL_VERSION }}/*.deb\nmkosi/build/kernel-releases/${{ env.KERNEL_VERSION }}/kernel-artifact.json\nmkosi/build/kernel-releases/${{ env.KERNEL_VERSION }}/resolved.config\nmkosi/build/kernel-releases/${{ env.KERNEL_VERSION }}/built-modules.txt\nmkosi/build/kernel-releases/${{ env.KERNEL_VERSION }}/SHA256SUMS",
+            "path": "mkosi/build/kernel-releases/${{ env.KERNEL_VERSION }}/*.deb\nmkosi/build/kernel-releases/${{ env.KERNEL_VERSION }}/kernel-artifact.json\nmkosi/build/kernel-releases/${{ env.KERNEL_VERSION }}/resolved.config\nmkosi/build/kernel-releases/${{ env.KERNEL_VERSION }}/built-modules.txt\nmkosi/build/kernel-releases/${{ env.KERNEL_VERSION }}/SHA256SUMS\n",
             "retention-days": "30"
           }
         }

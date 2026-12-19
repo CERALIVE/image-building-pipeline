@@ -81,10 +81,11 @@ admit `publish` with `tests` skipped. Before any publication, the job token
 and `candidate` jobs for the same commit. See the
 [owner sequence](../kernel-release.md#5-owner-release-sequence-manual).
 
-The snapshot pins the entire parsed `kernel-release.yml`, including exact `run`
-and `if` text, ignoring only mapping order and trailing scalar newlines.
+The snapshot pins the entire parsed `kernel-release.yml`, ignoring mapping order
+and trailing newlines only in step `run` scripts and job or step `if` conditions.
 For intentional changes, run `python3 tests/lib/kernel_workflow_snapshot.py --update`
-and review and commit `tests/golden/kernel-release.workflow.json` in the same PR.
+locally (refused when `CI` or `GITHUB_ACTIONS` is nonempty), then review and
+commit `tests/golden/kernel-release.workflow.json` in the same PR.
 
 Before anyone else receives write access, complete this checklist:
 

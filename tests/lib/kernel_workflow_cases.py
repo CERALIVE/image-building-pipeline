@@ -2,6 +2,7 @@
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 from collections.abc import Iterator
@@ -11,10 +12,39 @@ from tempfile import TemporaryDirectory
 
 import yaml
 
-from kernel_workflow_snapshot import GOLDEN, TESTS, UPDATE
+from kernel_workflow_snapshot import GOLDEN, SOURCE, TESTS, UPDATE
+
+
+def scalar_cases(source: dict) -> Iterator[tuple[str, dict]]:
+    for index in (3, 8):
+        copy = deepcopy(source)
+        inputs = copy["jobs"]["candidate"]["steps"][index]["with"]
+        inputs["path"] = inputs["path"].removesuffix("\n")
+        yield f"candidate step {index}: strip with.path newline", copy
+    for path in (
+        ("publish", "concurrency", "group"),
+        ("publish", "environment"),
+        ("candidate", "env", "KERNEL_RELEASE_TAG"),
+        ("publish", "env", "KERNEL_RELEASE_TAG"),
+        ("publish", "runs-on", "group"),
+        ("publish", "runs-on", "labels"),
+        ("tests", "needs"),
+        ("publish", "needs", 0),
+    ):
+        for variant in ("newline", "space", "case"):
+            copy = deepcopy(source)
+            target = copy["jobs"]
+            for key in path[:-1]:
+                target = target[key]
+            value = target[path[-1]]
+            target[path[-1]] = {
+                "newline": value + "\n", "space": value + " ", "case": value.upper(),
+            }[variant]
+            yield f"{'.'.join(map(str, path))}: {variant}", copy
 
 
 def rejected(source: dict) -> Iterator[tuple[str, dict]]:
+    yield from scalar_cases(source)
     for name in ("tests", "candidate", "publish"):
         for path in (("environment",), ("runs-on", "group"), ("runs-on", "labels")):
             copy = deepcopy(source)
@@ -128,7 +158,36 @@ def accepted(source: dict) -> Iterator[tuple[str, str]]:
     yield "trailing-newlines", yaml.dump(copy, Dumper=LayoutDumper)
 
 
+def check_update_guard(root: Path) -> None:
+    """Run even the unguarded parent CLI only against a disposable golden."""
+    tool = root / "tests/lib/kernel_workflow_snapshot.py"
+    workflow = root / ".github/workflows/kernel-release.yml"
+    golden = root / "tests/golden" / GOLDEN.name
+    for path in (tool, workflow, golden):
+        path.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(TESTS / "lib" / tool.name, tool)
+    shutil.copyfile(SOURCE, workflow)
+    command = [sys.executable, "-B", str(tool)]
+    for label in ("missing", "empty"):
+        if label == "empty":
+            golden.touch()
+        result = subprocess.run(command, capture_output=True, text=True, timeout=10, check=False)
+        assert result.returncode == 1 and "missing or empty" in result.stderr, result.stderr
+        print(f"{label} golden: REJECT")
+    golden.write_text("sentinel")
+    for ci, actions in (("false", ""), ("", "0"), ("true", "true")):
+        result = subprocess.run(
+            [*command, "--update"], env={**os.environ, "CI": ci, "GITHUB_ACTIONS": actions},
+            capture_output=True, text=True, timeout=10, check=False,
+        )
+        assert result.returncode == 1 and "refusing --update" in result.stderr, result.stderr
+        assert golden.read_text() == "sentinel"
+        print(f"--update CI={ci!r} GITHUB_ACTIONS={actions!r}: REJECT")
+
+
 def exercise(directory: Path) -> None:
+    with TemporaryDirectory() as scratch:
+        check_update_guard(Path(scratch))
     source = json.loads(GOLDEN.read_text())
     path = directory / "kernel-release.yml"
     path.touch(exist_ok=False)  # Never overwrite a real workflow.
