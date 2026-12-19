@@ -116,6 +116,7 @@ echo {path} >> trace
     (root / "bats").write_text("""#!/bin/bash
 set -eu
 if [[ $1 == --version ]]; then echo 'Bats stub'; exit; fi
+if [[ $1 == --count ]]; then shift; echo "$((2 * $#))"; exit; fi
 for file in "$@"; do "$file"; done
 """)
     (root / "bats").chmod(0o755)
@@ -139,7 +140,9 @@ for file in "$@"; do "$file"; done
     assert not (root / "trace").exists() and not (root / "completed.tsv").exists()
 
     # No selector: all shells, all Bats, then the tail, without a receipt.
-    invoke(["./runner"])
+    output = invoke(["./runner"])
+    assert "[shell 1/3] d.sh" in output and "[shell 3/3] f.sh" in output
+    assert "6 tests in 3 files" in output
     assert (root / "trace").read_text().splitlines() == [
         fixture, "d.sh", "e.sh", "f.sh", "a.bats", "b.bats", "c.bats", *tail,
     ]
@@ -153,7 +156,11 @@ for file in "$@"; do "$file"; done
     for i, paths in enumerate(groups, 1):
         folder = root / "receipts" / f"completed-2-{i}"
         folder.mkdir(parents=True)
-        invoke(["./runner"], CERALIVE_CI_SHARD=str(i), RUNNER_TEMP=str(folder))
+        output = invoke(["./runner"], CERALIVE_CI_SHARD=str(i), RUNNER_TEMP=str(folder))
+        if i == 1:
+            assert "4 tests in 2 files" in output and "[shell " not in output
+        if i == 4:
+            assert "[shell 2/2] f.sh" in output and " tests in " not in output
         expected = [fixture, *paths, *(tail if i == 4 else [])]
         assert (root / "trace").read_text().splitlines() == expected
         (root / "trace").unlink()

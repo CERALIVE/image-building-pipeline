@@ -443,6 +443,8 @@ Hosted CI and the disposable kernel-release VM source `ci/provision-test-host.sh
 for Python requirements, pinned RAUC, D-Bus reload and bounded image pulls.
 Only hosted CI uses four isolated checkouts. The release VM runs the full
 suite once with all four real contracts required.
+Both print `[shell k/N]` before each shell suite and the Bats test and file
+totals for the current run or shard.
 
 The complete hardware-free CI/test entrypoint is
 `CERALIVE_RUN_REAL_AVAHI_CONTRACT=required

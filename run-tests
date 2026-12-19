@@ -154,7 +154,11 @@ record() {
 "${DEV_PKI_GENERATOR}"
 record default-fixture "$DEV_PKI_GENERATOR"
 
+shell_total=${#SHELL_SUITES[@]}
+shell_done=0
 for suite in "${SHELL_SUITES[@]}"; do
+  shell_done=$((shell_done + 1))
+  printf '== [shell %d/%d] %s ==\n' "$shell_done" "$shell_total" "${suite#"${HERE}/"}"
   "${suite}"
   record default-shell "$suite"
 done
@@ -188,7 +192,8 @@ else
 fi
 
 if (( ${#SUITES[@]} )); then
-  echo "== CeraLive v2 unit suites (bats $(bats --version | awk '{print $2}')) — ${mode} =="
+  bats_total="$(bats --count "${SUITES[@]}" 2>/dev/null || echo '?')"
+  echo "== CeraLive v2 unit suites (bats $(bats --version | awk '{print $2}')) — ${mode} — ${bats_total} tests in ${#SUITES[@]} files =="
   bats ${bats_args[@]+"${bats_args[@]}"} "${SUITES[@]}"
   record default-bats "${SUITES[@]}"
 fi
