@@ -28,6 +28,9 @@
 #
 # shellcheck shell=bash
 
+# Keep traces off the socket and journal. Unsetting BASH_XTRACEFD can close stdout.
+{ set +x; } >/dev/null 2>&1
+export -n SHELLOPTS BASH_XTRACEFD PS4
 set -uo pipefail
 
 PROG="ceralive-portal"

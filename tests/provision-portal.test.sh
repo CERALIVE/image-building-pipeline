@@ -298,23 +298,56 @@ grep -qxF -- '-t ceralive-portal -- nmcli connection add failed (rc=2)' "${NM_LO
 ! called "systemd-run"                           && pass "no handoff after a failed add" || fail "no handoff after a failed add"
 
 echo "== Scenario C3: detached join diagnostics stay private =="
-for outcome in success failure; do
+seed_legacy_state() {
   reset_state
+  chmod 0755 "${STATE}"
+  printf 'Neighbour\n' >"${STATE}/scan.txt"
+  printf 'ssid=OldTarget\n' >"${STATE}/last-error"
+  printf 'ssid=OldSetup\n' >"${STATE}/portal-active"
+  chmod 0644 "${STATE}"/{scan.txt,last-error,portal-active}
+}
+
+check_private_state() {
+  local path mode expected
+  for path in "${STATE}" "${STATE}"/{scan.txt,last-error,portal-active} "${@:2}"; do
+    expected=600
+    if [[ "${path}" == "${STATE}" ]]; then expected=700; fi
+    mode="$(stat -c %a "${path}")"
+    [[ "${mode}" == "${expected}" ]] && pass "$1: private ${path#"${SANDBOX}/"}" ||
+      fail "$1: ${path#"${SANDBOX}/"} mode ${mode}, expected ${expected}"
+  done
+}
+
+seed_legacy_state
+CERALIVE_PROVISION_ACTIVE_FLAG="${SANDBOX}/connected/portal-active" STUB_CONNECTIVITY=full \
+  bash "${PROVISION}" start >/dev/null && called 'CONNECTIVITY general status' &&
+  ! called 'dev wifi list' && ! called 'start ceralive-portal.socket' &&
+  pass "connected upgrade skips setup" || fail "connected upgrade skips setup"
+check_private_state connected
+
+reset_state
+install -m 0644 "${SCAN_SRC}" "${SANDBOX}/unrelated"
+ln -s "${SANDBOX}/unrelated" "${STATE}/last-error"
+setup_recovery_ap && [[ "$(stat -c %a "${SANDBOX}/unrelated")" == 644 ]] &&
+  pass "repair does not chmod a symlink target" || fail "repair does not chmod a symlink target"
+
+for outcome in success failure; do
+  seed_legacy_state
+  export CERALIVE_PROVISION_ACTIVE_FLAG="${SANDBOX}/run-${outcome}/portal-active"
   ssid="PrivateNet-333-${outcome}"
   psk="PrivateKey-333-${outcome}"
   form="ssid=${ssid}&psk=${psk}"
-  # An older image may have left readable files, even under a private umask.
-  install -m 0644 /dev/null "${STATE}/scan.txt"
-  install -m 0644 /dev/null "${STATE}/last-error"
   : >"$(state_file force-portal)"
   : >"${NM_LOG}"
   STUB_LOG_FILE="${NM_LOG}" bash "${PROVISION}" start >>"${NM_LOG}" 2>&1
+  check_private_state "portal start (${outcome})" "${CERALIVE_PROVISION_ACTIVE_FLAG}"
+  ap_uuid="$(<"${FIXTURE_NM}/ap-uuid")"
   OUT="$(printf 'POST / HTTP/1.1\r\nContent-Length: %s\r\n\r\n%s' "${#form}" "${form}" |
-    CERALIVE_USER_CON_NAME="${ssid}" STUB_LOG_FILE="${NM_LOG}" bash "${PORTAL}" serve 2>>"${NM_LOG}")"
+    env SHELLOPTS=xtrace CERALIVE_USER_CON_NAME="${ssid}" STUB_LOG_FILE="${NM_LOG}" bash "${PORTAL}" serve 2>>"${NM_LOG}")"
   up_rc=0 expected=0
   if [[ "${outcome}" == failure ]]; then up_rc=4 expected=1; fi
   : >"${SANDBOX}/worker-journal"
-  run_queued_worker STUB_USER_UP_RC="${up_rc}" STUB_CONNECTIVITY=none \
+  run_queued_worker SHELLOPTS=xtrace STUB_USER_UP_RC="${up_rc}" STUB_CONNECTIVITY=none \
     STUB_PROFILE_DIAGNOSTIC="${ssid} ${psk}" STUB_LOG_FILE="${SANDBOX}/worker-journal" \
     >"${SANDBOX}/worker-out" 2>"${SANDBOX}/worker-err"
   rc=$?
@@ -323,17 +356,22 @@ for outcome in success failure; do
     ! called "wifi-sec.psk ${psk}" || ! called "connection up uuid ${SUBMISSION} ifname"; then
     fail "exercise detached join (${outcome})"
   fi
-  for sink in "${NM_LOG}" "${SANDBOX}"/worker-{out,err,journal}; do
-    grep -qF -e "${ssid}" -e "${psk}" -e 'CeraLive-Setup-f00d' -e 'ceralive-setup' "${sink}"
+  # The socket response intentionally names the target once in the heading.
+  printf '%s\n' "${OUT/Connecting to "${ssid}"/}" >"${SANDBOX}/response"
+  for sink in "${NM_LOG}" "${SANDBOX}"/worker-{out,err,journal} "${SANDBOX}/response"; do
+    grep -qF -e "${ssid}" -e "${psk}" -e 'CeraLive-Setup-f00d' -e 'ceralive-setup' \
+      -e "${SUBMISSION}" -e "${ap_uuid}" "${sink}"
     [[ $? == 1 ]] && pass "private ${sink##*/} (${outcome})" || fail "private ${sink##*/} (${outcome})"
   done
   [[ "$(stat -c %a "${STATE}/scan.txt")" == 600 ]] &&
     pass "private scan cache (${outcome})" || fail "private scan cache (${outcome})"
   if [[ "${outcome}" == failure ]]; then
+    check_private_state "failed join" "${CERALIVE_PROVISION_ACTIVE_FLAG}"
     [[ "$(stat -c %a "${STATE}/last-error")" == 600 ]] && grep -qxF "ssid=${ssid}" "${STATE}/last-error" &&
       pass "private retry banner" || fail "private retry banner"
   fi
 done
+export CERALIVE_PROVISION_ACTIVE_FLAG="${STATE}/portal-active"
 
 # ===========================================================================
 echo "== Scenario D: connect SUCCESS -> all four MAC6 conditions =="

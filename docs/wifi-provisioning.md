@@ -43,8 +43,11 @@ the interface and boot ID, it records the PHY path, ifindex and permanent MAC fo
 the join and retry checks. Hostname selection excludes only the marker's interface
 and address pair for this boot.
 
-The portal uses owner-only files (mode `0600`) for the scan list, retry banner
-and active marker. The scripts never write WiFi passwords here. NetworkManager holds the submission
+Every provisioning invocation makes the persistent directory owner-only (`0700`)
+and protects the scan list, retry banner, AP UUID receipt and active marker (`0600`).
+This includes the obsolete `portal-active` file on `/data`, even when an existing
+connection skips setup. Only the marker on `/run` identifies a live session.
+The scripts never write WiFi passwords here. NetworkManager holds the submission
 in memory until the join works, then saves it in its own `system-connections` store
 (`/etc/NetworkManager/system-connections`, bind-mounted from
 `/data/nm/system-connections`, mode `0700`).
@@ -204,7 +207,9 @@ request:
 
 The browser shows the network name on the connecting page and retry banner.
 The portal and worker log the operation and outcome without network names,
-profile names or passwords. They discard raw `nmcli` output from profile
+profile names, connection UUIDs or passwords. Both disable shell tracing before
+handling credentials and keep trace settings out of child processes.
+They discard raw `nmcli` output from profile
 changes and activation because it can repeat those values.
 
 The captive form still supports open and WPA2 networks only. A preserved WPA3
@@ -351,14 +356,18 @@ manager. It stubs `nmcli` / `ip` / `systemctl` / `systemd-run` / `timeout` and d
 real scripts through bring-up, the `GET`/`POST` page, the credential handoff, all four
 MAC6 conditions, the wrong-passphrase retry, the hard-timeout return-to-AP, and the
 out-of-band teardown verb. On both successful and failed joins it checks the
-worker's stdout, stderr and `logger` output for network names and passwords.
+worker's stdout, stderr and `logger` output for network names, connection UUIDs
+and passwords with shell tracing inherited. It checks preserved state permissions
+on connected boots, hotspot startup and failed joins.
 It also drives the unit's configured `ExecStop` after
 a simulated uplink start that skips the portal, with an AP deactivation timeout,
 with a rejected asynchronous portal stop request, and for manual stops. In the
-rejected request and manual cases it checks scoped DNS removal and preservation
-of the markers. In every stop scenario, the complete stub ledger permits only
-one bounded AP deactivation request and no other NetworkManager calls. After
-rejection, it forbids any start and any blocking stop.
+manual case it checks scoped DNS removal. Rejection retains the DNS snippet
+for cleanup. Both preserve the markers. The stop ledger checks every `timeout`
+and `nmcli` call in order, including manager queries, active UUID and mode
+checks and one bounded deactivation for an owned AP. Without ownership there
+are no NetworkManager calls. After shutdown rejection it forbids any start
+and any blocking stop.
 In the manual case it observes DNS removal and the AP request before the
 CeraUI start request. A fake manager holds a handler past the effective
 unit deadline and checks that CeraUI becomes active after the drain; native

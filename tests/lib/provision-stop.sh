@@ -128,13 +128,29 @@ stop_markers_retained() {
 }
 
 check_stop_nm_ledger() {
-  local scenario="$1" expected='' actual uuid
-  if [[ "${2:-}" != unowned ]]; then
+  local scenario="$1" mode="${2:-manual}" expected actual uuid manager inventory
+  local -a requests=()
+  printf -v manager 'argv timeout --signal=KILL 1 %q is-system-running' "${SYSTEMCTL}"
+  if [[ "${mode}" != shutdown ]]; then requests+=("${manager}"); fi
+  if [[ "${mode}" != unowned ]]; then
     uuid="$(<"${FIXTURE_NM}/ap-uuid")"
-    expected="$(printf 'argv timeout --kill-after=1 5 %q --wait 3 connection down uuid %s' "${NMCLI}" "${uuid}")"
-    if [[ "${2:-}" != timed-out ]]; then expected+=$'\n'"argv nmcli --wait 3 connection down uuid ${uuid}"; fi
+    inventory='-t -f UUID connection show --active'
+    local mode_query="-g 802-11-wireless.mode connection show uuid ${uuid}"
+    local down="--wait 3 connection down uuid ${uuid}"
+    local nm
+    printf -v nm '%q' "${NMCLI}"
+    requests+=("argv timeout --signal=KILL 1 ${nm} ${inventory}" "argv nmcli ${inventory}"
+               "argv timeout --signal=KILL 2 ${nm} ${mode_query}" "argv nmcli ${mode_query}"
+               "argv timeout --kill-after=1 5 ${nm} ${down}")
+    if [[ "${mode}" != timed-out ]]; then requests+=("argv nmcli ${down}"); fi
+    requests+=("argv timeout --signal=KILL 1 ${nm} ${inventory}" "argv nmcli ${inventory}")
+    case "${mode}" in
+      manual) requests+=("${manager}") ;;
+      timed-out) requests+=("$(printf 'argv timeout --signal=KILL 2 %q is-active --quiet ceralive-portal.socket' "${SYSTEMCTL}")") ;;
+    esac
   fi
-  actual="$(awk '/^argv (nmcli|timeout) / && / (down|delete|del|disconnect|modify|up|add) /' "${CALL_LOG}")"
+  expected="$(printf '%s\n' "${requests[@]}")"
+  actual="$(awk '/^argv (nmcli|timeout) /' "${CALL_LOG}")"
   if [[ "${actual}" == "${expected}" ]]; then
     pass "${scenario} has only the bounded AP request"
   else
@@ -211,7 +227,7 @@ check_provision_stop() {
   both_async_portal_stops_requested && pass "shutdown requests both portal stops" || fail "shutdown requests both portal stops"
   no_start_requested && pass "shutdown never requests a start" || fail "shutdown never requests a start"
   ! called 'job blocking stop ' && pass "shutdown has no blocking stop" || fail "shutdown has no blocking stop"
-  check_stop_nm_ledger "shutdown"
+  check_stop_nm_ledger "shutdown" shutdown
   [[ ! -e "${FIXTURE_NM}/ap-active" && -e "${FIXTURE_NM}/ap-profile" ]] &&
     pass "shutdown deactivates only its retained AP" || fail "shutdown deactivates only its retained AP"
   [ -e "$(state_file portal-active)" ] && pass "shutdown retains portal marker" || fail "shutdown retains portal marker"
@@ -332,7 +348,7 @@ check_provision_stop() {
      -e "${DNSDIR}/unrelated.conf" ]] &&
     pass "unit shutdown retains cleanup state after a rejected stop request" ||
     fail "unit shutdown retains cleanup state after a rejected stop request"
-  check_stop_nm_ledger "unit shutdown after rejection"
+  check_stop_nm_ledger "unit shutdown after rejection" rejected
   stop_markers_retained && pass "unit shutdown after rejection retains provisioning flags" || fail "unit shutdown after rejection retains provisioning flags"
   check_pending_portal_jobs "${stop_verb}"
   [ ! -s "${INVALID_JOB_LOG}" ] && pass "all systemctl requests were classified" || fail "all systemctl requests were classified"
@@ -371,7 +387,7 @@ check_provision_stop_deadline() {
 check_provision_stop_mutations() {
   local mutation copy root unit script witness request log dropins rc native_field
   for mutation in timeout retain quiet_start quiet_stop async_start rejected_start \
-      rejected_ap_fallback shorthand_delete drop_in stop_post default_dependencies exec_search dns_readonly \
+      rejected_ap_fallback shorthand_delete reload drop_in stop_post default_dependencies exec_search dns_readonly \
       listener_order handler_order; do
     copy="${SANDBOX}/mutation-${mutation}"
     root="${copy}/mkosi"
@@ -406,6 +422,9 @@ check_provision_stop_mutations() {
         witness="unit shutdown after rejection has only the bounded AP request" ;;
       shorthand_delete)
         sed -i '/"${TIMEOUT_BIN}" --kill-after=1 5/a\  "${NMCLI}" con del "${AP_CON_NAME}"' "${script}"
+        witness="manual unit stop has only the bounded AP request" ;;
+      reload)
+        sed -i '/"${TIMEOUT_BIN}" --kill-after=1 5/a\  "${NMCLI}" connection reload' "${script}"
         witness="manual unit stop has only the bounded AP request" ;;
       drop_in)
         dropins="${root}/mkosi.images/base/mkosi.skeleton/etc/systemd/system.control/ceralive-provision.service.d"

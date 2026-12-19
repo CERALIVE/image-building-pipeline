@@ -91,6 +91,9 @@
 #
 # shellcheck shell=bash
 
+# The detached worker can inherit tracing independently of the portal.
+{ set +x; } >/dev/null 2>&1
+export -n SHELLOPTS BASH_XTRACEFD PS4
 set -uo pipefail
 
 PROG="ceralive-provision"
@@ -440,13 +443,21 @@ should_start_portal() {
 
 # --- captive-portal support ----------------------------------------------------
 
+secure_portal_state() {
+  local path
+  [[ ! -L "${STATE_DIR}" ]] && (umask 077; mkdir -p -- "${STATE_DIR}") &&
+    chmod 700 -- "${STATE_DIR}" || return 1
+  # Older slots kept portal-active on /data. Protect it without using it as live state.
+  for path in "${SCAN_CACHE}" "${ERROR_MARKER}" "${STATE_DIR}/portal-active" "${ACTIVE_FLAG}" "${AP_RECEIPT}"; do
+    [[ ! -L "${path}" && -f "${path}" ]] || continue
+    chmod 600 -- "${path}" || [[ ! -e "${path}" ]] || return 1
+  done
+}
+
 # Single-radio devices cannot scan while in AP mode, so cache the visible SSIDs
 # BEFORE switching the radio to AP. The portal renders these as a <datalist> AND still
 # offers free-text entry. Best-effort: an empty cache just means manual entry only.
 cache_scan() {
-  mkdir -p "${STATE_DIR}"
-  # A previous image may have created these browser inputs with a wider mode.
-  if [[ -f "${ERROR_MARKER}" ]]; then chmod 600 "${ERROR_MARKER}"; fi
   install -m 600 /dev/null "${SCAN_CACHE}" || return 1
   work_call 6 "${NMCLI}" -g SSID dev wifi list --rescan yes ifname "${1//\\/\\\\}" 2>/dev/null \
     | sed 's/\\:/:/g' \
@@ -1055,6 +1066,7 @@ connect_target() {
 
 main() {
   local cmd="${1:-start}"
+  secure_portal_state || die "could not secure setup state"
   case "${cmd}" in
     service-stop) stop_ap unit-stop; exit "$?" ;;
     shutdown|stop|teardown) stop_ap "${cmd}"; exit "$?" ;;
