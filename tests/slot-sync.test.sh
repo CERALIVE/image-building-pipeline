@@ -102,9 +102,12 @@ if [[ "\$1" == "--audit" ]]; then
 fi
 for arg in "\$@"; do
   case "\$arg" in
-    --root=*source*) cat "\${DPKG_VERIFY_SOURCE_FIXTURE:-${WORK}/empty}"; exit 0 ;;
-    --root=*target*) cat "\${DPKG_VERIFY_TARGET_FIXTURE:-${WORK}/empty}"; exit 0 ;;
+    --root=*/source) cat "\${DPKG_VERIFY_SOURCE_FIXTURE:-${WORK}/empty}"; rc="\${DPKG_VERIFY_SOURCE_EXIT:-0}" ;;
+    --root=*/target) cat "\${DPKG_VERIFY_TARGET_FIXTURE:-${WORK}/empty}"; rc="\${DPKG_VERIFY_TARGET_EXIT:-0}" ;;
+    *) continue ;;
   esac
+  if [[ -n "\${DPKG_VERIFY_ERROR:-}" ]]; then echo "\$DPKG_VERIFY_ERROR" >&2; fi
+  exit "\$rc"
 done
 exit 0
 EOF
@@ -250,6 +253,7 @@ EOF
 reset_happy_fixtures() {
   rm -f "${CERALIVE_PARTLABEL_FAILURE}"
   unset DPKG_AUDIT_FIXTURE DPKG_VERIFY_SOURCE_FIXTURE DPKG_VERIFY_TARGET_FIXTURE
+  unset DPKG_VERIFY_SOURCE_EXIT DPKG_VERIFY_TARGET_EXIT DPKG_VERIFY_ERROR
   unset RAUC_OPERATION_FIXTURE HAWKBIT_ACTIVE_FIXTURE RAUC_MARK_BAD_FAIL RAUC_MARK_GOOD_FAIL
   unset RSYNC_EXIT RSYNC_SLEEP MOUNT_EXIT E2FSCK_EXIT
   unset UMOUNT_EXIT
@@ -606,6 +610,22 @@ done
 #    and prune-paths.list filtering makes a pruned-only difference a non-issue.
 # ===========================================================================
 
+for failure in target source both diagnostic; do
+  reset_happy_fixtures
+  case "${failure}" in
+    target) export DPKG_VERIFY_TARGET_EXIT=1 ;;
+    source) export DPKG_VERIFY_SOURCE_EXIT=137 ;;
+    both) export DPKG_VERIFY_SOURCE_EXIT=2 DPKG_VERIFY_TARGET_EXIT=2 DPKG_VERIFY_ERROR='dpkg: error: cannot read database' ;;
+    diagnostic) export DPKG_VERIFY_SOURCE_EXIT=1 DPKG_VERIFY_TARGET_EXIT=1 DPKG_VERIFY_ERROR='cannot read database' ;;
+  esac
+  out="$(run_run 2>&1)"; rc=$?
+  assert_eq "${failure} verify failure aborts" 1 "${rc}"
+  grep -qF 'status mark-good other' "${RAUC_CALLS}" \
+    && bad "${failure} verify failure marked other good" || ok "${failure} verify failure leaves other bad"
+  [[ ! -e "${CERALIVE_SYNC_RECEIPT_FILE}" ]] \
+    && ok "${failure} verify failure leaves no receipt" || bad "${failure} verify failure published receipt"
+done
+
 reset_happy_fixtures
 printf '??5?????? c /etc/only-on-source.conf\n' >"${WORK}/verify-source.txt"
 printf '\n' >"${WORK}/verify-target.txt"
@@ -623,6 +643,14 @@ export DPKG_VERIFY_TARGET_FIXTURE="${WORK}/verify-both.txt"
 out="$(run_run 2>&1)"; rc=$?
 assert_eq "identical non-empty verify output (conffile modified on both) does not fail" 0 "${rc}"
 grep -qF 'status mark-good other' "${RAUC_CALLS}" && ok "mark-good called when verify output is identical, even though non-empty" || bad "mark-good not called: $(<"${RAUC_CALLS}")"
+
+reset_happy_fixtures
+export DPKG_VERIFY_SOURCE_FIXTURE="${WORK}/verify-both.txt"
+export DPKG_VERIFY_TARGET_FIXTURE="${WORK}/verify-both.txt"
+export DPKG_VERIFY_SOURCE_EXIT=1 DPKG_VERIFY_TARGET_EXIT=1
+out="$(run_run 2>&1)"; rc=$?
+assert_eq "matching conffile findings with verify status 1 pass" 0 "${rc}"
+grep -qF 'status mark-good other' "${RAUC_CALLS}" && ok "matching findings allow mark-good" || bad "matching findings blocked mark-good"
 
 reset_happy_fixtures
 printf '??5?????? c /var/log/pruned.log\n' >"${WORK}/verify-source-pruned.txt"
