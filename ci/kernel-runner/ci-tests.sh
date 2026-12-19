@@ -29,9 +29,12 @@ getent passwd ceralive-ota >/dev/null || sudo useradd --system --no-create-home 
 sudo busctl call --system org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus ReloadConfig
 source manifests/target-release.env
 engine() { python3 "${ROOT}/ci/container-engine.py" docker "$@"; }
-engine pull "debian:${RELEASE}"
+# Pinned like v2-ci.yml: the moving tag changed on 2026-12-19 and its apt broke kernel-stage-real. Bump both together.
+image=debian:trixie@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2
+[[ "${image}" == "debian:${RELEASE}@"* ]]
+engine pull "${image}"
 engine pull "debian:${RELEASE}-slim"
-container="$(engine create --cpus=1 --memory=1g --network none "debian:${RELEASE}")"
+container="$(engine create --cpus=1 --memory=1g --network none "${image}")"
 trap 'engine rm "${container}"; rm -rf -- "${work}"' EXIT
 engine export "${container}" >"${RUNNER_TEMP}/kernel-stage-rootfs.tar"
 export CERALIVE_KERNEL_STAGE_ROOTFS="${RUNNER_TEMP}/kernel-stage-rootfs.tar"
