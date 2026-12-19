@@ -26,6 +26,10 @@ Reference relocation is documentation-only; it does not qualify hardware or auth
 `tests/` contract suites; `tools/` generators; `fleet/` fleet support; `docs/` engineering reference.
 
 ## COMMANDS
+Local advisory selection: `python3 -I ci/affected-tests.py`. See
+[preflight](README.md#local-affected-test-preflight-exists) for run limits and replay.
+Keep `tests/registry.tsv` authoritative. Never pass selected paths to `run-tests`.
+
 PR lint/test jobs in `.github/workflows/v2-ci.yml` (no image build required):
 ```bash
 mapfile -t files < <(git ls-files '**/*.sh' 'build' 'dev-push' 'run-tests')

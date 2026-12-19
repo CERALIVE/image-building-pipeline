@@ -12,6 +12,7 @@
 1	tests/hdmirx-edid-contract.bats
 1	tests/journal-diagnosability.bats
 1	tests/variant-contract.bats
+1	tests/affected-tests.bats
 1	tests/bootloader-variant.bats
 2	tests/rk3588-ab-contract.bats
 1	tests/bench-partlabels.bats
