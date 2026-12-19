@@ -152,4 +152,5 @@ awk '
   END { exit failed || seen != 1 }
 ' "${PIPELINE_DIR}/.github/workflows/v2-ci.yml"
 
+python3 "${HERE}/ci_shards_test.py"
 printf 'production CI/scope contract: PASS\n'

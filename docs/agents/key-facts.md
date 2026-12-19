@@ -566,6 +566,27 @@ Four things to know before editing it:
   `run-tests --list`, which is both the current source of truth and a stronger
   claim (a text grep would also match a commented-out line).
 
+### Hosted test shards [EXISTS]
+
+`v2-ci.yml` sets `CERALIVE_CI_SHARD` to one digit (`1` through `4`) and all
+four real contract flags to `required`. Without a selector the full runner
+keeps its local gates. `--list` always lists both default classes in full.
+Assign each default path once in `tests/ci-shards.tsv`; registry order wins.
+Inspect a slice without executing it: `python3 -I ci/reconcile-shards.py --select 4`.
+
+Each isolated checkout generates its own dev PKI. Leg 1 runs grouped Bats
+files, leg 2 only `rk3588-ab-contract.bats`, and legs 3 and 4 run shell files.
+Keep `fetch-debs-apt-sandbox` before `apt-first-party-origin` on leg 4 for
+the local Debian image. Leg 4 then runs Avahi, mock rollback, real RAUC and
+cleanup in sequence. Do not run multiple legs in one working tree.
+
+Only `$RUNNER_TEMP/completed.tsv` travels to the summary. Its header binds
+`GITHUB_RUN_ID`, `GITHUB_RUN_ATTEMPT`, `GITHUB_SHA` and shard. Rows record
+successful file invocations, not individual TAP results. The summary checks
+all four artifacts against the registry and assignments. Rerun the whole
+workflow: partial retries cannot reuse receipts from earlier attempts.
+`python3 tests/ci_shards_test.py` exercises this offline with inert fixtures.
+
 **A privilege-needing ASSERTION inside an always-run file gets an internal gate,
 NOT a registry reclassification** [EXISTS]
 
