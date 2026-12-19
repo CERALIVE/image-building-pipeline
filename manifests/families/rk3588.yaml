@@ -233,7 +233,7 @@ variants:
       # The patch series is a BUILD INPUT and is exact-pinned like every other
       # BSP input — an IMMUTABLE commit, never a branch.
       #
-      # WHAT THIS PIN IS. 365b24632940 is the `main` commit of
+      # HISTORICAL SERIES. 365b24632940 is the `main` commit of
       # CERALIVE/rk3588-kernel-patches produced by the squash-merge of PR #15,
       # which advances the `island/` lane to v2026.9.2. At it, patches/series carries 24 ACTIVE
       # members in FOUR lanes:
@@ -289,9 +289,8 @@ variants:
       # that historical platform result is not evidence for every later pin.
       # The v2026.9.4 kernel repair separately passed the specified Rock 5B+
       # workloads on a full branch-built edge candidate on 2026-09-15, followed
-      # by verified restoration to production B. That Rock receipt is sufficient
-      # for this kernel pin; it is not a fleet release or qualification of an
-      # image combining the later R0 userspace swap with this kernel.
+      # by verified restoration to production B. That receipt does not
+      # qualify revision 10 on either board.
       #
       # PIN HYGIENE — pin a SHA a fresh clone can reach, never a PR-head SHA. A
       # squash-merge orphans the pre-merge branch head, so pinning that would pin
@@ -299,15 +298,16 @@ variants:
       # why this pin is the RESULTING `main` commit and not the branch tip.
       # Verified before pinning: `git ls-remote
       # https://github.com/CERALIVE/rk3588-kernel-patches.git refs/heads/main`
-      # answers bc7e44fa35d3eded23567dd48e65f6dc799f4b34 (PR #28), with a
-      # 32-entry patches/series. Patch 0029's Rock Try.SRC preference is retired:
-      # the Rock connector defaults to sink; the Orange connector stays source.
-      # The whole series applies to v7.2 with its post-apply gate green.
+      # answers 60101cd43be6c622a627246a75c259e0eeb171eb (PR #35).
+      # 39 active patches across 58 slots retain nine island v2026.9.5 members.
+      # 0052-0053 fix USB-C camera attachment in both Rock plug orientations;
+      # 0054-0058 drain FUSB302 Power Delivery messages on both boards.
+      # Rock still defaults to sink and Orange to source.
       # Island v2026.9.4: artifact-bound Rock qualification passed 2026-09-15.
       # Scope/receipts: docs/kernel-build-from-source.md, RGA ownership section.
       # Changes require independent exact-head review before merge.
       patches_git_url: https://github.com/CERALIVE/rk3588-kernel-patches.git
-      patches_commit: bc7e44fa35d3eded23567dd48e65f6dc799f4b34
+      patches_commit: 60101cd43be6c622a627246a75c259e0eeb171eb
       patches_series: patches/series
 
       defconfig_base: defconfig
@@ -320,21 +320,20 @@ variants:
 
       # kernel_release is DERIVED, never guessed: `make -s kernelrelease
       # LOCALVERSION=-ceralive-rk3588` run against a fresh v7.2 clone at the
-      # pinned commit, with this exact 32-member series applied and the resolved
-      # defconfig+fragment synced, answers 7.2.0-ceralive-rk3588.
+      # pinned commit, with all 39 patches applied and the resolved
+      # defconfig+fragment synced, must return 7.2.0-ceralive-rk3588.
       #
       # NOTE THE `.0`, because it is the whole reason that probe is mandatory.
       # v7.2 FINAL has SUBLEVEL=0, so KERNELVERSION is 7.2.0 — where the 7.1.7
       # base spelled its own three components. A "7.2-ceralive-rk3588" spelling
       # looks right, matches the tag, and would fail build-kernel.sh's own
       # `kernelrelease != KERNEL_RELEASE` assertion before one object compiles.
-      # package_version uses KERNELVERSION + -ceralive<revision>; revision 9
-      # disables the family's excluded GPU, datacenter NIC and Intel IPU drivers.
-      # The source and PR #28 patch pins are unchanged; revisions 1 to 8 are
+      # package_version uses KERNELVERSION + -ceralive<revision>; revision 10
+      # changes only the patch pin. Linux stays at v7.2; revisions 1 to 9 are
       # immutable. Tagging, the two-board drill and publication remain owner steps.
       local_version: -ceralive-rk3588
       kernel_release: 7.2.0-ceralive-rk3588
-      package_version: 7.2.0-ceralive9
+      package_version: 7.2.0-ceralive10
 
       # PLATFORM-LAYER INSTALL MAPPING. bindeb-pkg puts arm64 in-tree DTBs under
       # /usr/lib/linux-image-<KERNELRELEASE>/<soc-vendor>/; the U-Boot boot script

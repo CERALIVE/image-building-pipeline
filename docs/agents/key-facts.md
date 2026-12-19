@@ -46,11 +46,11 @@ the shared non-cancelling `ceralive-kernel-floor` job group. Strict channel JSON
 is unchanged.
 See [kernel reuse](../kernel-build-from-source.md#released-kernel-reuse-exists)
 and [release admission](../RELEASE-PROCESS.md#signed-channel-publishing-ceraui-os-agent).
-The production source revision is `7.2.0-ceralive9`, disabling the RK3588 family's
-excluded GPU, datacenter NIC and Intel IPU drivers. It retains nftables reject for
-NetworkManager shared mode and the Rock 5B+ sink-first Type-C default through
-the unchanged kernel-patches PR #28 pin; tag creation, the drill
-and publication remain owner steps. Revision 4 is already on stable APT.
+The production source revision is `7.2.0-ceralive10`. Kernel-patches PR #35
+fixes Rock USB-C camera attachment and FUSB302 Power Delivery handling.
+The driver exclusions, nftables reject and Rock sink-first default remain.
+Revision 9 was last published to stable APT. Revision 10 still needs a real
+firmware capture, a two-board drill and publication.
 
 **Kernel slot roles [PARTIAL: images on beta only; kernels on the stable APT only].** Slot marking stays scoped. The
 healthcheck is the only `mark-good` caller for the BOOTED slot, after boot

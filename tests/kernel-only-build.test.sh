@@ -390,8 +390,8 @@ import sys
 data = json.loads(pathlib.Path(sys.argv[1]).read_text())
 provenance = data['provenance']
 # Module metadata must come from the current build, not an older packaging revision.
-assert sys.argv[6] == '7.2.0-ceralive9'
-assert sys.argv[4] == 'bc7e44fa35d3eded23567dd48e65f6dc799f4b34'
+assert sys.argv[6] == '7.2.0-ceralive10'
+assert sys.argv[4] == '60101cd43be6c622a627246a75c259e0eeb171eb'
 assert [provenance[key] for key in ('kernel_source_commit', 'patches_commit', 'kernel_release', 'kernel_package_version')] == sys.argv[3:7]
 assert not [path for path, _, _ in data['modules']
             if any(fnmatch.fnmatchcase(path, pattern) for pattern in sys.argv[8].split())]
