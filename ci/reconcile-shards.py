@@ -15,6 +15,11 @@ TESTS: Final = Path(__file__).resolve().parents[1] / "tests"
 SHARDS: Final = ("1", "2", "3", "4")
 DEFAULTS: Final = ("default-shell", "default-bats")
 FIXTURE: Final = "tests/generate-dev-rauc-pki.sh"
+# These suites consume the required flags themselves, outside the shard 4 tail.
+EMBEDDED: Final = (
+    ("default-shell", "tests/kernel-stage-real.test.sh"),
+    ("default-shell", "tests/mkosi-package-staging.test.sh"),
+)
 TAIL: Final = (
     ("opt-in", "tests/real-avahi-hostname-contract.sh"),
     ("default-mock", "tests/rauc-rollback.sh"),
@@ -37,13 +42,19 @@ def partition() -> dict[str, list[tuple[str, str]]]:
     """Check both directions before serving even one shard."""
     registry: dict[str, str] = {}
     for path, _, _, execution, _ in rows("registry.tsv", 5):
+        # Assignments must match these keys verbatim. Do not normalize aliases
+        # into separate receipts for the same suite.
+        file = TESTS.parent / path
+        if (any(part in ("", ".", "..") for part in path.split("/"))
+                or file.resolve() != file or not file.is_file()):
+            raise SystemExit(f"expected canonical repository file: {path}")
         if path in registry or execution not in (
             *DEFAULTS, "default-fixture", "default-mock", "opt-in",
             "ci-job", "invoked-by-suite", "not-executed",
         ):
             raise SystemExit(f"duplicate or invalid registry entry: {path}")
         registry[path] = execution
-    for kind, path in (("default-fixture", FIXTURE), *TAIL):
+    for kind, path in (("default-fixture", FIXTURE), *EMBEDDED, *TAIL):
         if registry.get(path) != kind:
             raise SystemExit(f"expected {kind}: {path}")
     for kind in ("default-fixture", "default-mock"):

@@ -92,7 +92,8 @@ def receipt_contract(root: Path) -> None:
     fixture = "tests/generate-dev-rauc-pki.sh"
     tail = ["tests/real-avahi-hostname-contract.sh", "tests/rauc-rollback.sh",
             "tests/real-rauc-contract.sh", "tests/real-rauc-cleanup-contract.test.sh"]
-    groups = [["a.bats", "b.bats"], ["c.bats"], ["d.sh"], ["e.sh", "f.sh"]]
+    embedded = ["tests/kernel-stage-real.test.sh", "tests/mkosi-package-staging.test.sh"]
+    groups = [["a.bats", "b.bats"], ["c.bats"], ["d.sh", *embedded], ["e.sh", "f.sh"]]
     table = "".join(f"{i}\t{path}\n" for i, paths in enumerate(groups, 1) for path in paths)
     (root / TABLE).write_text(table)
     roles = {fixture: "default-fixture", **dict.fromkeys(tail, "opt-in")}
@@ -136,15 +137,16 @@ for file in "$@"; do "$file"; done
     for flag in FLAGS:
         invoke(["./runner"], 1, CERALIVE_CI_SHARD="1", **{flag: "skip"})
     listing = invoke(["./runner", "--list"], CERALIVE_CI_SHARD="2")
-    assert listing == "bats\ta.bats\nbats\tb.bats\nbats\tc.bats\nshell\td.sh\nshell\te.sh\nshell\tf.sh\n"
+    assert listing == ("bats\ta.bats\nbats\tb.bats\nbats\tc.bats\nshell\td.sh\n"
+                       f"shell\t{embedded[0]}\nshell\t{embedded[1]}\nshell\te.sh\nshell\tf.sh\n")
     assert not (root / "trace").exists() and not (root / "completed.tsv").exists()
 
     # No selector: all shells, all Bats, then the tail, without a receipt.
     output = invoke(["./runner"])
-    assert "[shell 1/3] d.sh" in output and "[shell 3/3] f.sh" in output
+    assert "[shell 1/5] d.sh" in output and "[shell 5/5] f.sh" in output
     assert "6 tests in 3 files" in output
     assert (root / "trace").read_text().splitlines() == [
-        fixture, "d.sh", "e.sh", "f.sh", "a.bats", "b.bats", "c.bats", *tail,
+        fixture, "d.sh", *embedded, "e.sh", "f.sh", "a.bats", "b.bats", "c.bats", *tail,
     ]
     (root / "trace").unlink()
     assert not (root / "completed.tsv").exists()
@@ -167,6 +169,35 @@ for file in "$@"; do "$file"; done
         if i == 3:
             invoke(verify, 1)  # missing fourth leg
     invoke(verify)
+    # Mutate all three inputs together: a matching receipt must not excuse drift.
+    third = root / "receipts/completed-2-3/completed.tsv"
+    original = third.read_text()
+    accepted: list[str] = []
+
+    def check_drift(path: str) -> None:
+        result = subprocess.run(verify, cwd=root, env=env, capture_output=True, timeout=10)
+        if result.returncode == 0:
+            accepted.append(path)
+        else:
+            assert result.returncode == 1 and path.encode() in result.stderr, result
+
+    for path in embedded:
+        (root / REGISTRY).write_text(registry.replace(
+            f"{path}\tshell\tunit\tdefault-shell", f"{path}\tshell\tunit\topt-in"))
+        (root / TABLE).write_text(table.replace(f"3\t{path}\n", ""))
+        third.write_text(original.replace(f"default-shell\t{path}\n", ""))
+        check_drift(path)
+    (root / "tests/link.sh").symlink_to("kernel-stage-real.test.sh")
+    for alias in ("tests/./kernel-stage-real.test.sh", "tests//kernel-stage-real.test.sh",
+                  "tests/../tests/kernel-stage-real.test.sh", "tests/link.sh"):
+        (root / REGISTRY).write_text(registry + f"{alias}\tshell\tunit\tdefault-shell\tstub\n")
+        (root / TABLE).write_text(table + f"3\t{alias}\n")
+        third.write_text(original + f"default-shell\t{alias}\n")
+        check_drift(alias)
+    assert not accepted, f"accepted missing or aliased contracts: {accepted}"
+    (root / REGISTRY).write_text(registry)
+    (root / TABLE).write_text(table)
+    third.write_text(original)
     extra = root / "receipts/completed-2-1/extra"
     extra.touch()
     invoke(verify, 1)
@@ -188,6 +219,7 @@ for file in "$@"; do "$file"; done
         (root / TABLE).write_text(bad)
         invoke(["python3", "-I", VERIFY, "--select", "1"], 1)
     (root / TABLE).write_text(table)
+    (root / "new.sh").touch()
     (root / REGISTRY).write_text(registry + "new.sh\tshell\tunit\tdefault-shell\tnew\n")
     invoke(verify, 1)
     invoke(["python3", "-I", VERIFY, "--select", "1"], 1)

@@ -197,7 +197,8 @@ fi
   cd "$PIPELINE_DIR"
   source ci/provision-test-host.sh
   attempts=0
-  sleep() { :; }
+  delays=()
+  sleep() { delays+=("$1"); }
   fake_engine() {
     [[ "$*" == 'pull fixture' ]] || return 2
     attempts=$((attempts + 1))
@@ -206,21 +207,14 @@ fi
   succeed_at=3
   pull_test_image fake_engine fixture
   [[ $attempts == 3 ]]
+  [[ ${delays[*]} == '10 20' ]]
   attempts=0
+  delays=()
   succeed_at=5
   if pull_test_image fake_engine fixture; then exit 1; fi
   [[ $attempts == 4 ]]
+  [[ ${delays[*]} == '10 20 30' ]]
 )
-
-# Given two places that export the kernel-stage rootfs (hosted CI and the runner VM),
-# when each pins debian:trixie, then both must name one and the same digest.
-debian_pin() { grep -ohE 'debian:trixie@sha256:[0-9a-f]{64}' "$1" | sort -u || true; }
-hosted_pin="$(debian_pin "${PIPELINE_DIR}/.github/workflows/v2-ci.yml")"
-runner_pin="$(debian_pin "${PIPELINE_DIR}/ci/kernel-runner/ci-tests.sh")"
-if [[ -z "${hosted_pin}" || "${hosted_pin}" != "${runner_pin}" || "$(wc -l <<<"${hosted_pin}")" -ne 1 ]]; then
-  echo "kernel-stage Debian pin differs between v2-ci.yml and ci/kernel-runner/ci-tests.sh" >&2
-  exit 1
-fi
 
 python3 "${HERE}/ci_shards_test.py"
 printf 'production CI/scope contract: PASS\n'

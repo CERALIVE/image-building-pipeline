@@ -58,7 +58,9 @@ pull_test_image() {
   local attempt
   for attempt in 1 2 3 4; do
     "$1" pull "$2" && return 0
-    sleep $((attempt * 10))
+    if (( attempt < 4 )); then
+      sleep $((attempt * 10))
+    fi
   done
   return 1
 }
