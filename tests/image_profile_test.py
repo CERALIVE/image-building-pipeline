@@ -3034,11 +3034,26 @@ def test_guest_poweroff_does_not_depend_on_image_completion_marker() -> None:
                     assert os.write(writer, b"x" * capacity) == capacity
                     writers.append(writer)
                 termios.tcflow(slave, termios.TCOOFF)
-                for status, sink in product((0, 1, 37), (str(root / "serial"), os.ttyname(slave), "/dev/full")):
+                serial = str(root / "serial")
+                cases = [(status, sink, False) for status in (0, 1, 37)
+                         for sink in (serial, os.ttyname(slave), "/dev/full")]
+                for status, sink, expired in [*cases, (37, serial, True)]:
+                    script = wrapper.replace("/dev/ttyS0", sink)
+                    if sink == serial:
+                        pathlib.Path(serial).unlink(missing_ok=True)
+                        # Force any active deadline to expire after truncation, before printf.
+                        script = '''serial=$2
+timeout() {
+    if [[ $3 == 0s ]]; then command timeout "$@"; else : >"$serial"; return 137; fi
+}
+''' + script
+                        if not expired:
+                            # Wait for the actual writer; guest.wait still bounds the whole wrapper.
+                            script = script.replace("0.25s", "0s")
                     observed.unlink(missing_ok=True)
                     returned.unlink(missing_ok=True)
                     with subprocess.Popen(
-                        ["/bin/bash", "-c", wrapper.replace("/dev/ttyS0", sink), "fixture", str(status)],
+                        ["/bin/bash", "-c", script, "fixture", str(status), sink],
                         env={"PATH": f"{root}:/usr/bin:/bin"}, start_new_session=True,
                         stdout=writers[0], stderr=writers[1],
                     ) as guest:
@@ -3052,8 +3067,10 @@ def test_guest_poweroff_does_not_depend_on_image_completion_marker() -> None:
                             if not observed.is_file() or guest.returncode != status:
                                 failures.append((sink, status, observed.is_file(), guest.returncode))
                     assert returned.read_bytes() == frame.getvalue()
-                    if sink == str(root / "serial"):
-                        assert pathlib.Path(sink).read_bytes() == f"\nCERALIVE_JOB_DONE={status}\n".encode()
+                    if sink == serial:
+                        actual = pathlib.Path(sink).read_bytes()
+                        expected = b"" if expired else f"\nCERALIVE_JOB_DONE={status}\n".encode()
+                        assert actual == expected, (status, expired, actual)
         finally:
             os.close(slave)
             os.close(master)
