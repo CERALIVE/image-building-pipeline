@@ -251,6 +251,8 @@ pin = (repo / 'manifests/rauc-deb-versions.txt').read_text()
 with tempfile.TemporaryDirectory() as scratch:
     root = Path(scratch)
     (root / 'manifests').mkdir()
+    (root / 'ci').mkdir()
+    (root / 'ci/provision-test-host.sh').symlink_to(repo / 'ci/provision-test-host.sh')
     output = root / 'github-output'
 
     def invoke(text):

@@ -412,6 +412,40 @@ Bulk/dry-run forms cut across every cell: `./build --all`, `./build --only
 plan with no image written (see the executed transcript in
 [`docs/DEVICE-BRINGUP.md`](docs/DEVICE-BRINGUP.md) §2).
 
+### Local affected-test preflight [EXISTS]
+
+Before pushing, run `python3 -I ci/affected-tests.py` to see likely registry
+tests and why they match. It compares the merge base with `origin/master`
+(`--base REV` overrides it) and includes staged, unstaged and untracked files.
+`--head REV` explains a historical tree instead, without checking it out.
+
+On a **trusted checkout** with the normal test dependencies installed, add
+`--run` to stop at the first failure. Only the two RK3588 pin assertions,
+the image and capsule Python cases through Bats, and the offline MPP shell
+contract are eligible, and only when selected. They run serially at nice +10.
+Other matches are advisory. Exit 2 means no selection, a lookup error, or
+incomplete execution. Dynamic paths may be missed and shared helpers can
+overselect. **Always keep the full gate.**
+
+Check the selector with `python3 -I tests/affected_tests_test.py`. Add
+`--replay` for the separate static PR #354 check (requires the original
+bump, failed and fixed commits locally, not just the squash).
+
+### Full test gate
+
+`./run-tests --list` prints the full default file list without running it.
+Hosted CI partitions that list across four isolated runners with
+`CERALIVE_CI_SHARD=1` through `4`. Leave it unset locally. Add each new default
+file to both `tests/registry.tsv` and `tests/ci-shards.tsv`.
+See [shard checks and reruns](docs/agents/key-facts.md#hosted-test-shards-exists).
+
+Hosted CI and the disposable kernel-release VM source `ci/provision-test-host.sh`
+for Python requirements, pinned RAUC, D-Bus reload and bounded image pulls.
+Only hosted CI uses four isolated checkouts. The release VM runs the full
+suite once with all four real contracts required.
+Both print `[shell k/N]` before each shell suite and the Bats test and file
+totals for the current run or shard.
+
 The complete hardware-free CI/test entrypoint is
 `CERALIVE_RUN_REAL_AVAHI_CONTRACT=required
 CERALIVE_RUN_REAL_RAUC_CONTRACT=required

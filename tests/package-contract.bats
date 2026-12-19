@@ -453,6 +453,7 @@ load manifest-helpers
 
 @test "v2 CI: resolver dependency cache is content-addressed and covers every resolver job" {
   run python3 - "$REPO_ROOT" <<'PY'
+import subprocess
 import sys
 from pathlib import Path
 
@@ -472,6 +473,10 @@ for job_id in ("schema-validate", "bats", "build-matrix", "build-plan-xrunner"):
         "key": expected_key,
     }, f"{job_id}: unexpected pip cache declaration: {cache!r}"
     install = next(step["run"] for step in steps if step.get("name", "").startswith("Install "))
+    if job_id == "bats":
+        assert install.splitlines() == ["source ci/provision-test-host.sh", "install_test_requirements"]
+        install = subprocess.check_output(
+            ["bash", "-ec", 'pip() { echo "pip $*"; }\n' + install], cwd=repo_root, text=True)
     assert "pip install --quiet --requirement ci/requirements-ci.txt" in install, job_id
 
 print("V2-CI-PIP-CACHE-OK")
@@ -1696,8 +1701,8 @@ REPRO
   grep -Eq "$env_re" <<< "$env_names"
   env_without_board="$(sed -E 's/(^|[[:space:]])CERALIVE_BOARD([[:space:]]|$)/\1CERALIVE_BOARD_BACKUP\2/g' <<< "$env_names")"
   [ "$env_without_board" != "$env_names" ]
-  ! grep -Eq "$env_re" <<< "$env_without_board"
-  ! grep -Eq "$env_re" <<< '# CERALIVE_BOARD'
+  run -1 grep -Eq "$env_re" <<< "$env_without_board"
+  run -1 grep -Eq "$env_re" <<< '# CERALIVE_BOARD'
 
   local pass_names pass_without_board pass_re
   pass_names="$(sed -n '/^PassEnvironment=/p' "$PIPELINE_DIR/mkosi/mkosi.conf")"
@@ -1706,8 +1711,8 @@ REPRO
   grep -Eq "$pass_re" <<< "$pass_names"
   pass_without_board="$(sed -E 's/(^|[[:space:]])CERALIVE_BOARD([[:space:]]|$)/\1CERALIVE_BOARD_BACKUP\2/g' <<< "$pass_names")"
   [ "$pass_without_board" != "$pass_names" ]
-  ! grep -Eq "$pass_re" <<< "$pass_without_board"
-  ! grep -Eq "$pass_re" <<< '# PassEnvironment=CERALIVE_BOARD'
+  run -1 grep -Eq "$pass_re" <<< "$pass_without_board"
+  run -1 grep -Eq "$pass_re" <<< '# PassEnvironment=CERALIVE_BOARD'
 }
 
 # ===========================================================================
@@ -1955,7 +1960,7 @@ REPRO
   # The reference is todo 31's merged baseline: shared.list + both family deltas,
   # nothing else. Drives the SHIPPED common.sh helper, flag unset.
   local got
-  got="$(CERALIVE_DEBUG_IMAGE= runtime_pkg_lists | xargs -n1 basename | sort)"
+  got="$(CERALIVE_DEBUG_IMAGE='' runtime_pkg_lists | xargs -n1 basename | sort)"
   run diff <(printf '%s\n' rk3588.delta.list shared.list x86_64.delta.list) <(printf '%s\n' "$got")
   [ "$status" -eq 0 ]
 
@@ -2153,14 +2158,16 @@ ROWS
 
 @test "RK3588 plugin package and shared object remain covered by both sysext exclusion sets" {
   local conf patterns pattern package_matched so_matched
+  local package=gstreamer1.0-rockchip-ceralive library=libgstrockchipmpp.so
   for conf in "$PIPELINE_DIR/mkosi/app/cog-display.sysext.conf" \
               "$PIPELINE_DIR/mkosi/app/srtla.sysext.conf"; do
     patterns="$(sed -n 's/^SYSEXT_EXCLUDE_NAMES="\(.*\)"$/\1/p' "$conf")"
     package_matched=0
     so_matched=0
     for pattern in $patterns; do
-      [[ "gstreamer1.0-rockchip-ceralive" == $pattern ]] && package_matched=1
-      [[ "libgstrockchipmpp.so" == $pattern ]] && so_matched=1
+      # A matching exclusion glob consumes the entire name.
+      [[ -z "${package##$pattern}" ]] && package_matched=1
+      [[ -z "${library##$pattern}" ]] && so_matched=1
     done
     [ "$package_matched" -eq 1 ]
     [ "$so_matched" -eq 1 ]

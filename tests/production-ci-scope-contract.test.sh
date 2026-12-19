@@ -41,6 +41,37 @@ assert len(checks) == 1, "PR unit job must run the offline upstream watcher self
 assert "if" not in checks[0] and not checks[0].get("continue-on-error"), checks[0]
 assert not checks[0].get("env"), "offline self-test must not require credentials"
 
+# Each hosted step starts a new shell. Only a cache hit may bypass compilation.
+source = "source ci/provision-test-host.sh"
+phases = ["install_test_requirements", "read_rauc_pin", 'build_test_rauc "$work"',
+          "verify_test_rauc", "reload_test_bus"]
+def provisioning_calls(script, engine):
+    lines = [line.strip() for line in script.splitlines()]
+    calls = [line for line in lines if line.split(" ", 1)[0] in
+             {phase.split()[0] for phase in phases} | {"pull_test_image"}]
+    if calls:
+        assert lines.count(source) == 1 and lines.index(source) < lines.index(calls[0]), script
+    return [call.replace(f"pull_test_image {engine} ", "pull_test_image ") for call in calls]
+
+hosted = []
+for step in steps:
+    calls = provisioning_calls(step.get("run", ""), "docker")
+    if calls:
+        assert not step.get("continue-on-error"), step
+        condition = "steps.rauc-cache.outputs.cache-hit != 'true'" if calls == [phases[2]] else None
+        assert step.get("if") == condition, step
+        hosted.extend(calls)
+runner = Path(sys.argv[2]).with_name("kernel-runner").joinpath("ci-tests.sh").read_text()
+native = provisioning_calls(runner, "engine")
+assert runner.split("unset CERALIVE_CI_SHARD\n")[-1].split() == [
+    "CERALIVE_RUN_REAL_AVAHI_CONTRACT=required", "\\",
+    "CERALIVE_RUN_REAL_RAUC_CONTRACT=required", "\\",
+    "CERALIVE_RUN_REAL_KERNEL_STAGE_CONTRACT=required", "\\",
+    "CERALIVE_RUN_REAL_PRIVILEGE_DROP_CONTRACT=required", "./run-tests",
+], "kernel runner must run the full suite with all real contracts"
+assert hosted == native == phases + ['pull_test_image "$image"', 'pull_test_image "debian:${RELEASE}-slim"'], (
+    "test host provisioning drift", hosted, native)
+
 # The only upstream mkosi source must be a full commit. Installing that
 # checkout must depend on verifying HEAD against the same pin.
 dockerfile_path = Path(sys.argv[2])
@@ -150,7 +181,7 @@ awk '
     }
   }
   END { exit failed || seen != 1 }
-' "${PIPELINE_DIR}/.github/workflows/v2-ci.yml"
+' "${PIPELINE_DIR}/ci/provision-test-host.sh" "${PIPELINE_DIR}/.github/workflows/v2-ci.yml" "${PIPELINE_DIR}/ci/kernel-runner/ci-tests.sh"
 
 # Given two places that export the kernel-stage rootfs (hosted CI and the runner VM),
 # when each pins debian:trixie, then both must name one and the same digest.
@@ -162,4 +193,28 @@ if [[ -z "${hosted_pin}" || "${hosted_pin}" != "${runner_pin}" || "$(wc -l <<<"$
   exit 1
 fi
 
+(
+  cd "$PIPELINE_DIR"
+  source ci/provision-test-host.sh
+  attempts=0
+  delays=()
+  sleep() { delays+=("$1"); }
+  fake_engine() {
+    [[ "$*" == 'pull fixture' ]] || return 2
+    attempts=$((attempts + 1))
+    (( attempts == succeed_at ))
+  }
+  succeed_at=3
+  pull_test_image fake_engine fixture
+  [[ $attempts == 3 ]]
+  [[ ${delays[*]} == '10 20' ]]
+  attempts=0
+  delays=()
+  succeed_at=5
+  if pull_test_image fake_engine fixture; then exit 1; fi
+  [[ $attempts == 4 ]]
+  [[ ${delays[*]} == '10 20 30' ]]
+)
+
+python3 "${HERE}/ci_shards_test.py"
 printf 'production CI/scope contract: PASS\n'

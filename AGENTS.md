@@ -26,6 +26,9 @@ Reference relocation is documentation-only; it does not qualify hardware or auth
 `tests/` contract suites; `tools/` generators; `fleet/` fleet support; `docs/` engineering reference.
 
 ## COMMANDS
+Local [preflight](README.md#local-affected-test-preflight-exists): `python3 -I ci/affected-tests.py`.
+`tests/registry.tsv` governs. Never pass selections to `run-tests`.
+
 PR lint/test jobs in `.github/workflows/v2-ci.yml` (no image build required):
 ```bash
 mapfile -t files < <(git ls-files '**/*.sh' 'build' 'dev-push' 'run-tests')
@@ -36,7 +39,7 @@ python3 ci/check-first-party-pins.py
 python3 ci/validate-manifests.py
 CERALIVE_RUN_REAL_AVAHI_CONTRACT=required CERALIVE_RUN_REAL_RAUC_CONTRACT=required CERALIVE_RUN_REAL_KERNEL_STAGE_CONTRACT=required CERALIVE_RUN_REAL_PRIVILEGE_DROP_CONTRACT=required ./run-tests
 ```
-Python dependencies: `ci/requirements-ci.txt`; tools/provisioning: `v2-ci.yml`.
+`v2-ci.yml` and `ci/kernel-runner/ci-tests.sh` share `ci/provision-test-host.sh` and `ci/requirements-ci.txt`.
 Workflow security: `tests/workflow-security-contract.test.sh` checks fork boundaries,
 runner groups, owner admission, checkout credentials and third-party action SHAs;
 `WORKFLOWS_DIR` selects QA fixtures.
@@ -56,11 +59,12 @@ Keep [physical bench-label verification](docs/DEFERRED.md) item 12 open without 
 ## WHERE TO LOOK
 | Code path or task | Contract |
 |---|---|
+| `run-tests`, registry, CI shards and receipts | [Suite ownership](docs/agents/key-facts.md#hosted-test-shards-exists); `tests/ci_shards_test.py` |
 | Hostname reconcile and Rock recheck logging | [Polling services](docs/agents/key-facts.md#polling-services); `tests/runtime-services.bats` |
 | CeraUI build stamps across OTA, APT and rollback | [Migration contract](docs/agents/key-facts.md); `tests/ceraui-build-stamps.test.sh` |
 | Factory-only data expansion and existing OTA media [PARTIAL] | [Partition contract](docs/partition-contract.md#8-change-control), [qualification](docs/factory-storage.md) |
 | Rock 5B+ Type-C attachment budgets, active USB guard and dual restoration | [Rock camera recovery](docs/agents/key-facts.md#rock-camera-recovery) |
-| Before changing anything else here, open docs/agents/README.md and read the contract for the subsystem you touch | [Reference index](docs/agents/README.md) |
+| Read the subsystem contract before editing | [Reference index](docs/agents/README.md) |
 | Repository scope and legacy context | [Overview (preamble)](docs/agents/overview.md) |
 | Role and ownership | [ROLE IN THE GROUP](docs/agents/role-in-the-group.md) |
 | Directory layout | [STRUCTURE](docs/agents/structure.md) |

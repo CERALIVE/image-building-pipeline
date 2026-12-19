@@ -66,6 +66,8 @@ tests/kernel-state-machine.bats	bats	unit	default-bats	kernel activation and hea
 tests/hdmirx-edid-contract.bats	bats	unit	default-bats	HDMI-RX EDID install/enable wiring, unit ordering, per-profile blob hashes, runtime profile resolution + fallback, negative conformance fixtures
 tests/journal-diagnosability.bats	bats	unit	default-bats	journald retention budget, validated persistent machine-id, one-time journal-dir migration
 tests/variant-contract.bats	bats	unit	default-bats	family variants, kernel-source pins, production-baseline byte parity
+tests/affected-tests.bats	bats	unit	default-bats	offline affected-test selector contracts on synthetic trees
+tests/affected_tests_test.py	tool	unit	invoked-by-suite	driven by affected-tests.bats; standalone --replay additionally needs local PR 354 objects
 tests/bootloader-variant.bats	bats	unit	default-bats	per-variant U-Boot selection, committed blob-identity map, readback verification and unmapped-tuple refusal
 tests/rk3588-ab-contract.bats	bats	integration	default-bats	real RK3588 A/B disk geometry and preflash gate, no hardware
 tests/bench-partlabels.bats	bats	unit	default-bats	opt-in bench PARTLABEL overlay and its production no-op
@@ -178,6 +180,8 @@ tests/kernel-artifact-cache.test.sh	shell	unit	default-shell	content-keyed kerne
 tests/immutable-r2-publication.test.sh	shell	integration	default-shell	create-only immutable publication with exact-byte recovery
 tests/recovery-script-contract.test.sh	shell	unit	default-shell	recovery.scr loads boot artifacts directly from p2 or p3
 tests/production-ci-scope-contract.test.sh	shell	unit	default-shell	production CI scope stays disjoint from bench-only knobs
+tests/ci_shards_test.py	tool	unit	invoked-by-suite	Offline shard and summary controls driven by production-ci-scope-contract.test.sh
+tests/ci-shards.tsv	fixture	support	not-executed	File ownership for the hosted unit suite, checked against this registry
 tests/workflow-security-contract.test.sh	shell	unit	default-shell	fork-safe workflow triggers, runners, permissions, credentials and immutable third-party actions
 tests/orchestrate-build-lock.test.sh	shell	integration	default-shell	per-board flock serialises staging, different boards stay parallel
 tests/boot-script-sanitize.test.sh	shell	unit	default-shell	the A/B selector against absent setexpr and an undefined loadaddr
