@@ -12,11 +12,11 @@ version. The approved workflow adapter and ephemeral VM scripts are [EXISTS].
 APT publication is [PARTIAL]: GitHub settings, runner registration, approval and
 each publication are owner actions, not performed by implementation/tests.
 The two-board bench drill for `7.2.0-ceralive3` passed on 2026-11-02 and its report is attached to that kernel's Release. Kernels are published to the stable APT channel only: `7.2.0-ceralive3` reached only the beta APT, and its identical successor `7.2.0-ceralive4` was drilled on 2026-11-03 and is on stable.
-The production source pin is now `7.2.0-ceralive9`, excluding the RK3588 family's
-discrete GPU, Intel integrated GPU, datacenter NIC and Intel IPU drivers.
-Source and patch pins retain nftables reject and the Rock 5B+ sink-first Type-C
-default through kernel-patches PR #28. Revision 9 is preparation only: no tag,
-candidate, release, bench drill or APT publication is implied.
+The production source pin is `7.2.0-ceralive10` (kernel-patches PR #35).
+Revision 9 was last published to stable APT. Revision 10 has no release
+or two-board qualification. Before merge, regenerate the firmware fixture
+from an owner-approved production build and authenticated firmware archive.
+Freeze master from merge through publication so the tag matches master.
 The owner can merge the preparation PR once CI passes and independent review
 approves it. The Rock 5B+ and Orange Pi 5 Plus image measurements are post-merge,
 pre-release evidence and are not a prerequisite for merging the kernel PR.
@@ -35,9 +35,9 @@ sizes in `ci/size-baseline.rock-5b-plus.json`,
 without raising the ceilings.
 
 New production RK3588 image builds from the merged tree require
-`linux-image-7.2.0-ceralive-rk3588=7.2.0-ceralive9` in the signed CeraLive APT
+`linux-image-7.2.0-ceralive-rk3588=7.2.0-ceralive10` in the signed CeraLive APT
 index. If that exact version is unavailable, the build fails with
-`kernel_not_on_apt` without falling back to revision 8 or compiling from source.
+`kernel_not_on_apt` without falling back to revision 9 or compiling from source.
 Kernel release and publication remain owner actions.
 
 Revision 8 carries revision 7's kernel, which is revision 6's kernel, which is revision 5's kernel,
@@ -54,7 +54,7 @@ schedule; revision 8 gives that contract the production wait. Revision 8 has a G
 | Immutable per-version candidate | EXISTS | this page |
 | APT publication of a candidate | PARTIAL, owner-gated | this page, "Publish" |
 | Device staging into the inactive slot | EXISTS as a host contract; advertised by images that carry the stager (CeraUI >= 2026.10.1), first published as `2026.10.102`, then `2026.11.1`, on beta only | [`kernel-staging.md`](kernel-staging.md) |
-| Two-board bench drill | passed for `7.2.0-ceralive3` (2026-11-02) and `7.2.0-ceralive4` (2026-11-03, on stable APT); revision 6 was drilled (2026-11-05) but needed manual resets for the rollback leg; source revision 9 is pending | [`ota-activation.md`](ota-activation.md#local-kernel-activation-and-recovery-partial) |
+| Two-board bench drill | passed for `7.2.0-ceralive3` (2026-11-02) and `7.2.0-ceralive4` (2026-11-03, on stable APT); revision 6 was drilled (2026-11-05) but needed manual resets for the rollback leg; source revision 10 is pending | [`ota-activation.md`](ota-activation.md#local-kernel-activation-and-recovery-partial) |
 
 Kernel compilation runs only inside a dedicated KVM guest on the owner's
 workstation, never on GitHub-hosted runners or a remote machine. Cheap lint

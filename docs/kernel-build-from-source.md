@@ -43,13 +43,15 @@ Two overlays exist, and both build from pinned source:
 
 ## 1. The variant model
 
-### Current pin — Rock sink-first Type-C, island v2026.9.5
+### Current pin: USB-C camera attachment and Power Delivery, island v2026.9.5
 
 `manifests/families/rk3588.yaml` pins `patches_commit`
-`bc7e44fa35d3eded23567dd48e65f6dc799f4b34`, the merged
-[kernel-patches PR #28](https://github.com/CERALIVE/rk3588-kernel-patches/pull/28).
-Its 32-entry series retires patch 0029's Rock 5B+ Try.SRC preference, leaving
-that connector's default at sink while the Orange Pi 5 Plus stays source.
+`60101cd43be6c622a627246a75c259e0eeb171eb`, the merged
+[kernel-patches PR #35](https://github.com/CERALIVE/rk3588-kernel-patches/pull/35).
+The series has 39 active patches across 58 slots. Patches 0052 and 0053
+address Rock 5B+ camera attachment in both plug orientations. Patches 0054
+through 0058 drain FUSB302 Power Delivery messages on both boards.
+Rock still defaults to sink and Orange Pi 5 Plus to source.
 Resolved-config and DTB-only proof do not qualify a kernel build or board boot.
 
 ### Previous pin — island v2026.9.5
@@ -474,12 +476,12 @@ The kernel epoch comes from the pinned kernel commit's **committer** time in
 the verified clone, before patches are applied, for image and kernel-only
 builds alike. It does not use image-repository HEAD or an ambient epoch override.
 Debian packaging timestamps, including its changelog, use that same pinned epoch.
-The production source pin is `7.2.0-ceralive9`, disabling the RK3588 family's
+The production source pin is `7.2.0-ceralive10`, disabling the RK3588 family's
 excluded discrete GPU, Intel integrated GPU, datacenter NIC and Intel IPU drivers.
 Every symbol from `HARDWARE_EXCLUDED_KCONFIG` is explicitly off in the fragment
 and independently forbidden by the production config gate. All 18 names exist
-in upstream v7.2; the source and kernel-patches PR #28 pins are unchanged.
-Bluetooth drivers and firmware roots are unchanged. Revisions 1 to 8 must never
+in upstream v7.2. Only the patch pin changes from revision 9.
+Bluetooth drivers and firmware roots are unchanged. Revisions 1 to 9 must never
 be reissued with changed bytes.
 The family fingerprint excludes DTB paths and local container image IDs, but
 includes Dockerfile bytes, base digest, sorted package/version/architecture

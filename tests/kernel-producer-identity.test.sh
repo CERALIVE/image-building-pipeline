@@ -12,7 +12,7 @@ export ROOT WORK
 ok 'production inputs include revision-9 hardware-class fragment and forbidden-list changes'
 
 kernel_test_repo "${WORK}/repo"
-kernel_test_artifact "${WORK}/artifact" 7.2.0-ceralive9 "${WORK}/repo"
+kernel_test_artifact "${WORK}/artifact" 7.2.0-ceralive10 "${WORK}/repo"
 expected="$(jq -r .input_fingerprint "${WORK}/artifact/kernel-artifact.json")"
 fingerprint() (
   set -a

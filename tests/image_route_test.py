@@ -119,7 +119,7 @@ def test_measure_populates_only_manifest_selected_release_history() -> None:
         capsule = SimpleNamespace(directory=objects, board=IDENTITY.board, device_root="unused",
                                   source_commit=IDENTITY.commit, epoch=IDENTITY.epoch)
         params = {"KERNEL_PACKAGES": KERNEL_PACKAGE, "ARCH": "arm64",
-                  "KERNEL_SOURCE_PACKAGE_VERSION": "7.2.0-ceralive9"}
+                  "KERNEL_SOURCE_PACKAGE_VERSION": "7.2.0-ceralive10"}
         job = {"identity": asdict(IDENTITY), "trust": {
             "root_der_sha256": "f" * 64, "os_version": "", "addon_public_object": "", "paseto_public_object": "",
             "kernel_metadata": kernel_metadata_fixture(objects, params["KERNEL_SOURCE_PACKAGE_VERSION"]),
@@ -141,8 +141,8 @@ def test_measure_populates_only_manifest_selected_release_history() -> None:
                 image_guest.measure(ROOT, capsule, job)
             except BeforeBuild:
                 history = home / "kernel-history"
-                assert [path.name for path in history.iterdir()] == ["7.2.0-ceralive9"]
-                assert {path.name for path in (history / "7.2.0-ceralive9").iterdir()} == set(KERNEL_FILES)
+                assert [path.name for path in history.iterdir()] == ["7.2.0-ceralive10"]
+                assert {path.name for path in (history / "7.2.0-ceralive10").iterdir()} == set(KERNEL_FILES)
             else:
                 raise AssertionError("measurement did not reach sealed source preparation")
 
@@ -671,7 +671,7 @@ def test_host_accepts_firmware_proof_without_driver_references() -> None:
 
 
 def test_installed_kernel_lock_requires_exact_released_bytes_and_origin() -> None:
-    approved = {"name": KERNEL_PACKAGE, "version": "7.2.0-ceralive9", "arch": "arm64",
+    approved = {"name": KERNEL_PACKAGE, "version": "7.2.0-ceralive10", "arch": "arm64",
                 "origin": "ceralive-kernel", "sha256": "d" * 64}
     for changes in ({}, {"version": "7.2.0-ceralive8"}, {"arch": "amd64"},
                     {"sha256": "b" * 64}, {"origin": "source-built"}):
@@ -685,7 +685,7 @@ def test_installed_kernel_lock_requires_exact_released_bytes_and_origin() -> Non
 
 
 def test_installed_candidate_lock_requires_exact_bytes_and_candidate_origin() -> None:
-    expected = (KERNEL_PACKAGE, "7.2.0-ceralive9", "arm64")
+    expected = (KERNEL_PACKAGE, "7.2.0-ceralive10", "arm64")
     digest = "d" * 64
     candidate = dict(zip(("name", "version", "arch"), expected, strict=True)) | {
         "sha256": digest, "origin": "measurement-candidate"}
@@ -715,7 +715,7 @@ def test_installed_candidate_lock_requires_exact_bytes_and_candidate_origin() ->
 
 
 def test_candidate_capsule_requires_independent_approval_on_each_import() -> None:
-    version = "7.2.0-ceralive9"
+    version = "7.2.0-ceralive10"
     files = {name: name.encode() for name in (f"{KERNEL_PACKAGE}_{version}_arm64.deb", *KERNEL_FILES)}
 
     def pin(data: bytes) -> dict[str, str | int]:
@@ -803,7 +803,7 @@ def test_guest_stages_only_controller_approved_candidate_and_records_exact_lock(
         inputs = root / "inputs"
         inputs.mkdir()
         artifact = root / "fixture"
-        version = "7.2.0-ceralive9"
+        version = "7.2.0-ceralive10"
         deb_name = f"{KERNEL_PACKAGE}_{version}_arm64.deb"
         subprocess.run(
             ["bash", "-euo", "pipefail", "-c", 'ROOT="$1"; WORK="$2"; '
@@ -1288,21 +1288,21 @@ def test_verifier_requires_observed_e2fsck_exit() -> None:
                 fixture.chmod(0o600)
             params = {"BOARD_ID": IDENTITY.board, "DTB_NAME": "fixture", "SERIAL_CONSOLE": "fixture",
                       "KERNEL_PACKAGES": KERNEL_PACKAGE, "ARCH": "arm64",
-                      "KERNEL_SOURCE_PACKAGE_VERSION": "7.2.0-ceralive9"}
+                      "KERNEL_SOURCE_PACKAGE_VERSION": "7.2.0-ceralive10"}
             (root / "resolved.json").write_text(json.dumps(params))
             (root / "measurement.json").write_text(json.dumps({
                 "public_root_der_sha256": "fixture-root",
-                "kernel_version": "7.2.0-ceralive8" if fault == "wrong-receipt-version" else "7.2.0-ceralive9",
+                "kernel_version": "7.2.0-ceralive8" if fault == "wrong-receipt-version" else "7.2.0-ceralive10",
             }))
             with tarfile.open(root / "rootfs.tar", "w"):
                 pass
             capsule = SimpleNamespace(directory=root, board=IDENTITY.board, device_root="approved")
-            trust["kernel_metadata"] = kernel_metadata_fixture(root, "7.2.0-ceralive9")
+            trust["kernel_metadata"] = kernel_metadata_fixture(root, "7.2.0-ceralive10")
             for name, digest in trust["kernel_metadata"].items():
                 (root / ("kernel.SHA256SUMS" if name == "SHA256SUMS" else name)).write_bytes((root / digest).read_bytes())
             if fault.startswith("candidate"):
                 pins = {name: {"sha256": digest} for name, digest in trust.pop("kernel_metadata").items()}
-                pins[f"{KERNEL_PACKAGE}_7.2.0-ceralive9_arm64.deb"] = {"sha256": "d" * 64}
+                pins[f"{KERNEL_PACKAGE}_7.2.0-ceralive10_arm64.deb"] = {"sha256": "d" * 64}
                 trust["measurement_candidate"] = {"payloads": pins}
             if fault in ("wrong-returned-metadata", "candidate-wrong-metadata"):
                 (root / "resolved.config").write_bytes(b"unapproved replacement")
@@ -1313,7 +1313,7 @@ def test_verifier_requires_observed_e2fsck_exit() -> None:
                     seen.append("candidate-stage")
                     assert options["env"]["CERALIVE_BUILD_PURPOSE"] == "rootfs-measurement"
                     assert args[2:-1] == ["stage", str(root), IDENTITY.board, KERNEL_PACKAGE,
-                                          "7.2.0-ceralive9", "arm64"]
+                                          "7.2.0-ceralive10", "arm64"]
                     destination = pathlib.Path(args[-1])
                     destination.mkdir()
                     modules = destination / "built-modules.txt"
@@ -2187,7 +2187,7 @@ serve(objects, managed=True)
                                           objects=[SimpleNamespace(sha256="data", kind="pinned-source")])
                 repositories = {name: {"suite": "stable", "keyring": "data", "origin": "unused"}
                                 for name in ("firstparty", "bsp", "debian-source")}
-                version = "7.2.0-ceralive8" if revision.startswith("14bf") else "7.2.0-ceralive9"
+                version = "7.2.0-ceralive8" if revision.startswith("14bf") else "7.2.0-ceralive10"
                 params = {"KERNEL_PACKAGES": KERNEL_PACKAGE, "ARCH": "arm64", "KERNEL_SOURCE_PACKAGE_VERSION": version}
                 job = {"identity": {"input_sha256": IDENTITY.input_sha256}, "trust": {
                     "root_der_sha256": "0" * 64, "repositories": repositories, "os_version": "",
@@ -2591,7 +2591,7 @@ def receipt_value_faults(record):
 
 def test_invalid_package_lock_entry_identifies_its_lane() -> None:
     for origin, label in (("ceralive-kernel", "released"), ("measurement-candidate", "candidate")):
-        entry = {"name": KERNEL_PACKAGE, "version": "7.2.0-ceralive9", "arch": "arm64",
+        entry = {"name": KERNEL_PACKAGE, "version": "7.2.0-ceralive10", "arch": "arm64",
                  "sha256": "d" * 64, "origin": origin}
         lock = {"built_at": "2026-11-21T00:00:00Z", "source_date_epoch": IDENTITY.epoch,
                 "debian_release_dates": {"stable": "2026-11-19"}, "packages": [entry]}

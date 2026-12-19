@@ -48,8 +48,8 @@ any deletion, and Bluetooth closure checks remain mandatory. Missing `modinfo`
 declines the sweep. A file-only policy uses the same proof and retention
 checks; only a policy with neither prefixes nor files skips the sweep.
 
-The RK3588 `7.2.0-ceralive9` source revision disables every excluded Kconfig
-symbol in the kernel fragment and adds each to the forbidden-symbol gate.
+The RK3588 `7.2.0-ceralive10` source revision keeps every excluded Kconfig
+symbol disabled in the kernel fragment and in the forbidden-symbol list.
 `tests/kernel-config-fragment.bats` checks this alignment and rejects each
 excluded symbol when enabled as either a built-in or a module. Firmware removal
 still requires proof that nothing shipped requests it. Bluetooth support and
