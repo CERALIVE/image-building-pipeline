@@ -439,6 +439,11 @@ Hosted CI partitions that list across four isolated runners with
 file to both `tests/registry.tsv` and `tests/ci-shards.tsv`.
 See [shard checks and reruns](docs/agents/key-facts.md#hosted-test-shards-exists).
 
+Hosted CI and the disposable kernel-release VM source `ci/provision-test-host.sh`
+for Python requirements, pinned RAUC, D-Bus reload and bounded image pulls.
+Only hosted CI uses four isolated checkouts. The release VM runs the full
+suite once with all four real contracts required.
+
 The complete hardware-free CI/test entrypoint is
 `CERALIVE_RUN_REAL_AVAHI_CONTRACT=required
 CERALIVE_RUN_REAL_RAUC_CONTRACT=required

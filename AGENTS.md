@@ -40,7 +40,8 @@ python3 ci/check-first-party-pins.py
 python3 ci/validate-manifests.py
 CERALIVE_RUN_REAL_AVAHI_CONTRACT=required CERALIVE_RUN_REAL_RAUC_CONTRACT=required CERALIVE_RUN_REAL_KERNEL_STAGE_CONTRACT=required CERALIVE_RUN_REAL_PRIVILEGE_DROP_CONTRACT=required ./run-tests
 ```
-Python dependencies: `ci/requirements-ci.txt`; tools/provisioning: `v2-ci.yml`.
+Python dependencies: `ci/requirements-ci.txt`; shared setup: `ci/provision-test-host.sh`;
+callers: `v2-ci.yml` and `ci/kernel-runner/ci-tests.sh`.
 Workflow security: `tests/workflow-security-contract.test.sh` checks fork boundaries,
 runner groups, owner admission, checkout credentials and third-party action SHAs;
 `WORKFLOWS_DIR` selects QA fixtures.
