@@ -297,6 +297,44 @@ grep -qxF -- '-t ceralive-portal -- nmcli connection add failed (rc=2)' "${NM_LO
   pass "no password or raw error in diagnostics or response" || fail "no password or raw error in diagnostics or response"
 ! called "systemd-run"                           && pass "no handoff after a failed add" || fail "no handoff after a failed add"
 
+echo "== Scenario C3: detached join diagnostics stay private =="
+for outcome in success failure; do
+  reset_state
+  ssid="PrivateNet-333-${outcome}"
+  psk="PrivateKey-333-${outcome}"
+  form="ssid=${ssid}&psk=${psk}"
+  # An older image may have left readable files, even under a private umask.
+  install -m 0644 /dev/null "${STATE}/scan.txt"
+  install -m 0644 /dev/null "${STATE}/last-error"
+  : >"$(state_file force-portal)"
+  : >"${NM_LOG}"
+  STUB_LOG_FILE="${NM_LOG}" bash "${PROVISION}" start >>"${NM_LOG}" 2>&1
+  OUT="$(printf 'POST / HTTP/1.1\r\nContent-Length: %s\r\n\r\n%s' "${#form}" "${form}" |
+    CERALIVE_USER_CON_NAME="${ssid}" STUB_LOG_FILE="${NM_LOG}" bash "${PORTAL}" serve 2>>"${NM_LOG}")"
+  up_rc=0 expected=0
+  if [[ "${outcome}" == failure ]]; then up_rc=4 expected=1; fi
+  : >"${SANDBOX}/worker-journal"
+  run_queued_worker STUB_USER_UP_RC="${up_rc}" STUB_CONNECTIVITY=none \
+    STUB_PROFILE_DIAGNOSTIC="${ssid} ${psk}" STUB_LOG_FILE="${SANDBOX}/worker-journal" \
+    >"${SANDBOX}/worker-out" 2>"${SANDBOX}/worker-err"
+  rc=$?
+  if [[ "${rc}" != "${expected}" || "${OUT}" != *"Connecting to ${ssid}"* || "${OUT}" == *"${psk}"* ||
+        ! -s "${SANDBOX}/worker-journal" || ! -s "${SANDBOX}/worker-out" ]] ||
+    ! called "wifi-sec.psk ${psk}" || ! called "connection up uuid ${SUBMISSION} ifname"; then
+    fail "exercise detached join (${outcome})"
+  fi
+  for sink in "${NM_LOG}" "${SANDBOX}"/worker-{out,err,journal}; do
+    grep -qF -e "${ssid}" -e "${psk}" -e 'CeraLive-Setup-f00d' -e 'ceralive-setup' "${sink}"
+    [[ $? == 1 ]] && pass "private ${sink##*/} (${outcome})" || fail "private ${sink##*/} (${outcome})"
+  done
+  [[ "$(stat -c %a "${STATE}/scan.txt")" == 600 ]] &&
+    pass "private scan cache (${outcome})" || fail "private scan cache (${outcome})"
+  if [[ "${outcome}" == failure ]]; then
+    [[ "$(stat -c %a "${STATE}/last-error")" == 600 ]] && grep -qxF "ssid=${ssid}" "${STATE}/last-error" &&
+      pass "private retry banner" || fail "private retry banner"
+  fi
+done
+
 # ===========================================================================
 echo "== Scenario D: connect SUCCESS -> all four MAC6 conditions =="
 reset_state
@@ -334,7 +372,6 @@ called "nmcli connection delete uuid ${SUBMISSION}" && pass "bad profile deleted
 grep -qF 'reason=auth_or_timeout' "$(state_file last-error)" && pass "error reason recorded" || fail "error reason recorded"
 portal_on wlP3p1s0                              && pass "AP re-armed for retry"         || fail "AP re-armed for retry"
 called "ifname wlP3p1s0 con-name ceralive-ap"    && pass "retry keeps the marker's radio" || fail "retry keeps the marker's radio"
-portal_on wlP3p1s0 && pass "sole eligible previous radio serves the portal" || fail "sole eligible previous radio serves the portal"
 called "job blocking start ceralive-portal.socket" && pass "portal restarted for retry"    || fail "portal restarted for retry"
 [ -f "${DNSDIR}/ceralive-portal.conf" ]          && pass "DNS capture re-installed"      || fail "DNS capture re-installed"
 

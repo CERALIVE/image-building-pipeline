@@ -43,7 +43,8 @@ the interface and boot ID, it records the PHY path, ifindex and permanent MAC fo
 the join and retry checks. Hostname selection excludes only the marker's interface
 and address pair for this boot.
 
-The scripts never write WiFi credentials here. NetworkManager holds the submission
+The portal uses owner-only files (mode `0600`) for the scan list, retry banner
+and active marker. The scripts never write WiFi passwords here. NetworkManager holds the submission
 in memory until the join works, then saves it in its own `system-connections` store
 (`/etc/NetworkManager/system-connections`, bind-mounted from
 `/data/nm/system-connections`, mode `0700`).
@@ -201,6 +202,11 @@ request:
      still possible after independent cleanup checks; unresolved operations
      or residue block it.
 
+The browser shows the network name on the connecting page and retry banner.
+The portal and worker log the operation and outcome without network names,
+profile names or passwords. They discard raw `nmcli` output from profile
+changes and activation because it can repeat those values.
+
 The captive form still supports open and WPA2 networks only. A preserved WPA3
 network is not repaired by submitting its credentials through this form.
 
@@ -344,7 +350,9 @@ its routed summary is in [`docs/agents/add-on-subsystem.md`](agents/add-on-subsy
 manager. It stubs `nmcli` / `ip` / `systemctl` / `systemd-run` / `timeout` and drives the
 real scripts through bring-up, the `GET`/`POST` page, the credential handoff, all four
 MAC6 conditions, the wrong-passphrase retry, the hard-timeout return-to-AP, and the
-out-of-band teardown verb. It also drives the unit's configured `ExecStop` after
+out-of-band teardown verb. On both successful and failed joins it checks the
+worker's stdout, stderr and `logger` output for network names and passwords.
+It also drives the unit's configured `ExecStop` after
 a simulated uplink start that skips the portal, with an AP deactivation timeout,
 with a rejected asynchronous portal stop request, and for manual stops. In the
 rejected request and manual cases it checks scoped DNS removal and preservation

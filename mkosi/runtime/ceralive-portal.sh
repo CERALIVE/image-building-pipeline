@@ -353,19 +353,19 @@ handle_post() {
     if profiles="$("${NMCLI}" -g UUID connection show 2>/dev/null)" &&
       grep -qxF -- "${uuid}" <<<"${profiles}"; then
       "${NMCLI}" connection delete uuid "${uuid}" >/dev/null 2>&1 ||
-        log "could not remove the failed setup profile (${uuid})"
+        log "could not remove the failed setup profile"
     fi
     send_response "200 OK" "$(render_invalid "Could not save the network profile. Please try again.")"
     return 0
   }
 
-  log "stored NM profile '${USER_CON_NAME}'; triggering handoff"
+  log "stored NM profile; triggering handoff"
   send_response "200 OK" "$(render_connecting "${ssid}")"
   # Answer first, hand off second — the worker drops the AP that is carrying this socket.
   if ! trigger_connect "${uuid}" "${ap_uuid}"; then
     "${NMCLI}" connection delete uuid "${uuid}" >/dev/null 2>&1 ||
-      log "could not remove the unscheduled setup profile (${uuid})"
-    log "could not queue setup handoff (${uuid})"
+      log "could not remove the unscheduled setup profile"
+    log "could not queue setup handoff"
   fi
 }
 

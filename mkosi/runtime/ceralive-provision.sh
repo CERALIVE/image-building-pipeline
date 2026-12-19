@@ -316,7 +316,7 @@ normalize_legacy_portal_profile() {
     fi
   done <<<"${profiles}"
   [ "${#matches[@]}" -eq 1 ] || return 0
-  if "${NMCLI}" connection modify uuid "${matches[0]}" connection.interface-name ""; then
+  if "${NMCLI}" connection modify uuid "${matches[0]}" connection.interface-name "" >/dev/null 2>&1; then
     log "removed the wlan0 pin from the saved setup network"
   else
     log "WARN: could not remove the wlan0 pin from the saved setup network"
@@ -445,6 +445,9 @@ should_start_portal() {
 # offers free-text entry. Best-effort: an empty cache just means manual entry only.
 cache_scan() {
   mkdir -p "${STATE_DIR}"
+  # A previous image may have created these browser inputs with a wider mode.
+  if [[ -f "${ERROR_MARKER}" ]]; then chmod 600 "${ERROR_MARKER}"; fi
+  install -m 600 /dev/null "${SCAN_CACHE}" || return 1
   work_call 6 "${NMCLI}" -g SSID dev wifi list --rescan yes ifname "${1//\\/\\\\}" 2>/dev/null \
     | sed 's/\\:/:/g' \
     | awk 'NF' \
@@ -833,18 +836,19 @@ activate_ap() {
   if [[ ! -e "${PENDING}" ]]; then atomic_write "${PENDING}" start || return 1; fi
   [[ ! -e "${AP_RECEIPT}" ]] && atomic_write "${AP_RECEIPT}" "${ap_uuid}" || return 1
   ssid="$(ap_ssid)"
-  log "starting provisioning AP '${ssid}' on ${iface} (gateway ${AP_GW}/${AP_PREFIX}, WPA2)"
+  log "starting provisioning AP on ${iface} (gateway ${AP_GW}/${AP_PREFIX}, WPA2)"
 
   # NM's shared dnsmasq reads the capture at activation time.
   write_dns_capture || return 1
 
   # The profile is autoconnect=no; it is never selected automatically on reboot.
+  # Both worker streams reach the journal. nmcli diagnostics can echo profile values.
   if ! work_call 5 "${NMCLI}" connection add \
       type wifi ifname "${iface}" con-name "${AP_CON_NAME}" \
       autoconnect no ssid "${ssid}" \
       802-11-wireless.mode ap 802-11-wireless.band bg \
       ipv4.method shared ipv4.addresses "${AP_GW}/${AP_PREFIX}" \
-      wifi-sec.key-mgmt wpa-psk wifi-sec.psk "${AP_PASSPHRASE}" connection.uuid "${ap_uuid}"; then
+      wifi-sec.key-mgmt wpa-psk wifi-sec.psk "${AP_PASSPHRASE}" connection.uuid "${ap_uuid}" >/dev/null 2>&1; then
     return 1
   fi
 
@@ -865,7 +869,7 @@ activate_ap() {
     "${ssid}" "${AP_GW}" "${iface}" "${boot}" "${AP_CON_NAME}" "${USER_CON_NAME}" "${phy}" "${index}" "${mac}" "${ap_uuid}"
   atomic_write "${ACTIVE_FLAG}" "${marker}" && session_wanted || return 1
   rc=0
-  work_call 14 "${NMCLI}" connection up uuid "${ap_uuid}" || rc=$?
+  work_call 14 "${NMCLI}" connection up uuid "${ap_uuid}" >/dev/null 2>&1 || rc=$?
   if (( rc != 0 )); then
     if [[ -n "${WORK_UNTIL}" && "${rc}" == 4 ]]; then return 3; fi
     return 1
@@ -906,7 +910,7 @@ stop_ap() {
 # --- credential-handoff worker (detached; runs in its own transient unit) ------
 # The detached worker switches the marker radio from AP to client mode.
 bounded_connect() {
-  work_call "${CONNECT_HARD_TIMEOUT}" "${NMCLI}" --wait "${CONNECT_WAIT}" connection up uuid "$1" ifname "${2//\\/\\\\}"
+  work_call "${CONNECT_HARD_TIMEOUT}" "${NMCLI}" --wait "${CONNECT_WAIT}" connection up uuid "$1" ifname "${2//\\/\\\\}" >/dev/null 2>&1
 }
 
 discard_submission() {
@@ -916,7 +920,7 @@ discard_submission() {
     return 1
   [[ "${autoconnect}" == no ]] || return 1
   if recovery_call 4 "${NMCLI}" connection delete uuid "$1" >/dev/null 2>&1; then return 0; fi
-  log "WARN: could not remove failed setup profile ($1)"
+  log "WARN: could not remove failed setup profile"
   return 1
 }
 
@@ -988,7 +992,7 @@ connect_target() {
   autoconnect="$(work_call 2 "${NMCLI}" -g connection.autoconnect connection show uuid "${con}" 2>/dev/null)" ||
     return 1
   [[ "${autoconnect}" == no ]] || return 1
-  log "credential handoff: attempting to join '${attempt_ssid:-${con}}' (profile ${con})"
+  log "credential handoff: attempting to join the target network"
 
   # Let the browser receive the "connecting…" page before we drop the AP that is
   # carrying its connection.
@@ -1025,8 +1029,8 @@ connect_target() {
     station_has_connectivity "${iface}" &&
     joined_on_radio "${iface}" "${con}" &&
     session_wanted &&
-    work_call 4 "${NMCLI}" connection modify uuid "${con}" connection.autoconnect yes; then
-    log "joined target network (${con}) — finalising provisioning teardown"
+    work_call 4 "${NMCLI}" connection modify uuid "${con}" connection.autoconnect yes >/dev/null 2>&1; then
+    log "joined target network on ${iface}; finalising provisioning teardown"
     finish_teardown
     return "$?"
   fi
@@ -1034,11 +1038,10 @@ connect_target() {
   # FAILURE / TIMEOUT — wrong passphrase, no DHCP, or a wedged join. Delete the bad
   # profile (so it neither lingers nor suppresses a re-trigger), record the reason,
   # and re-arm the AP for a retry. Never leave the device headless-dead.
-  log "join FAILED for '${attempt_ssid:-${con}}' — checking for a safe retry radio"
+  log "join FAILED on ${iface}; checking for a safe retry radio"
   discard_submission "${con}" || submission_removed=''
   if session_wanted; then
-    mkdir -p "${STATE_DIR}"
-    printf 'ssid=%s\nreason=auth_or_timeout\n' "${attempt_ssid}" >"${ERROR_MARKER}"
+    atomic_write "${ERROR_MARKER}" "ssid=${attempt_ssid}"$'\nreason=auth_or_timeout'
     # A completed deactivation error (5) or no active match (10) blocks the
     # join but can be superseded by the independent unwind. A timeout cannot.
     if [[ -n "${submission_removed}" && "${down_rc}" == @(0|5|10) ]] && close_setup retry; then

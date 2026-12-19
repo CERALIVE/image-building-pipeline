@@ -122,6 +122,14 @@ stub_recovery_radios() {
 # probes not involved in the new paths; mutations update actual fixture state.
 recovery_nm() {
   local iface uuid ssid pin save auto file field key wpa3 ap_uuid=''
+  # Simulate raw profile diagnostics on both streams, even on success.
+  if [[ -n "${STUB_PROFILE_DIAGNOSTIC:-}" ]]; then
+    case "$*" in
+      *'connection up uuid '*|'connection modify uuid '*|'connection add type wifi ifname '*)
+        printf '%s\n' "${STUB_PROFILE_DIAGNOSTIC}"
+        printf '%s\n' "${STUB_PROFILE_DIAGNOSTIC}" >&2 ;;
+    esac
+  fi
   wpa3="${FIXTURE_NM}/${SAVED_WPA3}"
   if [[ -f "${FIXTURE_NM}/ap-uuid" ]]; then ap_uuid="$(<"${FIXTURE_NM}/ap-uuid")"; fi
   case "$*" in
