@@ -56,6 +56,7 @@ Keep [physical bench-label verification](docs/DEFERRED.md) item 12 open without 
 ## WHERE TO LOOK
 | Code path or task | Contract |
 |---|---|
+| `run-tests`, registry, CI shards and receipts | [Suite ownership](docs/agents/key-facts.md#hosted-test-shards-exists); `tests/ci_shards_test.py` |
 | Hostname reconcile and Rock recheck logging | [Polling services](docs/agents/key-facts.md#polling-services); `tests/runtime-services.bats` |
 | CeraUI build stamps across OTA, APT and rollback | [Migration contract](docs/agents/key-facts.md); `tests/ceraui-build-stamps.test.sh` |
 | Factory-only data expansion and existing OTA media [PARTIAL] | [Partition contract](docs/partition-contract.md#8-change-control), [qualification](docs/factory-storage.md) |

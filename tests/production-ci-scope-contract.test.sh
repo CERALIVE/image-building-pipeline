@@ -162,4 +162,5 @@ if [[ -z "${hosted_pin}" || "${hosted_pin}" != "${runner_pin}" || "$(wc -l <<<"$
   exit 1
 fi
 
+python3 "${HERE}/ci_shards_test.py"
 printf 'production CI/scope contract: PASS\n'
