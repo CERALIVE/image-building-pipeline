@@ -412,6 +412,12 @@ Bulk/dry-run forms cut across every cell: `./build --all`, `./build --only
 plan with no image written (see the executed transcript in
 [`docs/DEVICE-BRINGUP.md`](docs/DEVICE-BRINGUP.md) §2).
 
+`./run-tests --list` prints the full default file list without running it.
+Hosted CI partitions that list across four isolated runners with
+`CERALIVE_CI_SHARD=1` through `4`. Leave it unset locally. Add each new default
+file to both `tests/registry.tsv` and `tests/ci-shards.tsv`.
+See [shard checks and reruns](docs/agents/key-facts.md#hosted-test-shards-exists).
+
 The complete hardware-free CI/test entrypoint is
 `CERALIVE_RUN_REAL_AVAHI_CONTRACT=required
 CERALIVE_RUN_REAL_RAUC_CONTRACT=required

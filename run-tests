@@ -29,6 +29,7 @@
 #         BATS_JOBS=1 ./run-tests  (force serial)
 #         BATS_JOBS=8 ./run-tests  (force 8 workers)
 #         ./run-tests --list       (print the resolved default suite list, run nothing)
+# CI:     CERALIVE_CI_SHARD=1..4 (requires all real contracts and GitHub run metadata)
 #
 # The suite lists come from tests/registry.tsv — see the header of that file.
 
@@ -61,6 +62,12 @@ mapfile -t BATS_RELPATHS  < <(registry_paths default-bats)
 mapfile -t SHELL_RELPATHS < <(registry_paths default-shell)
 [[ ${#BATS_RELPATHS[@]}  -gt 0 ]] || { echo "ERROR: registry declares no default-bats suites" >&2; exit 1; }
 [[ ${#SHELL_RELPATHS[@]} -gt 0 ]] || { echo "ERROR: registry declares no default-shell suites" >&2; exit 1; }
+
+shard="${CERALIVE_CI_SHARD-}"
+if [[ -v CERALIVE_CI_SHARD && ! "$shard" =~ ^[1-4]$ ]]; then
+  die "CERALIVE_CI_SHARD must be 1, 2, 3 or 4"
+fi
+unset CERALIVE_CI_SHARD
 
 # `--list` reports the RESOLVED default set and runs nothing. It is the machine
 # -readable answer to "did this change what runs by default", and is diffed
@@ -113,10 +120,43 @@ if [[ ! -x "${REAL_AVAHI_CONTRACT}" ]]; then
   exit 1
 fi
 
+# Filter only after validating the entire checkout. Keep the planner's exit
+# status (a process substitution would hide an invalid assignment table).
+if [[ -n "$shard" ]]; then
+  for contract in AVAHI RAUC KERNEL_STAGE PRIVILEGE_DROP; do
+    flag="CERALIVE_RUN_REAL_${contract}_CONTRACT"
+    [[ "${!flag-}" == required ]] || die "$flag must be required in shard mode"
+  done
+  receipt="${RUNNER_TEMP:?}/completed.tsv"
+  printf -v header '%s\t%s\t%s\t%s' "${GITHUB_RUN_ID:?}" "${GITHUB_RUN_ATTEMPT:?}" "${GITHUB_SHA:?}" "$shard"
+  plan="$(python3 -I "${HERE}/ci/reconcile-shards.py" --select "$shard")"
+  SUITES=()
+  SHELL_SUITES=()
+  while IFS=$'\t' read -r kind rel; do
+    case "$kind" in
+      default-bats) SUITES+=("${HERE}/${rel}") ;;
+      default-shell) SHELL_SUITES+=("${HERE}/${rel}") ;;
+      *) die "invalid shard plan" ;;
+    esac
+  done <<< "$plan"
+fi
+
+completed=()
+record() {
+  [[ -n "$shard" ]] || return 0
+  local kind="$1" file
+  shift
+  for file in "$@"; do
+    completed+=("$kind"$'\t'"${file#"${HERE}/"}")
+  done
+}
+
 "${DEV_PKI_GENERATOR}"
+record default-fixture "$DEV_PKI_GENERATOR"
 
 for suite in "${SHELL_SUITES[@]}"; do
   "${suite}"
+  record default-shell "$suite"
 done
 
 # --- Decide on parallelism -------------------------------------------------
@@ -147,13 +187,33 @@ else
   fi
 fi
 
-echo "== CeraLive v2 unit suites (bats $(bats --version | awk '{print $2}')) — ${mode} =="
-bats ${bats_args[@]+"${bats_args[@]}"} "${SUITES[@]}"
+if (( ${#SUITES[@]} )); then
+  echo "== CeraLive v2 unit suites (bats $(bats --version | awk '{print $2}')) — ${mode} =="
+  bats ${bats_args[@]+"${bats_args[@]}"} "${SUITES[@]}"
+  record default-bats "${SUITES[@]}"
+fi
+
+finish_shard() {
+  local tmp
+  tmp="$(mktemp "${receipt}.XXXXXX")"
+  printf '%s\n' "$header" "${completed[@]}" > "$tmp"
+  mv -T -- "$tmp" "$receipt"
+}
+
+if [[ -n "$shard" && "$shard" != 4 ]]; then
+  finish_shard
+  exit 0
+fi
+
+run_contract() {
+  bash "$2"
+  record "$1" "$2"
+}
 
 case "${CERALIVE_RUN_REAL_AVAHI_CONTRACT:-skip}" in
   required)
     echo "== CeraLive v2 real Avahi hostname collision contract =="
-    bash "${REAL_AVAHI_CONTRACT}"
+    run_contract opt-in "${REAL_AVAHI_CONTRACT}"
     ;;
   skip)
     echo "== SKIP real Avahi contract (set CERALIVE_RUN_REAL_AVAHI_CONTRACT=required) =="
@@ -165,7 +225,7 @@ case "${CERALIVE_RUN_REAL_AVAHI_CONTRACT:-skip}" in
 esac
 
 echo "== CeraLive v2 mock RAUC rollback suite =="
-CERALIVE_ROLLBACK_MODE=mock bash "${HERE}/tests/rauc-rollback.sh"
+CERALIVE_ROLLBACK_MODE=mock run_contract default-mock "${HERE}/tests/rauc-rollback.sh"
 
 # The RK3588 Bats suite invokes preflash-verify.sh --self-test against its real
 # signed-bundle fixture. The privileged RAUC service harness is opt-in locally
@@ -173,8 +233,8 @@ CERALIVE_ROLLBACK_MODE=mock bash "${HERE}/tests/rauc-rollback.sh"
 case "${CERALIVE_RUN_REAL_RAUC_CONTRACT:-skip}" in
   required)
     echo "== CeraLive v2 real RAUC interruption/cleanup contract =="
-    bash "${HERE}/tests/real-rauc-contract.sh"
-    bash "${HERE}/tests/real-rauc-cleanup-contract.test.sh"
+    run_contract opt-in "${HERE}/tests/real-rauc-contract.sh"
+    run_contract opt-in "${HERE}/tests/real-rauc-cleanup-contract.test.sh"
     ;;
   skip)
     echo "== SKIP real RAUC contract (set CERALIVE_RUN_REAL_RAUC_CONTRACT=required) =="
@@ -184,3 +244,7 @@ case "${CERALIVE_RUN_REAL_RAUC_CONTRACT:-skip}" in
     exit 2
     ;;
 esac
+
+if [[ -n "$shard" ]]; then
+  finish_shard
+fi
