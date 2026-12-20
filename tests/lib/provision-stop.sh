@@ -6,6 +6,10 @@ stub_provision_jobs() {
   make_stub systemctl \
     'source "$RECOVERY_FIXTURE"; stub_fault systemctl "$@" || exit 1' \
     'if [[ "$*" == "list-units --all --plain --no-legend ceralive-provision-connect.service" ]]; then' \
+    '  if [[ -n "${STUB_STOP_IN_SWEEP:-}" ]]; then' \
+    '    bash "$CERALIVE_PROVISION_BIN" "$STUB_STOP_IN_SWEEP" >/dev/null || exit 1' \
+    '    cp "${CERALIVE_PROVISION_ACTIVE_FLAG}.revoked" "$FIXTURE_JOBS/sweep-stop" || exit 1' \
+    '  fi' \
     '  [[ "${STUB_UNIT_UNKNOWN:-}" != 1 ]] || exit 1' \
     '  if [[ -s "$FIXTURE_JOBS/queued-worker" ]]; then echo "ceralive-provision-connect.service loaded active running worker"; fi' \
     '  exit 0' \

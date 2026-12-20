@@ -190,7 +190,9 @@ request:
    removes its own receipt instead. If the handler dies before queueing,
    `start` and `settle` remove orphan receipts older than the worker runtime
    limit. They defer cleanup while the unit is loaded, a launch holds the
-   directory lock, or the manager cannot confirm the unit is absent. The transient
+   directory lock, or the manager cannot confirm the unit is absent. A start
+   reads the existing stop token before state repair or receipt cleanup so
+   a stop or shutdown recorded during either step still wins. The transient
    unit outlives the per-connection portal service (which dies when the AP is torn down).
    An overlapping submission may get a progress page even if the fixed worker
    unit rejects it. When a failed submission is identifiable, cleanup removes
@@ -240,8 +242,10 @@ running.
   checks NetworkManager and the stored profile within its time limit.
   `/etc/NetworkManager/system-connections` must be the bind mount backed by
   `/data/nm/system-connections`. The profile must be a root-owned regular
-  file with mode `0600`, not a symlink. Both sources must agree on the
-  submission UUID, network name and enabled autoconnect (the keyfile default).
+  file with mode `0600`, not a symlink, with exactly one `uuid` entry matching
+  the submission. NetworkManager supplies the effective UUID, network name
+  and autoconnect setting. The worker requires the submitted UUID and name
+  and enabled autoconnect, without reinterpreting keyfile aliases or defaults.
   The same radio must still be connected through that UUID with verified connectivity.
   Otherwise the usual failure path keeps `force-portal` armed if it was set.
 - A teardown (the verb, a verified join, or another uplink taking over) also

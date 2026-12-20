@@ -300,15 +300,31 @@ recovery_nm() {
           esac
           (
            umask 077
-           printf '[connection]\nid=ceralive-wifi\nuuid=%s\ntype=wifi\n' "${uuid}"
+           printf '[connection]\nid=ceralive-wifi\ntype=wifi\n'
+           case "${STUB_SAVE:-}" in
+             spaced) printf '  uuid \t=  %s \t\n' "${uuid}" ;;
+             disk-missing) printf 'other-uuid=%s\n' "${uuid}" ;;
+             disk-duplicate) printf 'uuid=%s\nuuid=%s\n' "${uuid}" "${uuid}" ;;
+             *) printf 'uuid=%s\n' "${uuid}" ;;
+           esac
            if [[ "${STUB_SAVE:-}" == disk-spaced ]]; then printf '  autoconnect = false\n'
            elif [[ -n "${auto}" ]]; then printf 'autoconnect=%s\n' "${auto}"; fi
-           printf '\n[wifi]\nssid=%s\n' "${ssid}"
+           case "${STUB_SAVE:-}" in
+             spaced) printf '\n[wifi]\nssid = %s\n' "${ssid}" ;;
+             alias) printf '\n[wifi]\nssid=OtherNetwork\n[802-11-wireless]\nssid=%s\n' "${ssid}" ;;
+             *) printf '\n[wifi]\nssid=%s\n' "${ssid}" ;;
+           esac
+           case "${STUB_SAVE:-}" in
+             disk-alias) printf '\n[802-11-wireless]\nssid=OtherNetwork\n' ;;
+             disk-extra) printf '\n[user]\nuuid = %s\n' "${SAME_NAME_STATION}" ;;
+           esac
           ) >"${stored}" || exit 1
           chmod 600 "${stored}" || exit 1
           case "${STUB_SAVE:-}" in
+            crlf) sed -i 's/$/\r/' "${stored}" ;;
             disk-mode) chmod 644 "${stored}"; exit 1 ;;
             disk-link) mv "${stored}" "${FIXTURE_NM}/target"; ln -s "${FIXTURE_NM}/target" "${stored}"; exit 1 ;;
+            disk-ssid|disk-alias) sed -i '1s/.*/OtherNetwork/' "${file}"; exit 1 ;;
             disk-*) exit 1 ;;
             lost) exit 1 ;;
             timeout) exit 137 ;;
@@ -360,7 +376,11 @@ recovery_nm() {
       elif [[ "${field}" == connection.uuid,connection.autoconnect,802-11-wireless.ssid ]]; then
         printf '%s\n' "${STUB_PROFILE_DIAGNOSTIC:-}" >&2
         printf '%s\n' "${uuid}"
-        tail -n1 "${file}"
+        # Model the effective setting in NM's combined save readback.
+        case "${STUB_SAVE:-}" in
+          disk-auto|disk-spaced) echo no ;;
+          *) tail -n1 "${file}" ;;
+        esac
         head -n1 "${file}"
       elif [[ "${field}" == 802-11-wireless.ssid ]]; then
         [[ "${STUB_SSID_ERROR:-}" != 1 ]] || exit 1

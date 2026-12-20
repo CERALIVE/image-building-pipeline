@@ -1001,10 +1001,10 @@ verified_join() {
     joined_on_radio "$1" "$3"
 }
 
-# NetworkManager writes printable SSIDs as escaped strings and other SSIDs
-# as decimal byte lists. Compare the on-disk value without printing the file.
+# NetworkManager resolves aliases and effective settings. The file only
+# establishes that this submission has a private, persistent backing store.
 stored_submission() {
-  local LC_ALL=C rows row file='' ssid="$2" encoded='' byte i
+  local rows row file=''
   [[ "${NM_CONNECTIONS}" -ef "${NM_PERSISTENT}" ]] || return 1
   rows="$(work_call 2 "${NMCLI}" --escape no -g UUID,FILENAME connection show 2>/dev/null)" || return 1
   while IFS= read -r row; do
@@ -1013,32 +1013,19 @@ stored_submission() {
     file="${row#*:}"
   done <<<"${rows}"
   # The system service runs as root. Reject runtime profiles and aliases.
-  [[ "${file%/*}" == "${NM_CONNECTIONS}" && ! -L "${file}" && -f "${file}" && -O "${file}" &&
-     "$(stat -c %a -- "${file}" 2>/dev/null)" == 600 ]] || return 1
+  [[ "${file%/*}" == "${NM_CONNECTIONS}" && ! -L "${file}" && -f "${file}" &&
+     "$(stat -c %u:%a -- "${file}" 2>/dev/null)" == "${EUID}:600" ]] || return 1
 
-  if [[ "${ssid}" == *[![:print:]]* ]]; then
-    for (( i=0; i<${#ssid}; i++ )); do
-      printf -v byte '%d;' "'${ssid:i:1}"
-      encoded+="${byte}"
-    done
-  else
-    while [[ "${ssid}" == ' '* ]]; do encoded+='\s'; ssid="${ssid# }"; done
-    ssid="${ssid//\\/\\\\}"
-    encoded+="${ssid//;/\\\\;}"
-  fi
-  # Keep the expected identity on stdin, not in awk arguments. True is the
-  # keyfile default for autoconnect, so NM normally omits that property.
-  printf '%s\n' "$1" "${encoded}" | work_call 2 awk '
-    NR == 1 { uuid = "uuid=" $0; next }
-    NR == 2 { ssid = "ssid=" $0; next }
-    { sub(/^[[:space:]]+/, "") }
-    /^\[/ { sub(/[[:space:]]+$/, ""); section = $0; next }
-    section == "[connection]" && /^uuid[[:space:]]*=/ { ids++; same = ($0 == uuid) }
-    section == "[connection]" && /^autoconnect[[:space:]]*=/ {
-      autos++; disabled = ($0 !~ /^autoconnect[[:space:]]*=[[:space:]]*(true|yes|1)$/)
+  # Keep the UUID off the command line and reject duplicate keys anywhere.
+  printf '%s\n' "$1" | work_call 2 awk '
+    NR == 1 { expected = $0; next }
+    /^[[:blank:]]*uuid[[:blank:]]*=/ {
+      sub(/^[^=]*=[[:blank:]]*/, "")
+      sub(/[[:blank:]]*\r?$/, "")
+      count++
+      same = ($0 == expected)
     }
-    section == "[wifi]" && /^ssid[[:space:]]*=/ { names++; match_name = ($0 == ssid) }
-    END { exit !(ids == 1 && same && names == 1 && match_name && autos <= 1 && !disabled) }
+    END { exit !(count == 1 && same) }
   ' - "${file}" >/dev/null 2>&1
 }
 
@@ -1048,7 +1035,7 @@ submission_saved() {
   local profile
   profile="$(work_call 2 "${NMCLI}" --escape no -g connection.uuid,connection.autoconnect,802-11-wireless.ssid \
     connection show uuid "$1" 2>/dev/null)" || return 1
-  [[ -n "$2" && "${profile}" == "$1"$'\nyes\n'"$2" ]] && stored_submission "$1" "$2"
+  [[ -n "$2" && "${profile}" == "$1"$'\nyes\n'"$2" ]] && stored_submission "$1"
 }
 
 connect_target() {
@@ -1134,7 +1121,13 @@ connect_target() {
 }
 
 main() {
-  local cmd="${1:-start}" receipt submission ap_uuid
+  local cmd="${1:-start}" receipt submission ap_uuid initial_revocation='' started
+  # Only a revocation already present at entry may be cleared. State repair
+  # and receipt cleanup can both overlap a newer stop or shutdown.
+  if [[ "${cmd}" == start ]]; then
+    if [[ -e "${REVOKED}" ]]; then initial_revocation="$(<"${REVOKED}")" || exit 1; fi
+    started="$(uptime_seconds)"
+  fi
   secure_portal_state || die "could not secure setup state"
   if [[ "${cmd}" == @(start|settle) ]]; then sweep_handoffs; fi
   # ExecStopPost needs the same receipt even if connect dies before taking
@@ -1168,16 +1161,12 @@ main() {
     start)    ;;
     *)        die "unknown command: ${cmd} (use: start | stop | teardown | settle | connect <receipt>)" ;;
   esac
-  # A revocation that exists now predates this start; only such may be cleared.
-  local seen started
-  seen="$(cat -- "${REVOKED}" 2>/dev/null)"
-  started="$(uptime_seconds)"
   # Nobody retries a start, so it waits out the longest holder, a join.
   lock_session "${CONNECT_RUNTIME_MAX}" || exit 1
 
   if [[ -e "${REVOKED}" || -e "${PENDING}" ]]; then settle_session || exit 1; fi
   # A stop that arrived after this start began wins.
-  with_intent swap_revocation '' "${seen}" || exit 0
+  with_intent swap_revocation '' "${initial_revocation}" || exit 0
   # Teardown still owed, even from before a reboot, ends the last session. If it
   # fails, the owned session is closed once more, serving or not, as the released
   # portal would; its flags go only then. A second failure is left to recovery.

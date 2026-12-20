@@ -120,6 +120,12 @@ make_stub timeout \
   'shift; exec "$@"'
 
 make_stub logger 'printf "%s\n" "$*" >>"${STUB_LOG_FILE:-/dev/null}"; exit 0'
+# Supply a different file owner without privileged chown.
+make_stub stat \
+  'if [[ "${STUB_SAVE:-}" == disk-owner && "${!#}" == "$CERALIVE_NM_CONNECTIONS/saved profile.nmconnection" && "$2" == "%u:%a" ]]; then' \
+  '  printf "%s:600\n" "$((EUID + 1))"; exit 0' \
+  'fi' \
+  'exec /usr/bin/stat "$@"'
 # Passes through; STUB_FLOCK_SIGNAL announces a wait for the session lock.
 make_stub flock \
   'if [[ -n "${STUB_FLOCK_SIGNAL:-}" && "$(readlink "/proc/$$/fd/${!#}")" == */portal-active.lock ]]; then' \
@@ -351,8 +357,9 @@ ln -s "${SANDBOX}/unrelated" "${STATE}/last-error"
 setup_recovery_ap && [[ "$(stat -c %a "${SANDBOX}/unrelated")" == 644 ]] &&
   pass "repair does not chmod a symlink target" || fail "repair does not chmod a symlink target"
 
-for outcome in success failure lost timeout absent different switched memory ack-memory \
-    disk-uuid disk-ssid disk-auto disk-spaced disk-mode disk-link; do
+for outcome in success failure lost timeout spaced crlf alias absent different switched memory ack-memory \
+    disk-uuid disk-ssid disk-auto disk-spaced disk-mode disk-link disk-owner disk-alias \
+    disk-missing disk-duplicate disk-extra; do
   seed_legacy_state
   export CERALIVE_PROVISION_ACTIVE_FLAG="${SANDBOX}/run-${outcome}/portal-active"
   ssid="PrivateNet-333-${outcome}"
@@ -388,7 +395,7 @@ for outcome in success failure lost timeout absent different switched memory ack
       [[ -f "${STATE}/force-portal" && "$(<"${STATE}/last-error")" == "ssid=${ssid}"$'\nreason=auth_or_timeout' ]] &&
       setup_closed && pass "unconfirmed save keeps forced setup (${outcome})" ||
       fail "unconfirmed save keeps forced setup (${outcome})"
-  elif [[ "${outcome}" == @(lost|timeout) ]]; then
+  elif [[ "${outcome}" == @(lost|timeout|spaced|crlf|alias) ]]; then
     [[ ! -e "${STATE}/force-portal" && ! -e "${STATE}/last-error" &&
        ! -e "${CERALIVE_PROVISION_ACTIVE_FLAG}" &&
        "$(<"${FIXTURE_NM}/${SUBMISSION}")" == "${ssid}"$'\n*\nyes\nyes' &&
@@ -422,6 +429,17 @@ done
 export CERALIVE_PROVISION_ACTIVE_FLAG="${STATE}/portal-active"
 
 echo "== Interrupted launch: expire only unreferenced handoffs =="
+for verb in stop shutdown; do
+  reset_state
+  # The manager stub holds the sweep until the later command has returned.
+  STUB_STOP_IN_SWEEP="${verb}" STUB_CONNECTIVITY=none CERALIVE_PROVISION_GRACE=0 \
+    bash "${PROVISION}" start >/dev/null &&
+    run_settle_service && control_plane_on && ! called 'stop ceralive.service' &&
+    [[ "$(head -n1 "${FIXTURE_JOBS}/sweep-stop")" == "${verb}" ]] &&
+    cmp -s "${FIXTURE_JOBS}/sweep-stop" "${CERALIVE_PROVISION_ACTIVE_FLAG}.revoked" &&
+    pass "${verb} during receipt sweep keeps setup stopped" ||
+    fail "${verb} during receipt sweep keeps setup stopped"
+done
 for verb in start settle; do
   reset_state
   setup_recovery_ap
