@@ -55,9 +55,12 @@ firmware capture, a two-board drill and publication.
 **Kernel slot roles [PARTIAL: images on beta only; kernels on the stable APT only].** Slot marking stays scoped. The
 healthcheck is the only `mark-good` caller for the BOOTED slot, after boot
 identity and service checks. Slot-sync marks only the OTHER slot good, after a
-verified mirror. `/usr/lib/ceralive/ceralive-kernel-stage` marks OTHER eligible
-only after mirror, install and boot/firmware/filesystem verification, and never
-confirms health. Kernel state, quarantine and per-slot
+verified mirror. Kernel staging verifies OTHER but keeps it unlisted. Only
+activation lists a trial, after rechecking both records and fallback attempts.
+`armed` survives interruption before selection. Permission ends with the attempt.
+Health checks the running overlay before and after service probes. A refused
+trial loses eligibility without spending fallback attempts. Recovery on an
+unproven root never revokes OTHER. Kernel state, quarantine and per-slot
 overlays live in `/data/ceralive/update-state/`; the `kernel-apt-stage`
 capability is advertised only by images that carry the stager and pin CeraUI at or
 above the default minimum `2026.10.1`; the images that carry it, `2026.10.102` and `2026.11.1`, are published to the beta channel only, and kernels are published to the stable APT channel only. See [staging](../kernel-staging.md) and
@@ -3777,13 +3780,14 @@ active, or `healthy-state.json` (todo 27) not matching the current boot_id +
 dpkg status sha256 + build_id — the G3 lagged-mirror gate: only a state that has
 already survived a reboot and the boot healthcheck may ever be mirrored.
 The receipt must identify the booted slot. If a booted overlay exists it must
-carry a complete, consistent confirmed identity before the mirror revokes OTHER.
+carry a complete, consistent confirmed identity matching the running release
+and installed version before either writer revokes OTHER.
 
 The OTHER slot's device and name are resolved from `rauc status --detailed
 --output-format=json`, never a hardcoded PARTLABEL — RAUC's JSON shape nests
 each slot as `{"<name>":{"class",...,["bundle"],["installed"],["activated"],
-"status"}}`, and "installed but not activated" is exactly "has an `installed`
-object but no `activated` one", matching RAUC's own readable-formatter rule.
+"status"}}`. A missing activation, an activation older than the install, or
+an outstanding activation marker prevents copying over a waiting OS update.
 RAUC 1.15.2 also emits `slot_status.bundle` within each slot: the parser first
 isolates the `slots` array, enumerates only its immediate slot keys, and uses
 recursive balanced-object matching to retain complete slot objects at any depth.
@@ -3793,19 +3797,18 @@ fixture; neither nested `bundle` nor another sub-object key is a slot name.
 The mirror itself is `rauc status mark-bad other`, best-effort unmount of the
 source and target mountpoints left by a killed run, refuse if the target device
 is still mounted or findmnt cannot be executed; e2fsck's own mounted-device
-refusal is the second guard. Repair the unmounted target with `e2fsck -fy`, then mount the other slot rw,
+refusal is the second guard. Before repair, retire the previous receipt and
+adaptive index and persist an invalid target overlay. Repair the unmounted target with `e2fsck -fy`, then mount the other slot rw,
 `mount --bind` (never `--rbind`) the running root onto a source mountpoint,
 `rsync -aHAXS --checksum --numeric-ids --delete --exclude-from=/usr/lib/ceralive/
 slot-sync.exclude`, `sync`, a `dpkg --root=<target> --verify` vs `--root=<source>
 --verify` comparison (IDENTICAL, not empty — this image legitimately modifies
 conffiles) filtered through `/usr/lib/ceralive/prune-paths.list` when that
-todo-29 file exists, unmount, `e2fsck -fn`, delete the target slot's stale
-adaptive-index `hash-*` subdirectories under `/data/ceralive/rauc/slot.<name>/`
-(RAUC 1.13's own `r_slot_get_checksum_data_directory` + `hash_index.c` layout —
-a missing index is regenerated on demand, which is the documented safe outcome),
+todo-29 file exists, unmount, `e2fsck -fn`, copy the confirmed overlay or its absence,
 write `sync-receipt.json` (RAUC's own slot status keeps the OLD bundle version
 for a slot this script wrote, so the UI and drills read the mirrored version
-from this receipt instead), then `rauc status mark-good other`.
+from this receipt instead), recheck both overlays and the journal, then
+`rauc status mark-good other`.
 
 Slot-sync and kernel staging load the mirror library and check for
 `slot_mirror_copy_verify` before changing OTHER. A failed mirror stops the

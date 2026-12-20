@@ -58,6 +58,11 @@ stage_fixture_init() {
   fi
   export IP_BIN="${IP_BIN:-${FIXTURE}/bin/ip}"
   export TEST_PACKAGE=linux-image-7.2.0-ceralive-rk3588 TEST_VERSION=7.2.0-ceralive2
+  if [[ -z "${UNAME_BIN:-}" ]]; then
+    export UNAME_BIN="$FIXTURE/bin/kernel-release" DPKG_QUERY_BIN="$FIXTURE/bin/kernel-query"
+    ln -s "$REPO/tests/fixtures/kernel-stage-tool.sh" "$UNAME_BIN"
+    ln -s "$REPO/tests/fixtures/kernel-stage-tool.sh" "$DPKG_QUERY_BIN"
+  fi
   export TEST_ATTEMPT=aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa
   mkdir -p "${FIXTURE}/package/DEBIAN" "${FIXTURE}/package/boot"
   mkimage -A arm64 -O linux -T script -C none -n 'Kernel-stage fixture' \
@@ -159,9 +164,13 @@ stage_fixture_native_apt() {
 }
 
 stage_run() {
+  local rc=0
   stage_args
   flock -n -E 75 -x "${CERALIVE_UPDATE_LOCK_PATH}" bash -c \
-    'export STAGE_PID=$$; exec bash "$@"' stage "${CERALIVE_STAGE_SCRIPT}" "${STAGE_ARGS[@]}"
+    'export STAGE_PID=$$; exec bash "$@"' stage "${CERALIVE_STAGE_SCRIPT}" "${STAGE_ARGS[@]}" || rc=$?
+  # A checkpoint kills the stager, not the helper holding its inherited lock.
+  if (( rc == 137 )); then flock -w 5 "${CERALIVE_UPDATE_LOCK_PATH}" true || return 1; fi
+  return "${rc}"
 }
 
 stage_recover() {

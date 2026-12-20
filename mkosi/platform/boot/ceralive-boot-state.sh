@@ -110,7 +110,8 @@ record_data() {
 }
 
 # crc32_le — the zlib CRC-32 of stdin as an unsigned decimal (gzip's trailer field).
-crc32_le() { gzip -c -n | tail -c 8 | head -c 4 | od -An -tu4 --endian=little | tr -d ' '; }
+# Drain both trailer words. An early-closing head can SIGPIPE a split tail write.
+crc32_le() { gzip -c -n | tail -c 8 | od -An -tu4 --endian=little | awk 'NF==2 {print $1}'; }
 
 encode_record() {
   local crc escaped

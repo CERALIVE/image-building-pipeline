@@ -51,8 +51,7 @@ begin_staging() {
 }
 
 write_invalid_overlay() {
-  kernel_atomic_write "${OVERLAY}" "$(printf '{"status":"invalid","attempt":"%s","reason":"kernel_staging"}' \
-    "${ATTEMPT}")"
+  kernel_invalidate_overlay "${OVERLAY}" "${ATTEMPT}"
 }
 
 # The sidecar records whether this attempt may already have written OTHER:
@@ -91,7 +90,7 @@ format_base_identity() {
 capture_overlay_base_identity() {
   local file="${UPDATE_STATE_DIR}/slot-overlay-${BOOTED_NAME}.json" base count
   [[ -e "${file}" || -L "${file}" ]] || return 2
-  kernel_overlay_valid "${file}" confirmed || return 1
+  kernel_booted_identity "${BOOTED_NAME}" "" && [[ "${KERNEL_OVERLAY_STATUS}" == confirmed ]] || return 1
   base="$(kernel_json_object "${KERNEL_OVERLAY_RECORD}" base_bundle_identity)" || return 1
   count="$(kernel_json_member "${base}" installedCount)" || return 1
   format_base_identity "$(kernel_json_string "${base}" bundleHash)" "$(kernel_json_string "${base}" checksum)" \
@@ -290,6 +289,8 @@ recover_without_journal() {
   target_listed && acted=1
   clear_stale_mounts
   revoke_other || die eligibility_revocation_failed
+  # A pending kernel with no journal can no longer spend its permission.
+  if [[ "$1" == pending ]]; then rm -f -- "${ARMED}" || die intent_settlement_failed; fi
   # CeraUI requires a UUID attempt on an invalid overlay; never invent one.
   ATTEMPT="${INTENT_ATTEMPT}"
   [[ -n "${ATTEMPT}" ]] || ATTEMPT="${KERNEL_OVERLAY_ATTEMPT:-}"
@@ -305,7 +306,13 @@ recover_without_journal() {
 # keep a committed attempt for activation, quarantine an uncommitted one, preserve an
 # untouched rollback slot while offline, or refuse with the evidence in place.
 recover_staging() {
-  local overlay=absent untouched=0
+  local overlay=absent untouched=0 own="${UPDATE_STATE_DIR}/slot-overlay-${BOOTED_NAME}.json"
+  # On trial, OTHER is the only proven root. Nothing here may revoke it.
+  if [[ -e "${own}" || -L "${own}" ]] && ! kernel_overlay_valid "${own}" confirmed; then
+    kernel_load_state "${UPDATE_STATE_DIR}" || KERNEL_STATE="" KERNEL_TARGET="" KERNEL_ATTEMPT=""
+    kernel_admit_booted "${BOOTED_NAME}" "$(current_boot_id)" && die kernel_activation_pending
+    die kernel_identity_mismatch
+  fi
   if [[ -e "${OVERLAY}" || -L "${OVERLAY}" ]]; then
     if kernel_load_overlay "${OVERLAY}"; then
       overlay="${KERNEL_OVERLAY_STATUS}"
@@ -322,8 +329,18 @@ recover_staging() {
     return
   fi
   case "${KERNEL_STATE}" in
-    failed|succeeded|rolled_back) settle_intent || die intent_settlement_failed; RECOVERY=settled; return ;;
-    activating|activated) RECOVERY=activation; return ;;
+    failed|succeeded|rolled_back)
+      # A finished journal never vouches for a slot whose own record says unproven.
+      [[ "${overlay}" == absent || "${overlay}" == confirmed ]] || target_excluded || revoke_other || die eligibility_revocation_failed
+      settle_intent || die intent_settlement_failed; RECOVERY=settled; return ;;
+    activating|activated)
+      if gate_selector "${BOOTED_NAME}" && kernel_replaced_trial "${BOOTED_NAME}" "${SELECTOR_ORDER}"; then
+        kernel_transition failed kernel_interrupted || die state_settlement_failed
+        RECOVERY=settled
+      else
+        RECOVERY=activation
+      fi
+      return ;;
   esac
   # Do not let a new request replace the old interrupted attempt's identity.
   [[ "${KERNEL_TARGET}" == "${TARGET_NAME}" && "${KERNEL_BOOTED}" == "${BOOTED_NAME}" ]] \
@@ -519,16 +536,18 @@ CHROOT
   slot_reserve_assert_ext4 "${OTHER_SLOT_DEVICE}" "${OTHER_SLOT_NAME}" || die slot_reserve_failed
   stage_worker "${E2FSCK_BIN}" -fn "${OTHER_SLOT_DEVICE}" || die final_fsck_failed
 
-  # Commit before eligibility: overlay, then `staged` (the commit point), and only then
-  # mark-good. A failed or ambiguous mark-good leaves a committed, activatable attempt.
+  # `staged` is the commit point. It permits arming, never booting: only mark-active
+  # lists a trial, so OTHER stays unlisted here.
   kernel_snapshot_matches "${STATE}" "${KERNEL_RECORD}" || die state_settlement_failed
-  kernel_atomic_write "${OVERLAY}" "$(printf '{"base_bundle_identity":%s,"kernel":{"package":"%s","version":"%s","deb_sha256":"%s"},"attempt":"%s","status":"pending","reason":null}' \
-    "${BASE_IDENTITY}" \
-    "${PACKAGE}" "${VERSION}" "${DEB_SHA}" "${ATTEMPT}")" || die pending_overlay_failed
+  local pending
+  printf -v pending '{"base_bundle_identity":%s,"kernel":{"package":"%s","version":"%s","deb_sha256":"%s"},"attempt":"%s","status":"pending","reason":null}' \
+    "${BASE_IDENTITY}" "${PACKAGE}" "${VERSION}" "${DEB_SHA}" "${ATTEMPT}"
+  kernel_atomic_write "${OVERLAY}" "${pending}" || die pending_overlay_failed
   kernel_transition staged || die staged_state_failed
   COMMITTED=1
-  settle_intent || log intent_settlement_failed
-  "${RAUC_BIN}" status mark-good other >/dev/null || die mark_good_failed
+  kernel_grant_matches "${OVERLAY}" "${pending}"$'\n' && target_excluded || die kernel_identity_mismatch
+  settle_intent || die intent_settlement_failed
+  target_excluded || die eligibility_revocation_failed
 }
 
 trap stage_exit EXIT

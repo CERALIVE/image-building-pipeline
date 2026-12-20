@@ -446,6 +446,31 @@ CERALIVE_BOOT_STATE_FILE="${staged_state}" CERALIVE_BOOT_ATTEMPTS=3 \
   || fail "the staged RK3588 helper did not seed a fresh A/B order"
 ok "staging: the installed helper runs against the installed core"
 
+mkdir -p "${WORK}/split"
+cat >"${WORK}/split/tail" <<'PY'
+#!/usr/bin/python3
+import os, select, sys
+if sys.argv[1:] != ["-c", "8"]:
+    os.execv("/usr/bin/tail", sys.argv)
+trailer = sys.stdin.buffer.read()[-8:]
+os.write(1, trailer[:4])
+poll = select.poll()
+poll.register(1, select.POLLERR)
+poll.poll(100)
+os.write(1, trailer[4:])
+PY
+chmod +x "${WORK}/split/tail"
+for op in init get-order; do
+  PATH="${WORK}/split:$PATH" CERALIVE_BOOT_STATE_FILE="${WORK}/split-state" \
+    bash "${RK_HELPER}" "$op" || fail "split trailer: $op"
+done
+cmp "${WORK}/split-state" "$staged_state" || fail "split trailer changed the record"
+mkimage -A arm64 -O linux -T script -C none -n 'Selector fixture' \
+  -d "${PLATFORM_DIR}/boot/boot.scr.cmd" "${WORK}/split.scr" >/dev/null || fail "compile split trailer fixture"
+PATH="${WORK}/split:$PATH" bash "${PLATFORM_DIR}/boot/boot-script-abi.sh" "${WORK}/split.scr" \
+  || fail "split trailer: boot script"
+ok "split trailer: same bytes on write and read"
+
 # A helper that cannot find its core must say so and exit non-zero — never run on
 # a half-defined state machine.
 if CERALIVE_BOOT_STATE_CORE="${WORK}/no-such-core.sh" \

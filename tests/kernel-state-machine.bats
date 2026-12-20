@@ -99,6 +99,16 @@ SH
   cat >"$SYNC_BIN" <<'SH'
 #!/bin/bash
 case "${CRASH_BOUNDARY:-}:$1" in
+  armed-cut:*/state)
+    if grep -q '"state":"armed"' "$FIXTURE/state/kernel-state.json"; then kill -KILL "$PPID"; exit 99; fi ;;
+  confirmed-cut:*/state)
+    if jq -e '.status=="confirmed"' "$FIXTURE/state/slot-overlay-B.json" >/dev/null; then
+      kill -KILL "$PPID"; exit 99
+    fi ;;
+  late-activation:*kernel-state.json.tmp.*)
+    if grep -q '"state":"activating"' "$1"; then
+      sed -i 's/7\.2\.0-ceralive2/7.3.0-ceralive2/' "$FIXTURE/state/slot-overlay-B.json"
+    fi ;;
   before-activated-write:*kernel-state.json.tmp.*)
     grep -q '"state":"activated"' "$1" && { kill -KILL "$PPID"; exit 99; } ;;
   after-mark-good:*kernel-state.json.tmp.*)
@@ -244,6 +254,10 @@ next_stage() (
   stage_fixture_reset
   stage_fixture_boot_b
   cp "$previous"/{kernel-state,slot-overlay-B}.json "$FIXTURE/state/"
+  if [[ "${1:-}" == mirror ]]; then
+    RSYNC_BIN=/usr/bin/rsync bash "$CERALIVE_SLOT_SYNC_LIB" run
+    exit $?
+  fi
   stage_run || exit $?
   jq -e '.state=="staged" and .target_slot=="A"' "$FIXTURE/state/kernel-state.json"
 )
@@ -307,6 +321,91 @@ confirm_layout() {
   assert_state activated
   [ "$("$BOOT_STATE_BIN" get-primary)" = B ]
   [ "$(<"$FIXTURE/calls")" = 'mark-active B' ]
+}
+
+@test "late activation overlay damage cannot select an excluded slot" {
+  "$BOOT_STATE_BIN" set-state B bad
+  bash "$ACTIVATE_SCRIPT" --arm
+  cp "$CERALIVE_BOOT_STATE_FILE" "$FIXTURE/excluded"
+  run env CRASH_BOUNDARY=late-activation bash "$ACTIVATE_SCRIPT" --now
+  echo "activation=$status order=$("$BOOT_STATE_BIN" get-order) calls=$(<"$FIXTURE/calls")"
+  jq -e '.kernel.version=="7.3.0-ceralive2"' "$FIXTURE/state/slot-overlay-B.json"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"kernel overlay"* ]]
+  cmp "$FIXTURE/excluded" "$CERALIVE_BOOT_STATE_FILE"
+  [ ! -s "$FIXTURE/calls" ]
+  [ -f "$FIXTURE/state/activation-armed" ]
+  assert_state activating
+}
+
+refused_switch_boots() {
+  local original="$FIXTURE" i selected history="" left
+  (
+    local WORK="$original/staging" REPO="$ROOT"
+    PATH="${PATH#"$original/bin:"}"
+    source "$ROOT/tests/lib/kernel-stage-fixture.sh"
+    stage_fixture_init
+    stage_fixture_reset
+    stage_run
+    cp -a "$FIXTURE/state/." "$original/state/"
+    cp "$CERALIVE_BOOT_STATE_FILE" "$original/boot-state"
+  )
+  [ "$("$BOOT_STATE_BIN" get-order)" = A ]
+  [ "$("$BOOT_STATE_BIN" boot-select)" = "A rootfs_a" ]
+  bash "$ACTIVATE_SCRIPT" --arm
+  left="$("$BOOT_STATE_BIN" get-left A)"
+  [ "$left" = 2 ]
+  if [[ "$1" == before-switch ]]; then
+    sed -i 's/7\.2\.0-ceralive2/7.3.0-ceralive2/' "$FIXTURE/state/slot-overlay-B.json"
+  fi
+  run env CRASH_BOUNDARY="$1" bash "$ACTIVATE_SCRIPT" --now
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"kernel overlay"* ]]
+  echo "source budget before=$left after=$("$BOOT_STATE_BIN" get-left A)"
+  [ "$("$BOOT_STATE_BIN" get-left A)" = "$left" ]
+  [ ! -s "$FIXTURE/calls" ]
+  local initial
+  initial="$("$BOOT_STATE_BIN" get-order)"
+  for i in 1 2 3 4; do
+    selected="$("$BOOT_STATE_BIN" boot-select)"
+    printf 'rauc.slot=%s\n' "${selected%% *}" >"$FIXTURE/cmdline"
+    printf 'cccccccc-cccc-4ccc-8ccc-ccccccccccc%d\n' "$i" >"$FIXTURE/boot-id"
+    run bash "$HEALTH_SCRIPT"
+    history+="${selected%% *}:$status:$("$BOOT_STATE_BIN" get-left A) "
+  done
+  echo "$1: after refusal=$initial boots=$history"
+  [ "$initial" = A ]
+  [ "$history" = 'A:0:3 A:0:3 A:0:3 A:0:3 ' ]
+  [ "$(grep -cx 'mark-good A' "$FIXTURE/calls")" = 4 ]
+  [ "$("$BOOT_STATE_BIN" get-order)" = A ]
+  [ "$("$BOOT_STATE_BIN" get-left B)" = 0 ]
+  assert_state failed
+  [ ! -e "$FIXTURE/state/activation-armed" ]
+  run bash "$ACTIVATE_SCRIPT" --arm
+  [ "$status" -eq 1 ]
+}
+
+@test "refused switch protects four healthy source boots" { refused_switch_boots late-activation; }
+@test "refused switch protects the source when damage predates activation" { refused_switch_boots before-switch; }
+
+@test "healthy rollback accepts the older confirmed source on same-boot retry" {
+  jq '.status="confirmed" | .attempt="22222222-2222-4222-8222-222222222222" | .kernel.version="7.2.0-ceralive1"' \
+    "$FIXTURE/state/slot-overlay-B.json" >"$FIXTURE/state/slot-overlay-A.json"
+  bash "$ACTIVATE_SCRIPT" --arm
+  INSTALLED_VERSION=7.2.0-ceralive1 bash "$ACTIVATE_SCRIPT" --now
+  for _ in 1 2 3; do
+    boot_target
+    run env INSTALLED_VERSION=7.2.0-ceralive9 bash "$HEALTH_SCRIPT"
+    [ "$status" -eq 1 ]
+  done
+  [ "$("$BOOT_STATE_BIN" boot-select)" = 'A rootfs_a' ]
+  printf 'rauc.slot=A\n' >"$FIXTURE/cmdline"
+  printf 'cccccccc-cccc-4ccc-8ccc-cccccccccccc\n' >"$FIXTURE/boot-id"
+  INSTALLED_VERSION=7.2.0-ceralive1 bash "$HEALTH_SCRIPT"
+  INSTALLED_VERSION=7.2.0-ceralive1 bash "$HEALTH_SCRIPT"
+  assert_state rolled_back
+  [ "$(grep -cx 'mark-good A' "$FIXTURE/calls")" = 1 ]
+  [ "$("$BOOT_STATE_BIN" get-left A)" = 3 ]
 }
 
 @test "immediate kernel activation refuses an unarmed staged attempt" {
@@ -401,9 +500,13 @@ SH
   [ ! -e "$CERALIVE_HEALTHY_STATE_FILE" ]
   assert_state activated
   jq -e '.status=="pending"' "$FIXTURE/state/slot-overlay-B.json"
+  [ "$("$BOOT_STATE_BIN" get-order)" = A ]
+  # A corrected target must be explicitly admitted again, never silently renewed.
+  "$BOOT_STATE_BIN" set-primary B
+  reboot_slot B
   bash "$HEALTH_SCRIPT"
   assert_state succeeded
-  next_stage
+  next_stage stage
 }
 
 @test "unexpected armed target cannot bypass kernel verification" {
@@ -444,6 +547,7 @@ SH
   run bash "$HEALTH_SCRIPT"
   [ "$status" -eq 0 ]
   assert_state succeeded
+  [ ! -e "$FIXTURE/state/activation-armed" ]
   jq -e '.status == "confirmed"' "$FIXTURE/state/slot-overlay-B.json"
 }
 
@@ -564,6 +668,148 @@ SH
   cmp "$FIXTURE/healthy-before" "$CERALIVE_HEALTHY_STATE_FILE"
 }
 
+refuse_booted_target() {
+  cp "$CERALIVE_BOOT_STATE_FILE" "$FIXTURE/order-before"
+  if [[ "${2:-}" == exclude ]]; then
+    # Require exactly the selector change that removes B, not a refreshed A.
+    CERALIVE_BOOT_STATE_FILE="$FIXTURE/order-before" "$BOOT_STATE_BIN" set-state B bad
+  fi
+  cp -r "$FIXTURE/state" "$FIXTURE/before-health"
+  cp "$FIXTURE/calls" "$FIXTURE/calls-before"
+  run env INSTALLED_VERSION="${1:-7.2.0-ceralive9}" bash "$HEALTH_SCRIPT"
+  echo "health=$status order=$("$BOOT_STATE_BIN" get-order) left=$("$BOOT_STATE_BIN" get-left B) calls=$(<"$FIXTURE/calls")"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"kernel identity"* ]]
+  cmp "$FIXTURE/calls-before" "$FIXTURE/calls"
+  cmp "$FIXTURE/order-before" "$CERALIVE_BOOT_STATE_FILE"
+  diff -qr "$FIXTURE/before-health" "$FIXTURE/state"
+}
+
+@test "last resort after rollback cannot refresh a quarantined target" {
+  bash "$ACTIVATE_SCRIPT" --arm
+  bash "$ACTIVATE_SCRIPT" --now
+  local i slot
+  for i in 1 2 3 4 5 6 7; do
+    slot="$("$BOOT_STATE_BIN" boot-select)"
+    printf 'rauc.slot=%s\n' "${slot%% *}" >"$FIXTURE/cmdline"
+    printf 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb%d\n' "$i" >"$FIXTURE/boot-id"
+    if [[ "$i" == 7 ]]; then break; fi
+    if (( i == 1 )); then
+      [ "$slot" = "B rootfs_b" ]
+      run env INSTALLED_VERSION=7.2.0-ceralive9 bash "$HEALTH_SCRIPT"
+    else
+      [ "$slot" = "A rootfs_a" ]
+      run env SYSTEMCTL_BIN=false bash "$HEALTH_SCRIPT"
+    fi
+    [ "$status" -eq 1 ]
+  done
+  [ "$slot" = "A rootfs_a" ]
+  [ "$("$BOOT_STATE_BIN" get-order)" = A ]
+  # Even a manual B boot must not renew the failed target.
+  echo rauc.slot=B >"$FIXTURE/cmdline"
+  assert_state rolled_back
+  jq -e 'length==1' "$FIXTURE/state/kernel-quarantine.json"
+  [ "$("$BOOT_STATE_BIN" get-left B)" = 0 ]
+  refuse_booted_target
+  [ ! -e "$CERALIVE_HEALTHY_STATE_FILE" ]
+}
+
+@test "lost journal cannot authorize the final pending boot" {
+  bash "$ACTIVATE_SCRIPT" --arm
+  bash "$ACTIVATE_SCRIPT" --now
+  boot_target
+  boot_target
+  boot_target
+  [ "$("$BOOT_STATE_BIN" get-primary)" = A ]
+  rm "$FIXTURE/state/kernel-state.json"
+  refuse_booted_target 7.2.0-ceralive9 exclude
+  [ "$("$BOOT_STATE_BIN" get-order)" = A ]
+  [ "$("$BOOT_STATE_BIN" get-left B)" = 0 ]
+  [ ! -e "$CERALIVE_HEALTHY_STATE_FILE" ]
+}
+
+@test "manual recovery boot cannot certify an interrupted mirror" {
+  local original="$FIXTURE"
+  (
+    umask 022
+    local WORK="$original/staging" REPO="$ROOT" rc=0
+    PATH="${PATH#"$original/bin:"}"
+    source "$ROOT/tests/lib/kernel-stage-fixture.sh"
+    stage_fixture_init
+    stage_fixture_reset
+    KILL_AT=during_mirror stage_run || rc=$?
+    [ "$rc" -eq 137 ]
+    cp "$FIXTURE/state/"{kernel-state,kernel-stage-intent,slot-overlay-B}.json "$original/state/"
+    cp "$CERALIVE_BOOT_STATE_FILE" "$original/boot-state"
+  )
+  printf 'rauc.slot=B\n' >"$FIXTURE/cmdline"
+  assert_state staging
+  jq -e '.status=="invalid"' "$FIXTURE/state/slot-overlay-B.json"
+  jq -e '.target_write=="possible"' "$FIXTURE/state/kernel-stage-intent.json"
+  [ "$("$BOOT_STATE_BIN" get-order)" = A ]
+  refuse_booted_target "$EXPECTED_VERSION"
+  [ ! -e "$CERALIVE_HEALTHY_STATE_FILE" ]
+}
+
+@test "confirmed boot checks the installed version even on a same-boot retry" {
+  bash "$ACTIVATE_SCRIPT" --arm
+  bash "$ACTIVATE_SCRIPT" --now
+  boot_target
+  bash "$HEALTH_SCRIPT"
+  assert_state succeeded
+  refuse_booted_target
+}
+
+@test "confirmed overlay lost during service checks cannot become a no-overlay grant" {
+  bash "$ACTIVATE_SCRIPT" --arm
+  bash "$ACTIVATE_SCRIPT" --now
+  boot_target
+  bash "$HEALTH_SCRIPT"
+  printf 'cccccccc-cccc-4ccc-8ccc-cccccccccccc\n' >"$FIXTURE/boot-id"
+  "$BOOT_STATE_BIN" boot-select
+  cp "$CERALIVE_BOOT_STATE_FILE" "$FIXTURE/order-before"
+  cp "$CERALIVE_HEALTHY_STATE_FILE" "$FIXTURE/receipt-before"
+  cat >"$FIXTURE/bin/probe" <<'SH'
+#!/bin/bash
+mv "$FIXTURE/state/slot-overlay-B.json" "$FIXTURE/removed"
+SH
+  chmod +x "$FIXTURE/bin/probe"
+  run env SYSTEMCTL_BIN="$FIXTURE/bin/probe" bash "$HEALTH_SCRIPT"
+  echo "overlay disappeared: health=$status left=$("$BOOT_STATE_BIN" get-left B)"
+  [ -f "$FIXTURE/removed" ]
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"kernel identity mismatch"* ]]
+  [ "$(grep -cx 'mark-good B' "$FIXTURE/calls")" = 1 ]
+  cmp "$FIXTURE/order-before" "$CERALIVE_BOOT_STATE_FILE"
+  cmp "$FIXTURE/receipt-before" "$CERALIVE_HEALTHY_STATE_FILE"
+}
+
+@test "verified repair may replace a rolled-back overlay or retire it" {
+  write_state rolled_back '"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"'
+  boot_target
+  jq '.status="confirmed" | .attempt="22222222-2222-4222-8222-222222222222" | .kernel.version="7.2.0-ceralive1"' \
+    "$FIXTURE/state/slot-overlay-B.json" >"$FIXTURE/repaired"
+  mv "$FIXTURE/repaired" "$FIXTURE/state/slot-overlay-B.json"
+  INSTALLED_VERSION=7.2.0-ceralive1 bash "$HEALTH_SCRIPT"
+  cat >"$FIXTURE/bin/lsblk" <<'SH'
+#!/bin/sh
+echo rootfs_b
+SH
+  chmod +x "$FIXTURE/bin/lsblk"
+  cat >"$FIXTURE/bin/e2label" <<'SH'
+#!/bin/bash
+[[ "$1" == "$FIXTURE/device" && "$2" == rootfs_b ]]
+SH
+  chmod +x "$FIXTURE/bin/e2label"
+  touch "$FIXTURE/device"
+  RAUC_TARGET_SLOTS=1 RAUC_SLOT_CLASS_1=rootfs RAUC_SLOT_DEVICE_1="$FIXTURE/device" \
+    PATH="$FIXTURE/bin:$PATH" bash "$ROOT/mkosi/runtime/rauc/ceralive-post-install"
+  [ ! -e "$FIXTURE/state/slot-overlay-B.json" ]
+  printf 'cccccccc-cccc-4ccc-8ccc-cccccccccccc\n' >"$FIXTURE/boot-id"
+  bash "$HEALTH_SCRIPT"
+  [ "$(grep -cx 'mark-good B' "$FIXTURE/calls")" = 2 ]
+}
+
 @test "three failed selector boots quarantine without resetting the target budget" {
   bash "$ACTIVATE_SCRIPT" --arm
   bash "$ACTIVATE_SCRIPT" --now
@@ -604,6 +850,27 @@ SH
   [ "$(grep -c 'mark-good B' "$FIXTURE/calls")" = 1 ]
 }
 
+@test "terminal retry never confirms a changed version after mark-good" {
+  bash "$ACTIVATE_SCRIPT" --arm
+  bash "$ACTIVATE_SCRIPT" --now
+  boot_target
+  run env CRASH_BOUNDARY=after-terminal-succeeded bash "$HEALTH_SCRIPT"
+  [ "$status" -eq 137 ]
+  assert_state succeeded
+  HANDOFF_FAULT=version handoff_fault
+  run bash "$HEALTH_SCRIPT"
+  echo "retry=$status order=$("$BOOT_STATE_BIN" get-order)"
+  [ "$status" = 1 ]
+  [ "$("$BOOT_STATE_BIN" get-order)" = A ]
+  jq -e '.status=="pending"' "$FIXTURE/state/slot-overlay-B.json"
+  [ "$(grep -cx 'mark-good B' "$FIXTURE/calls")" = 1 ]
+  [ "$("$BOOT_STATE_BIN" boot-select)" = 'A rootfs_a' ]
+  echo 'rauc.slot=A' >"$FIXTURE/cmdline"
+  echo cccccccc-cccc-4ccc-8ccc-cccccccccccc >"$FIXTURE/boot-id"
+  bash "$HEALTH_SCRIPT"
+  [ "$(grep -cx 'mark-good A' "$FIXTURE/calls")" = 1 ]
+}
+
 @test "terminal rolled back crash repairs quarantine after acknowledgement idempotently" {
   bash "$ACTIVATE_SCRIPT" --arm
   bash "$ACTIVATE_SCRIPT" --now
@@ -621,6 +888,592 @@ SH
   [ "$("$BOOT_STATE_BIN" get-left B)" = 0 ]
 }
 
+# The same faults cross every producer/consumer handoff. The stage and mirror
+# rows inject inside persistence; all others change the on-disk files between
+# real CLI calls. No timing races or replacement selector model.
+handoff_fault() {
+  local dir="$FIXTURE/state" overlay="$FIXTURE/state/slot-overlay-B.json"
+  case "$HANDOFF_FAULT" in
+    missing) rm "$overlay" ;;
+    version) sed -i 's/7\.2\.0-ceralive2/7.2.0-ceralive3/' "$overlay"; grep -q 'ceralive3' "$overlay" ;;
+    base) jq -ec '.base_bundle_identity.installedCount += 1' "$overlay" >"$FIXTURE/changed" &&
+      mv "$FIXTURE/changed" "$overlay" ;;
+    journal) rm "$dir/kernel-state.json" ;;
+    truncated) truncate -s -2 "$dir/kernel-state.json" ;;
+    older) cp "$FIXTURE/staged-copy" "$dir/kernel-state.json" ;;
+  esac || return 1
+  touch "$FIXTURE/injected"
+}
+
+handoff_writer() (
+  set -e
+  umask 022
+  local original="$FIXTURE" WORK="$FIXTURE/lab" REPO="$ROOT" rc=0
+  PATH="${PATH#"$original/bin:"}"
+  source "$ROOT/tests/lib/kernel-stage-fixture.sh"
+  stage_fixture_init
+  stage_fixture_reset
+  real_selector boot-select >/dev/null
+  case "$HANDOFF_ROW" in
+    mirror)
+      cp "$original/confirmed/slot-overlay-A.json" "$FIXTURE/state/"
+      cp "$original/confirmed/kernel-state.json" "$FIXTURE/state/"
+      RSYNC_BIN=/usr/bin/rsync bash "$CERALIVE_SLOT_SYNC_LIB" run || rc=$? ;;
+    recover)
+      KILL_AT=after_staged stage_run || rc=$?
+      [[ "$rc" == 137 ]]
+      stage_recover
+      rc=0
+      handoff_fault
+      stage_recover || rc=$? ;;
+    *) stage_run || rc=$? ;;
+  esac
+  cp -a "$FIXTURE/state/." "$original/state/"
+  printf '{"boot_id":"00000000-0000-4000-8000-000000000001","slot":"A","build_id":"image-10","dpkg_status_sha256":"%s","recorded_at":"2026-10-01T00:00:00Z"}\n' \
+    "$(sha256sum "$original/status" | cut -d' ' -f1)" >"$original/state/healthy-state.json"
+  cp "$CERALIVE_BOOT_STATE_FILE" "$original/boot-state"
+  if [[ -e "$FIXTURE/injected" ]]; then cp "$FIXTURE/injected" "$original/"; fi
+  if grep -q 'rauc status mark-good other' "$FIXTURE/events"; then echo grant >>"$original/writer"; fi
+  echo "$rc" >"$original/rc"
+)
+
+handoff_case() (
+  set -e
+  export HANDOFF_ROW="$1" HANDOFF_FAULT="$2"
+  export -f handoff_fault
+  local rc=0 i initial a b next good=0 expected=1
+  rm -rf "$FIXTURE/state" "$FIXTURE/lab"
+  mkdir "$FIXTURE/state"
+  rm -f "$FIXTURE/injected" "$FIXTURE/writer" "$FIXTURE/marker"
+  : >"$FIXTURE/calls"
+  printf 'rauc.slot=A\n' >"$FIXTURE/cmdline"
+  printf 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\n' >"$FIXTURE/boot-id"
+  handoff_writer
+  rc="$(<"$FIXTURE/rc")"
+  case "$1" in
+    stage) expected=75 ;;
+    recover)
+      [[ "$("$BOOT_STATE_BIN" get-order)" == A ]]
+      if [[ "$2" == truncated ]]; then
+        [[ "$rc" == 75 ]]
+        ! jq -e . "$FIXTURE/state/kernel-state.json"
+      else
+        [[ "$rc" == 0 ]]
+        if [[ "$2" != journal ]]; then assert_state failed; fi
+        jq -e '.status=="invalid"' "$FIXTURE/state/slot-overlay-B.json"
+      fi
+      # Recovery succeeding is insufficient: the damaged attempt must not arm.
+      rc=0
+      bash "$ACTIVATE_SCRIPT" --arm || rc=$? ;;
+    mirror) ;;
+    *)
+      [[ "$rc" == 0 ]]
+      rm -f "$FIXTURE/writer"
+      cp "$FIXTURE/state/kernel-state.json" "$FIXTURE/staged-copy"
+      if [[ "$1" != arm ]]; then bash "$ACTIVATE_SCRIPT" --arm; fi
+      if [[ "$1" == confirm || "$1" == rollback-confirm ]]; then
+        bash "$ACTIVATE_SCRIPT" --now
+        boot_target
+        if [[ "$1" == rollback-confirm ]]; then
+          boot_target
+          boot_target
+          [[ "$("$BOOT_STATE_BIN" boot-select)" == 'A rootfs_a' ]]
+          printf 'rauc.slot=A\n' >"$FIXTURE/cmdline"
+          expected=0
+        fi
+      fi
+      handoff_fault
+      case "$1" in
+        arm) bash "$ACTIVATE_SCRIPT" --arm || rc=$? ;;
+        disarm) bash "$ACTIVATE_SCRIPT" --disarm || rc=$? ;;
+        activate) bash "$ACTIVATE_SCRIPT" --now || rc=$? ;;
+        *) bash "$HEALTH_SCRIPT" || rc=$? ;;
+      esac ;;
+  esac
+  [[ -e "$FIXTURE/injected" ]]
+  initial="$("$BOOT_STATE_BIN" get-order)"
+  a="$("$BOOT_STATE_BIN" get-left A)"
+  b="$("$BOOT_STATE_BIN" get-left B)"
+  if [[ "$1" != rollback-confirm ]]; then
+    next="$("$BOOT_STATE_BIN" boot-select)"
+    printf 'rauc.slot=%s\n' "${next%% *}" >"$FIXTURE/cmdline"
+    printf 'dddddddd-dddd-4ddd-8ddd-dddddddddddd\n' >"$FIXTURE/boot-id"
+    bash "$HEALTH_SCRIPT" || good=$?
+  fi
+  local calls
+  calls="$(grep '^mark-good' "$FIXTURE/calls" || true)"
+  echo "CELL $1/$2 rc=$rc order=$initial left=$a/$b health=$good calls=${calls:-none}"
+  [[ "$rc" == "$expected" && "$initial" == A && "$b" == 0 && "$good" == 0 &&
+     "$calls" == 'mark-good A' && ! -e "$FIXTURE/writer" &&
+     "$("$BOOT_STATE_BIN" get-order)" == A && "$("$BOOT_STATE_BIN" get-left A)" == 3 &&
+     "$("$BOOT_STATE_BIN" get-left B)" == 0 ]]
+  if [[ "$1" == rollback-confirm ]]; then [[ "$a" == 3 ]]; else [[ "$a" == 2 ]]; fi
+)
+
+handoff_row() {
+  local fault failures=0
+  local -a faults=(missing version journal)
+  case "$1" in
+    stage) faults+=(base truncated) ;;
+    mirror) faults+=(base) ;;
+    recover) faults+=(truncated) ;;
+    arm|activate) faults+=(truncated) ;;
+    disarm) faults=(missing version truncated) ;;
+    confirm) faults+=(truncated older) ;;
+    rollback-confirm) faults+=(base truncated older) ;;
+  esac
+  for fault in "${faults[@]}"; do
+    run handoff_case "$1" "$fault"
+    echo "$output"
+    if [[ "$status" != 0 ]]; then echo "FAILED $1/$fault"; failures=$((failures+1)); fi
+  done
+  [ "$failures" = 0 ]
+}
+
+@test "handoff matrix: stage" { handoff_row stage; }
+@test "handoff matrix: recover" { handoff_row recover; }
+@test "handoff matrix: arm" { handoff_row arm; }
+@test "handoff matrix: disarm" { handoff_row disarm; }
+@test "handoff matrix: activate" { handoff_row activate; }
+@test "handoff matrix: confirm" { handoff_row confirm; }
+@test "handoff matrix: rollback-confirm" { handoff_row rollback-confirm; }
+
+reboot_slot() {
+  local pick
+  pick="$("$BOOT_STATE_BIN" boot-select)" || return 1
+  echo "rauc.slot=${pick%% *}" >"$FIXTURE/cmdline"
+  cat /proc/sys/kernel/random/uuid >"$FIXTURE/boot-id"
+  echo "boot $pick order=$("$BOOT_STATE_BIN" get-order)"
+  [[ "${pick%% *}" == "$1" ]]
+}
+
+@test "trial loss during unlocked service probes immediately excludes target" {
+  bash "$ACTIVATE_SCRIPT" --arm
+  bash "$ACTIVATE_SCRIPT" --now
+  reboot_slot B
+  cat >"$FIXTURE/bin/lose" <<'SH'
+#!/bin/bash
+rm -f "$FIXTURE/state/slot-overlay-B.json"
+SH
+  chmod +x "$FIXTURE/bin/lose"
+  run env SYSTEMCTL_BIN="$FIXTURE/bin/lose" bash "$HEALTH_SCRIPT"
+  echo "late overlay rc=$status order=$("$BOOT_STATE_BIN" get-order)"
+  [ "$status" = 1 ]
+  [ "$("$BOOT_STATE_BIN" get-order)" = A ]
+  [ "$("$BOOT_STATE_BIN" get-left A)" = 3 ]
+  [ "$("$BOOT_STATE_BIN" get-left B)" = 0 ]
+  [ "$(<"$FIXTURE/calls")" = "mark-active B" ]
+}
+
+@test "interrupted success cannot certify a wrong installed revision" {
+  bash "$ACTIVATE_SCRIPT" --arm
+  bash "$ACTIVATE_SCRIPT" --now
+  reboot_slot B
+  run env CRASH_BOUNDARY=after-terminal-succeeded bash "$HEALTH_SCRIPT"
+  [ "$status" = 137 ]
+  assert_state succeeded
+  jq -e '.status=="pending"' "$FIXTURE/state/slot-overlay-B.json"
+  reboot_slot B
+  run env INSTALLED_VERSION=7.2.0-ceralive9 bash "$HEALTH_SCRIPT"
+  echo "wrong revision rc=$status grants=$(grep -cx 'mark-good B' "$FIXTURE/calls")"
+  [ "$status" = 1 ]
+  [ "$(grep -cx 'mark-good B' "$FIXTURE/calls")" = 1 ]
+  [ "$("$BOOT_STATE_BIN" get-order)" = A ]
+}
+
+@test "interrupted arm permits both immediate and shutdown activation" {
+  for action in --now --stop; do
+    "$BOOT_STATE_BIN" init
+    "$BOOT_STATE_BIN" set-state B bad
+    write_state staged
+    run env CRASH_BOUNDARY=armed-cut bash "$ACTIVATE_SCRIPT" --arm
+    [ "$status" = 137 ]
+    assert_state armed
+    [ ! -e "$FIXTURE/state/activation-armed" ]
+    bash "$ACTIVATE_SCRIPT" "$action"
+    assert_state activated
+    [ "$("$BOOT_STATE_BIN" get-order)" = 'B A' ]
+  done
+}
+
+@test "source rechecks armed candidate after unlocked probes and retires permission" {
+  bash "$ACTIVATE_SCRIPT" --arm
+  reboot_slot A
+  "$BOOT_STATE_BIN" set-state B good
+  cat >"$FIXTURE/bin/lose" <<'SH'
+#!/bin/bash
+rm -f "$FIXTURE/state/slot-overlay-B.json"
+SH
+  chmod +x "$FIXTURE/bin/lose"
+  SYSTEMCTL_BIN="$FIXTURE/bin/lose" bash "$HEALTH_SCRIPT"
+  echo "late source order=$("$BOOT_STATE_BIN" get-order)"
+  [ "$("$BOOT_STATE_BIN" get-order)" = A ]
+  [ "$("$BOOT_STATE_BIN" get-left A)" = 3 ]
+  [ ! -e "$FIXTURE/state/activation-armed" ]
+  assert_state failed
+}
+
+@test "interrupted activation retires permission after target confirms" {
+  bash "$ACTIVATE_SCRIPT" --arm
+  run env CRASH_BOUNDARY=before-activated-write bash "$ACTIVATE_SCRIPT" --now
+  [ "$status" = 137 ]
+  [ ! -e "$FIXTURE/state/activation-armed" ]
+  reboot_slot B
+  bash "$HEALTH_SCRIPT"
+  assert_state succeeded
+  [ ! -e "$FIXTURE/state/activation-armed" ]
+  [ ! -e "$FIXTURE/state/kernel-stage-intent.json" ]
+}
+
+@test "reboot after confirmed overlay completes the same trial" {
+  bash "$ACTIVATE_SCRIPT" --arm
+  bash "$ACTIVATE_SCRIPT" --now
+  reboot_slot B
+  run env CRASH_BOUNDARY=confirmed-cut bash "$HEALTH_SCRIPT"
+  [ "$status" = 137 ]
+  assert_state succeeded
+  jq -e '.status=="confirmed"' "$FIXTURE/state/slot-overlay-B.json"
+  reboot_slot B
+  bash "$HEALTH_SCRIPT"
+  assert_state succeeded
+  [ "$("$BOOT_STATE_BIN" get-left B)" = 3 ]
+}
+
+@test "pre-switch interruption across reboot is retryable without quarantine" {
+  bash "$ACTIVATE_SCRIPT" --arm
+  run env CRASH_BOUNDARY=before-mark-active bash "$ACTIVATE_SCRIPT" --now
+  [ "$status" = 137 ]
+  reboot_slot A
+  bash "$HEALTH_SCRIPT"
+  echo "pre-switch state=$(jq -r .state "$FIXTURE/state/kernel-state.json")"
+  assert_state armed
+  [ ! -e "$FIXTURE/state/kernel-quarantine.json" ]
+  bash "$ACTIVATE_SCRIPT" --now
+  reboot_slot B
+  bash "$HEALTH_SCRIPT"
+  assert_state succeeded
+}
+
+@test "last retry activation and disarm preserve each source budget" {
+  local left action i
+  for left in 0 1 2 3; do
+    for action in --now --disarm; do
+      rm -rf "$FIXTURE/state"
+      mkdir "$FIXTURE/state"
+      "$BOOT_STATE_BIN" init
+      write_state staged
+      bash "$ACTIVATE_SCRIPT" --arm
+      for ((i=3;i>left;i--)); do reboot_slot A; done
+      HANDOFF_FAULT=version handoff_fault
+      run bash "$ACTIVATE_SCRIPT" "$action"
+      echo "left=$left $action rc=$status order=$("$BOOT_STATE_BIN" get-order)"
+      [ "$status" = 1 ]
+      run bash "$ACTIVATE_SCRIPT" --disarm
+      [ "$("$BOOT_STATE_BIN" get-order)" = A ]
+      [ "$("$BOOT_STATE_BIN" get-left A)" = "$left" ]
+      [ "$("$BOOT_STATE_BIN" get-left B)" = 0 ]
+      reboot_slot A
+      [ ! -s "$FIXTURE/calls" ]
+    done
+  done
+}
+
+@test "no trial switch from exhausted fallback even if still primary" {
+  "$BOOT_STATE_BIN" set-state B bad
+  bash "$ACTIVATE_SCRIPT" --arm
+  reboot_slot A
+  reboot_slot A
+  reboot_slot A
+  run bash "$ACTIVATE_SCRIPT" --now
+  echo "spent source rc=$status order=$("$BOOT_STATE_BIN" get-order)"
+  [ "$status" = 1 ]
+  [ "$("$BOOT_STATE_BIN" get-left A)" = 0 ]
+  reboot_slot A
+}
+
+@test "OS activation refuses a running slot with no fallback attempts" {
+  rm "$FIXTURE/state/"{kernel-state,slot-overlay-B}.json
+  sed -i "s/INSTALLED_TIMESTAMP_2='2026-10/INSTALLED_TIMESTAMP_2='2026-11/" "$RAUC_BIN"
+  "$BOOT_STATE_BIN" set-state B bad
+  bash "$ACTIVATE_SCRIPT" --arm
+  for _ in 1 2 3; do reboot_slot A; done
+  run bash "$ACTIVATE_SCRIPT" --now
+  [ "$status" = 1 ]
+  [[ "$output" == *"no attempts"* ]]
+  [ "$("$BOOT_STATE_BIN" get-order)" = A ]
+  [ ! -s "$FIXTURE/calls" ]
+}
+
+@test "verified mirror survives an older switch and interrupted staging before writes" {
+  local WORK="$FIXTURE/recovery" REPO="$ROOT" cut rc
+  PATH="${PATH#"$FIXTURE/bin:"}"
+  umask 022
+  source "$ROOT/tests/lib/kernel-stage-fixture.sh"
+  stage_fixture_init
+  for cut in older before_mark_bad after_mark_bad index_retired; do
+    stage_fixture_reset
+    rm "$FIXTURE/state/slot-overlay-B.json"
+    RSYNC_BIN=/usr/bin/rsync bash "$CERALIVE_SLOT_SYNC_LIB" run
+    mkdir -p "$FIXTURE/rauc-data/slot.rootfs.1/hash-old"
+    if [[ "$cut" == older ]]; then
+      jq '.state="activated" | .boot_id_at_activation="bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"' \
+        "$ROOT/tests/fixtures/kernel-stage-contract/staged-state.json" >"$FIXTURE/state/kernel-state.json"
+    else
+      rc=0
+      KILL_AT="$cut" stage_run || rc=$?
+      [ "$rc" = 137 ]
+    fi
+    stage_recover
+    stage_recover
+    if [[ "$cut" == older ]]; then [ "$(real_selector get-order)" = 'A B' ]; fi
+    mkdir -p "$FIXTURE/rauc-data/slot.rootfs.1/hash-old"
+    TEST_ATTEMPT=cccccccc-cccc-4ccc-8ccc-cccccccccccc stage_run
+    assert_state staged
+    [ "$(real_selector get-order)" = A ]
+  done
+}
+
+@test "incomplete slot-sync cannot confirm B or prevent A renewing on RK or GRUB" {
+  local original="$FIXTURE"
+  (
+    local WORK="$original/copy" REPO="$ROOT" rc=0
+    PATH="${PATH#"$original/bin:"}"
+    umask 022
+    source "$ROOT/tests/lib/kernel-stage-fixture.sh"
+    stage_fixture_init
+    stage_fixture_reset
+    rm "$FIXTURE/state/slot-overlay-B.json"
+    RSYNC_BIN=/usr/bin/false bash "$CERALIVE_SLOT_SYNC_LIB" run || rc=$?
+    [ "$rc" = 1 ]
+    jq -e '.status=="invalid"' "$FIXTURE/state/slot-overlay-B.json"
+    [ ! -e "$CERALIVE_SYNC_RECEIPT_FILE" ]
+    cp "$FIXTURE/state/slot-overlay-B.json" "$original/state/"
+    cp "$CERALIVE_BOOT_STATE_FILE" "$original/boot-state"
+  )
+  rm "$FIXTURE/state/kernel-state.json"
+  echo rauc.slot=B >"$FIXTURE/cmdline"
+  refuse_booted_target "$EXPECTED_VERSION"
+  reboot_slot A
+  bash "$HEALTH_SCRIPT"
+  [ "$("$BOOT_STATE_BIN" get-order)" = A ]
+  echo cera_slot=A >"$FIXTURE/cmdline"
+  cat /proc/sys/kernel/random/uuid >"$FIXTURE/boot-id"
+  sed -i 's/rauc.slot/cera_slot/g; s/"\$BOOT_STATE_BIN" set-state "\$slot" good || exit/:/' "$RAUC_BIN"
+  export BOOT_STATE_BIN=not-installed
+  bash "$HEALTH_SCRIPT"
+  bash "$ACTIVATE_SCRIPT" --disarm
+  [ "$(grep -cx 'mark-good A' "$FIXTURE/calls")" = 2 ]
+}
+
+@test "damaged global files do not disable independently proven fallback" {
+  local fault
+  for fault in truncated quarantine older; do
+    rm -rf "$FIXTURE/state" "$FIXTURE/lab"
+    mkdir "$FIXTURE/state"
+    printf 'rauc.slot=A\n' >"$FIXTURE/cmdline"
+    HANDOFF_ROW=arm handoff_writer
+    cp "$FIXTURE/state/kernel-state.json" "$FIXTURE/older"
+    bash "$ACTIVATE_SCRIPT" --arm
+    bash "$ACTIVATE_SCRIPT" --now
+    case "$fault" in
+      truncated) truncate -s -2 "$FIXTURE/state/kernel-state.json" ;;
+      quarantine) echo '[' >"$FIXTURE/state/kernel-quarantine.json" ;;
+      older) cp "$FIXTURE/older" "$FIXTURE/state/kernel-state.json" ;;
+    esac
+    reboot_slot B
+    run bash "$HEALTH_SCRIPT"
+    echo "$fault health=$status order=$("$BOOT_STATE_BIN" get-order)"
+    [ "$status" = 1 ]
+    reboot_slot A
+    bash "$HEALTH_SCRIPT"
+    [ "$("$BOOT_STATE_BIN" get-left A)" = 3 ]
+    [ "$("$BOOT_STATE_BIN" get-order)" = A ]
+  done
+}
+
+@test "older live journal cannot evict a confirmed slot" {
+  cp "$FIXTURE/state/kernel-state.json" "$FIXTURE/old"
+  bash "$ACTIVATE_SCRIPT" --arm
+  bash "$ACTIVATE_SCRIPT" --now
+  reboot_slot B
+  bash "$HEALTH_SCRIPT"
+  cp "$FIXTURE/old" "$FIXTURE/state/kernel-state.json"
+  run bash "$ACTIVATE_SCRIPT" --arm
+  [ "$status" = 1 ]
+  [ "$("$BOOT_STATE_BIN" get-order)" = 'B A' ]
+  reboot_slot B
+  run bash "$HEALTH_SCRIPT"
+  echo "replay rc=$status order=$("$BOOT_STATE_BIN" get-order)"
+  [ "$status" = 0 ]
+  [ "$("$BOOT_STATE_BIN" get-left B)" = 3 ]
+  [ "$(grep -cx 'mark-good B' "$FIXTURE/calls")" = 2 ]
+  next_stage
+}
+
+@test "recovery retires an orphaned arm before the next stage" {
+  local WORK="$FIXTURE/lost" REPO="$ROOT"
+  PATH="${PATH#"$FIXTURE/bin:"}"
+  umask 022
+  source "$ROOT/tests/lib/kernel-stage-fixture.sh"
+  stage_fixture_init
+  stage_fixture_reset
+  stage_run
+  export CERALIVE_ACTIVATION_STATE_DIR="$FIXTURE/state"
+  bash "$ACTIVATE_SCRIPT" --arm
+  rm "$FIXTURE/state/kernel-state.json"
+  stage_recover
+  TEST_ATTEMPT=cccccccc-cccc-4ccc-8ccc-cccccccccccc stage_run
+  [ ! -e "$FIXTURE/state/activation-armed" ]
+}
+
+@test "confirmed identity survives mirror and loss of the journal on either boot" {
+  bash "$ACTIVATE_SCRIPT" --arm
+  bash "$ACTIVATE_SCRIPT" --now
+  reboot_slot B
+  bash "$HEALTH_SCRIPT"
+  next_stage mirror
+  cp -a "$FIXTURE/next/fixture/state/." "$FIXTURE/state/"
+  rm "$FIXTURE/state/kernel-state.json"
+  local slot
+  for slot in A B; do
+    "$BOOT_STATE_BIN" set-primary "$slot"
+    reboot_slot "$slot"
+    run bash "$HEALTH_SCRIPT"
+    echo "proof loss $slot rc=$status"
+    [ "$status" = 0 ]
+    [ "$("$BOOT_STATE_BIN" get-left "$slot")" = 3 ]
+  done
+}
+
+@test "confirmed identity rejects a changed kernel without a journal" {
+  bash "$ACTIVATE_SCRIPT" --arm
+  bash "$ACTIVATE_SCRIPT" --now
+  reboot_slot B
+  bash "$HEALTH_SCRIPT"
+  rm "$FIXTURE/state/kernel-state.json"
+  local expr file="$FIXTURE/state/slot-overlay-B.json"
+  cp "$file" "$FIXTURE/base"
+  for expr in '.kernel.version="7.2.0-ceralive9"' \
+    '.kernel.package="linux-image-7.3.0-ceralive-rk3588"'; do
+    jq "$expr" "$FIXTURE/base" >"$file"
+    run bash "$HEALTH_SCRIPT"
+    echo "change $expr rc=$status"
+    [ "$status" = 1 ]
+  done
+}
+@test "handoff matrix: mirror" {
+  mkdir "$FIXTURE/confirmed"
+  jq -c '.status="confirmed" | .base_bundle_identity.installedCount=3' "$FIXTURE/state/slot-overlay-B.json" >"$FIXTURE/confirmed/slot-overlay-A.json"
+  jq '.state="succeeded" | .target_slot="A" | .booted_slot_at_stage="B" |
+      .boot_id_at_activation="bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"' \
+    "$FIXTURE/state/kernel-state.json" >"$FIXTURE/confirmed/kernel-state.json"
+  handoff_row mirror
+}
+
+@test "legacy two-field intent can activate and confirm the original pending overlay" {
+  jq '{attempt,target_write:"possible"}' "$FIXTURE/state/slot-overlay-B.json" >"$FIXTURE/state/kernel-stage-intent.json"
+  bash "$ACTIVATE_SCRIPT" --arm
+  bash "$ACTIVATE_SCRIPT" --now
+  boot_target
+  bash "$HEALTH_SCRIPT"
+  assert_state succeeded
+  [ "$(grep -cx 'mark-good B' "$FIXTURE/calls")" = 1 ]
+}
+
+@test "staging checks the installed revision of the confirmed source before writes" {
+  bash "$ACTIVATE_SCRIPT" --arm
+  bash "$ACTIVATE_SCRIPT" --now
+  reboot_slot B
+  bash "$HEALTH_SCRIPT"
+  export INSTALLED_VERSION=7.2.0-ceralive9
+  run next_stage
+  echo "installed drift rc=$status $output"
+  [ "$status" = 75 ]
+  [[ "$output" == *kernel_identity_mismatch* ]]
+  [ -f "$FIXTURE/next/fixture/events" ]
+  ! grep -q 'mark-bad other' "$FIXTURE/next/fixture/events"
+}
+
+@test "confirmed version change cannot propagate into a mirror or new stage" {
+  bash "$ACTIVATE_SCRIPT" --arm
+  bash "$ACTIVATE_SCRIPT" --now
+  boot_target
+  bash "$HEALTH_SCRIPT"
+  assert_state succeeded
+  HANDOFF_FAULT=version handoff_fault
+  run next_stage mirror
+  local mirror="$status" why="$output"
+  mv "$FIXTURE/next" "$FIXTURE/mirror"
+  run next_stage
+  echo "changed confirmed version: mirror=$mirror stage=$status"
+  [ "$mirror" = 1 ]
+  [[ "$why" == *"invalid booted kernel overlay"* ]]
+  [ "$status" = 75 ]
+  [[ "$output" == *"kernel_identity_mismatch"* ]]
+}
+
+@test "a refused legacy overlay leaves A confirmable without replacing evidence" {
+  rm "$FIXTURE/state/slot-overlay-B.json"
+  cp "$FIXTURE/state/kernel-state.json" "$FIXTURE/original"
+  run bash "$ACTIVATE_SCRIPT" --arm
+  [ "$status" -eq 1 ]
+  [ "$("$BOOT_STATE_BIN" get-order)" = A ]
+  [ "$("$BOOT_STATE_BIN" boot-select)" = "A rootfs_a" ]
+  bash "$HEALTH_SCRIPT"
+  [ "$(<"$FIXTURE/calls")" = "mark-good A" ]
+  cmp "$FIXTURE/original" "$FIXTURE/state/kernel-state.json"
+}
+
+@test "target losing its journal during service probes is excluded before mark-good" {
+  bash "$ACTIVATE_SCRIPT" --arm
+  bash "$ACTIVATE_SCRIPT" --now
+  boot_target
+  cat >"$FIXTURE/bin/lose-journal" <<'SH'
+#!/bin/bash
+rm "$FIXTURE/state/kernel-state.json"
+SH
+  chmod +x "$FIXTURE/bin/lose-journal"
+  run env SYSTEMCTL_BIN="$FIXTURE/bin/lose-journal" bash "$HEALTH_SCRIPT"
+  [ "$status" -eq 1 ]
+  [ "$("$BOOT_STATE_BIN" get-order)" = A ]
+  [ "$("$BOOT_STATE_BIN" get-left B)" = 0 ]
+  [ "$(<"$FIXTURE/calls")" = "mark-active B" ]
+}
+
+@test "x86 first boot has no kernel binding and confirms once" {
+  rm "$FIXTURE/state/"*.json
+  sed -i 's/rauc.slot/cera_slot/g' "$RAUC_BIN"
+  printf 'cera_slot=A\n' >"$FIXTURE/cmdline"
+  bash "$HEALTH_SCRIPT"
+  bash "$HEALTH_SCRIPT"
+  [ "$(<"$FIXTURE/calls")" = 'mark-good A' ]
+}
+
+@test "first arm refusal protects four healthy boots in the boot script" {
+  HANDOFF_ROW=arm handoff_writer
+  HANDOFF_FAULT=version handoff_fault
+  run bash "$ACTIVATE_SCRIPT" --arm
+  [ "$status" = 1 ]
+  [ "$("$BOOT_STATE_BIN" get-left A)" = 2 ]
+  mkdir "$FIXTURE/fat"
+  mv "$CERALIVE_BOOT_STATE_FILE" "$FIXTURE/fat/boot_state.txt"
+  export CERALIVE_BOOT_STATE_FILE="$FIXTURE/fat/boot_state.txt"
+  echo fdtfile=rk3588-rock-5b-plus.dtb >"$FIXTURE/fat/cera_board.env"
+  local i selected history=""
+  for i in 1 2 3 4; do
+    (set +e; source "$ROOT/tests/lib/boot-scr-sim.sh"; boot_scr_run "$FIXTURE/fat" "$FIXTURE/result")
+    selected="$(<"$FIXTURE/result")"
+    echo "rauc.slot=${selected%%|*}" >"$FIXTURE/cmdline"
+    printf 'cccccccc-cccc-4ccc-8ccc-ccccccccccc%d\n' "$i" >"$FIXTURE/boot-id"
+    run bash "$HEALTH_SCRIPT"
+    history+="${selected%%|*}:$status:$("$BOOT_STATE_BIN" get-left A) "
+  done
+  echo "first arm boots=$history"
+  [ "$history" = 'A:0:3 A:0:3 A:0:3 A:0:3 ' ]
+  [ "$(grep -cx 'mark-good A' "$FIXTURE/calls")" = 4 ]
+  [ "$("$BOOT_STATE_BIN" get-order)" = A ]
+}
+
 @test "atomic writer keeps old complete JSON on file sync failure and ignores stale temps" {
   run bash -c '
     source "$CERALIVE_KERNEL_STATE_LIB"
@@ -636,4 +1489,47 @@ SH
     [[ "$(stat -c %a "$file")" == 600 ]]
   '
   [ "$status" -eq 0 ]
+}
+
+@test "health retries the exclusion flush after a visible rename" {
+  bash "$ACTIVATE_SCRIPT" --arm
+  "$BOOT_STATE_BIN" set-state B good
+  rm "$FIXTURE/state/slot-overlay-B.json"
+  cat >"$SYNC_BIN" <<'SH'
+#!/bin/bash
+if [[ "$*" == "-f $CERALIVE_BOOT_STATE_FILE" ]]; then
+  echo flush >>"$FIXTURE/flushes"
+  exit 1
+fi
+exec "$REAL_SYNC" "$@"
+SH
+  local pass
+  for pass in 1 2; do
+    run bash "$HEALTH_SCRIPT"
+    echo "flush pass=$pass rc=$status order=$("$BOOT_STATE_BIN" get-order)"
+    [ "$status" = 1 ]
+    [ "$(wc -l <"$FIXTURE/flushes")" = "$pass" ]
+    [ "$("$BOOT_STATE_BIN" get-order)" = A ]
+    assert_state armed
+    [ ! -s "$FIXTURE/calls" ]
+  done
+  rm "$SYNC_BIN"
+  SYNC_BIN="$REAL_SYNC" bash "$HEALTH_SCRIPT"
+  assert_state failed
+  [ "$(<"$FIXTURE/calls")" = 'mark-good A' ]
+}
+
+@test "health cannot publish its marker or receipt into a directory" {
+  local path
+  for path in "$CERALIVE_HEALTHCHECK_MARKER" "$CERALIVE_HEALTHY_STATE_FILE"; do
+    mkdir "$path"
+    run bash "$HEALTH_SCRIPT"
+    echo "destination=${path##*/} rc=$status"
+    [ "$status" = 1 ]
+    rmdir "$path"
+    [ "$("$BOOT_STATE_BIN" get-left A)" = 3 ]
+  done
+  bash "$HEALTH_SCRIPT"
+  [ -f "$CERALIVE_HEALTHCHECK_MARKER" ]
+  [ -f "$CERALIVE_HEALTHY_STATE_FILE" ]
 }

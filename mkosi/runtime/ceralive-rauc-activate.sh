@@ -21,15 +21,31 @@ case "$action" in --arm|--disarm|--now|--stop) ;; *) die "invalid action: $actio
 kernel_lock_activation 10 || die 'cannot acquire activation lock'
 kernel_load_state "${STATE_DIR}" || die 'invalid kernel state'
 
+# An armed journal is the kernel's permission; the marker is an OS update's, and what
+# CeraUI and the interrupted-switch check look at.
+if [[ "$action" == --stop && ! -f "$ARMED" && "${KERNEL_STATE}" != armed ]]; then
+  exit 0
+fi
+case "${KERNEL_STATE}" in
+  staged|armed)
+    if ! kernel_overlay_matches "${STATE_DIR}/slot-overlay-${KERNEL_TARGET}.json" pending; then
+      # A stale request cannot revoke a slot that already finished its trial.
+      if kernel_overlay_valid "${STATE_DIR}/slot-overlay-${KERNEL_TARGET}.json" confirmed; then
+        die 'kernel overlay already confirmed'
+      fi
+      kernel_exclude_refused_target || die 'cannot unlist target with invalid kernel overlay'
+      [[ "${KERNEL_STATE}" == staged ]] || kernel_transition failed kernel_identity_mismatch ||
+        die 'cannot settle damaged armed kernel overlay'
+      die 'kernel overlay does not match staged attempt'
+    fi ;;
+esac
+
 if [[ "$action" == --disarm ]]; then
   if [[ "${KERNEL_STATE}" == armed ]]; then
     kernel_transition staged || die 'cannot disarm kernel state'
   fi
   rm -f -- "$ARMED" || die 'cannot remove activation marker'
   log 'activation disarmed'
-  exit 0
-fi
-if [[ "$action" == --stop && ! -f "$ARMED" ]]; then
   exit 0
 fi
 if [[ -e "$STREAMING" ]]; then
@@ -96,8 +112,6 @@ case "${KERNEL_STATE}" in
   staged|armed)
     [[ "${KERNEL_TARGET}" == "${bootnames[$other_idx]}" && "${KERNEL_BOOTED}" == "${booted}" ]] \
       || die 'kernel target differs from inactive slot'
-    kernel_overlay_matches "${STATE_DIR}/slot-overlay-${KERNEL_TARGET}.json" pending \
-      || die 'kernel overlay does not match staged attempt'
     kernel_pending=1 ;;
   staging|activating|activated) die 'kernel transaction is not ready for activation' ;;
 esac
@@ -136,18 +150,27 @@ if [[ "$action" == --arm ]]; then
   log "armed pending $other"
   exit 0
 fi
-[[ -f "$ARMED" ]] || die 'activation is not armed'
+[[ -f "$ARMED" || "${KERNEL_STATE}" == armed ]] || die 'activation is not armed'
 [[ ! -e "$STREAMING" ]] || die 'streaming began during activation check'
+selector="${BOOT_STATE_BIN:-ceralive-boot-state}"
+if command -v "$selector" >/dev/null; then
+  [[ "$("$selector" get-left "$booted")" =~ ^[1-3]$ ]] || die 'running slot has no attempts left to fall back on'
+fi
 if [[ "${kernel_pending}" == 1 ]]; then
   [[ "${KERNEL_STATE}" == armed ]] || die 'expected armed kernel state'
   boot_id="$(<"${CERALIVE_HEALTHCHECK_BOOT_ID_FILE:-/proc/sys/kernel/random/boot_id}")" \
     || die 'cannot read activation boot identity'
   kernel_uuid_valid "${boot_id}" || die 'invalid activation boot identity'
+  # An unlisted target beside the marker later proves that the switch never happened.
+  { [[ -f "$ARMED" ]] || : >"$ARMED"; } && "${SYNC_BIN:-sync}" "$STATE_DIR" &&
+    kernel_exclude_refused_target || die 'cannot prove the target unlisted'
   kernel_transition activating "" "${boot_id}" || die 'cannot persist activating kernel state'
 fi
+kernel_grant_matches "${other_overlay}" "${KERNEL_OVERLAY_RECORD:-}" || die 'kernel overlay or journal changed before activation'
 rauc status mark-active other || die 'RAUC mark-active other failed'
+rm -f -- "$ARMED" || die 'marked active but failed to disarm; inspect RAUC state'
 if [[ "${kernel_pending}" == 1 ]]; then
+  "${SYNC_BIN:-sync}" "$STATE_DIR" || die 'marked active but failed to persist disarm'
   kernel_transition activated || die 'cannot persist activated kernel state'
 fi
-rm -f -- "$ARMED" || die 'marked active but failed to disarm; inspect RAUC state'
 log "activated staged $other ($action); no reboot requested"

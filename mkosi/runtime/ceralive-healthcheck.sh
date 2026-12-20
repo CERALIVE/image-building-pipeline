@@ -264,27 +264,35 @@ boot_slot() {
 }
 
 record_healthy_state() {
-  local slot="$1" build_id="$2" status_sha="$3" recorded_at temporary
+  local slot="$1" build_id="$2" status_sha="$3" recorded_at record
   recorded_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)" || return 1
   kernel_health_valid "${BOOT_ID}" "${slot}" "${build_id}" "${status_sha}" "${recorded_at}" || return 1
-  temporary="${HEALTHY_STATE_FILE}.tmp.$$"
   mkdir -p "$(dirname "${HEALTHY_STATE_FILE}")" || return 1
-  if ! printf '{"boot_id":"%s","slot":"%s","build_id":"%s","dpkg_status_sha256":"%s","recorded_at":"%s"}\n' \
-    "${BOOT_ID}" "${slot}" "${build_id}" "${status_sha}" "${recorded_at}" >"${temporary}" ||
-    ! mv -f "${temporary}" "${HEALTHY_STATE_FILE}"; then
-    rm -f "${temporary}"
-    return 1
-  fi
+  printf -v record '{"boot_id":"%s","slot":"%s","build_id":"%s","dpkg_status_sha256":"%s","recorded_at":"%s"}' \
+    "${BOOT_ID}" "${slot}" "${build_id}" "${status_sha}" "${recorded_at}"
+  kernel_atomic_write "${HEALTHY_STATE_FILE}" "${record}"
 }
 
-healthy_state_matches_boot() {
+# Is this root the one last confirmed healthy, or an exact copy of it?
+healthy_state_matches_root() {
   local build_id status_sha
   local -A health=()
   read_healthy_state "${HEALTHY_STATE_FILE}" health || return 1
   build_id="$(current_build_id)" || return 1
   status_sha="$(sha256sum "${DPKG_STATUS_FILE}" | cut -d' ' -f1)" || return 1
-  [[ "${health[slot]}" == "$(boot_slot)" && "${health[boot_id]}" == "${BOOT_ID}" && "${health[build_id]}" == "${build_id}" &&
-     "${health[dpkg_status_sha256]}" == "${status_sha}" ]]
+  [[ "${health[build_id]}" == "${build_id}" && "${health[dpkg_status_sha256]}" == "${status_sha}" ]] &&
+    [[ "${1:-}" != boot || ( "${health[slot]}" == "$(boot_slot)" && "${health[boot_id]}" == "${BOOT_ID}" ) ]]
+}
+
+healthy_state_matches_boot() {
+  healthy_state_matches_root boot
+}
+
+# An unreadable journal authorizes no trial, but it cannot strand the confirmed root.
+load_kernel_state() {
+  kernel_load_state "$1" && return 0
+  KERNEL_STATE="" KERNEL_RECORD="" KERNEL_TARGET="" KERNEL_ATTEMPT=""
+  kernel_admit_booted "$2" "${BOOT_ID}" && healthy_state_matches_root
 }
 
 load_conf() {
@@ -454,9 +462,6 @@ data_ready_ok() {
 mark_good() {
    data_ready_ok || return 1
    partlabel_guard_ok && dpkg_integrity_ok && drill_guard_ok || return 1
-   if [[ "${KERNEL_CONFIRM_PENDING:-0}" == 1 ]]; then
-     kernel_running_identity_matches || { fail 'kernel identity mismatch'; return 1; }
-   fi
    local slot build_id status_sha
    if ! slot="$(boot_slot)" || ! build_id="$(current_build_id)" ||
       ! status_sha="$(sha256sum "${DPKG_STATUS_FILE}" | cut -d' ' -f1)"; then
@@ -467,12 +472,14 @@ mark_good() {
     fail "rauc ('${RAUC_BIN}') not found — cannot mark the slot good"
     return 1
   fi
+  [[ "${slot}" == "$1" ]] && kernel_snapshot_matches "${KERNEL_STATE_FILE%/*}/slot-overlay-${slot}.json" "$2" ||
+    { fail 'kernel identity mismatch'; return 1; }
   log "all health checks passed — calling '${RAUC_BIN} status mark-good'"
   if "${RAUC_BIN}" status mark-good; then
     local temporary="${MARKER}.tmp.$$"
     if ! { mkdir -p "$(dirname "${MARKER}")" &&
       printf 'marked-good %s\nboot-id %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${BOOT_ID}" >"${temporary}" &&
-      mv -f "${temporary}" "${MARKER}"; }; then
+      mv -fT "${temporary}" "${MARKER}"; }; then
       rm -f "${temporary}"
       fail "slot marked good but boot marker could not be written"
       return 1
@@ -501,18 +508,13 @@ main() {
   fi
   local state_dir="${CERALIVE_UPDATE_STATE_DIR:-${HEALTHY_STATE_FILE%/*}}" expected
   kernel_lock_activation 0 || { fail 'activation lock unavailable; slot left unconfirmed'; exit 1; }
-  if ! kernel_load_state "${state_dir}"; then
-    fail 'invalid kernel state'
+  local kernel_slot
+  kernel_slot="$(boot_slot)" || { fail 'cannot establish slot, image build or dpkg status digest'; exit 1; }
+  load_kernel_state "${state_dir}" "${kernel_slot}" || { fail 'invalid kernel state'; exit 1; }
+  kernel_reconcile_boot "${kernel_slot}" "${BOOT_ID}" || {
+    fail 'kernel identity or reconciliation failed; slot left unconfirmed'
     exit 1
-  fi
-  if [[ -n "${KERNEL_STATE}" ]]; then
-    local kernel_slot
-    kernel_slot="$(boot_slot)" &&
-      kernel_reconcile_boot "${kernel_slot}" "${BOOT_ID}" || {
-        fail 'kernel identity or reconciliation failed; slot left unconfirmed'
-        exit 1
-      }
-  fi
+  }
   if marker_matches_boot && healthy_state_matches_boot; then
     kernel_confirm_boot || { fail 'kernel confirmation persistence failed'; exit 1; }
     log "marker ${MARKER} matches this boot — already confirmed good; no-op"
@@ -520,6 +522,8 @@ main() {
   fi
   # Do not hold up activation during service retries. A decision made on the
   # earlier snapshot cannot authorize mark-good after a concurrent transition.
+  local overlay="${state_dir}/slot-overlay-${kernel_slot}.json" expected_overlay=""
+  [[ ! -e "${overlay}" ]] || kernel_read_document "${overlay}" expected_overlay || { fail 'invalid booted overlay'; exit 1; }
   expected="${KERNEL_RECORD}"
   exec {KERNEL_LOCK_FD}>&-
   if [ -e "${MARKER}" ]; then
@@ -537,15 +541,14 @@ main() {
    if run_checks; then
         partlabel_guard_ok && dpkg_integrity_ok && drill_guard_ok || exit 1
       kernel_lock_activation 0 || { fail 'activation lock unavailable; slot left unconfirmed'; exit 1; }
-      if ! kernel_load_state "${state_dir}" || [[ "${KERNEL_RECORD}" != "${expected}" ]]; then
+      if ! load_kernel_state "${state_dir}" "${kernel_slot}" || [[ "${KERNEL_RECORD}" != "${expected}" ]]; then
+        kernel_admit_booted "${kernel_slot}" "${BOOT_ID}"
         fail 'kernel state changed during health checks; slot left unconfirmed'
         exit 1
       fi
-      if [[ "${KERNEL_CONFIRM_PENDING:-0}" == 1 ]]; then
-        kernel_overlay_matches "${state_dir}/slot-overlay-${KERNEL_TARGET}.json" pending ||
-          { fail 'kernel overlay changed during health checks'; exit 1; }
-      fi
-      mark_good
+      # Same decision again, on what is on disk now.
+      kernel_reconcile_boot "${kernel_slot}" "${BOOT_ID}" || { fail 'kernel identity mismatch'; exit 1; }
+      mark_good "${kernel_slot}" "${expected_overlay}"
       exit $?
     fi
     if [ "$(date +%s)" -ge "${deadline}" ]; then

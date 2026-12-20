@@ -24,7 +24,7 @@ The template is not enabled at boot, and the helper accepts only `--arm`,
 `--disarm`, and `--now` (plus its no-argument shutdown mode). Calling the helper
 directly requires root. `--arm` checks RAUC's detailed slot status before writing
 `/data/ceralive/update-state/activation-armed`; a stale/no-pending slot cannot be
-armed. Both `--now` and the shutdown hook require that marker, the absence of
+armed. For OS installs, both `--now` and the shutdown hook require that marker, the absence of
 `/run/ceralive/streaming`, a two-slot system still booted from its current primary,
 and an other-slot installation newer than its last activation. Only then do they
 run **`rauc status mark-active other`** and remove the marker on success. If RAUC
@@ -118,24 +118,35 @@ inconsistent records refuse activation rather than falling back to bundle
 timestamps. The streaming sentinel still prevents selection; no helper requests
 a reboot.
 
+Staging leaves the kernel target unlisted. Only activation lists it.
 `--arm` durably writes `armed` before creating the shared activation marker.
+For a kernel, that journal state suffices even if marker creation was interrupted.
 `--disarm` returns an armed kernel to `staged` and removes the marker, preserving
 its overlay. Before `mark-active other`, the helper writes `activating` with the
-current boot ID; after selector success it writes `activated`. A crash before
-selection is reconciled to `armed` when the same boot still sees another primary.
-Once the target is primary, recovery never re-arms it or resets its attempt
-budget.
+current boot ID after verifying exclusion. It checks the journal and overlay
+again before selection. Both OS and kernel switches refuse zero remaining
+fallback attempts on the checked selector. After selection the helper clears
+the marker and writes `activated`. An unlisted target with an unspent marker
+in `activating` returns to `armed`, even across reboot. Terminal kernel
+transitions retire permission.
+If the journal disappears, recovery also retires the orphaned permission
+before invalidating a pending kernel. If an older live journal names an
+already confirmed running target, health settles that journal as interrupted
+so the next update can proceed.
 
 Activation holds `/run/lock/ceralive-rauc-activate.lock` from before its first
 journal read through the selector change and the final journal write. Healthcheck
 takes that same lock before reconciliation, including on its fast path. It
 releases the lock during service checks, then reacquires it and compares the
-journal byte for byte before mark-good. Contention or a changed snapshot stops
+journal and running overlay byte for byte before mark-good. Contention or a changed snapshot stops
 confirmation. A target that boots with only a `staged` or `armed` journal
 cannot be confirmed. An activation marker alone cannot authorize the switch.
 
 The healthcheck reconciles before its already-confirmed fast exit and before
-mark-good. On a new target boot, `uname -r` must equal the release encoded in
+mark-good. It judges the running slot first. An absent overlay is normal for
+a full install, not a live trial. An invalid overlay cannot confirm, even on
+a manual boot. A pending overlay needs its matching switch or interrupted
+success. For pending and confirmed overlays, `uname -r` must equal the release encoded in
 the package name and `dpkg-query` must report that exact package installed at the
 expected version. A wrong release, missing package or wrong version never
 marks the target good or publishes healthy-state. The ordinary service,
@@ -148,7 +159,9 @@ already-confirmed fast path. If the system boots elsewhere while the target
 remains primary and has attempts, reconciliation leaves it pending. When the
 target is bad or no longer primary after a different boot, state becomes
 `rolled_back` and its package/version/digest enters quarantine. Reconciliation
-does not write the target filesystem or change its selector counters.
+does not write the target filesystem. A refused trial is unlisted without
+changing fallback retries or removing the last listed slot. Recovery from
+an unproven root cannot revoke the fallback.
 
 ## Durable identity records [EXISTS: host contract]
 
@@ -165,7 +178,9 @@ temporary file beside the destination, fsync it, rename it, then fsync the
 directory. The writer then reads the destination and checks every byte, including
 the final newline. Readers accept JSON whitespace and any member order, but
 reject NUL and other forbidden controls. A damaged quarantine blocks activation
-and health confirmation. The records live in `/data/ceralive/update-state`:
+but a previously healthy root can renew if its build and package database
+match the existing health receipt. The same applies to an unreadable journal.
+The records live in `/data/ceralive/update-state`:
 
 - `kernel-state.json`: schema 1, `attempt`, `package`, `version`, `deb_sha256`,
   `target_slot`, `booted_slot_at_stage`, `boot_id_at_activation` (null until
@@ -191,10 +206,32 @@ including after acknowledgement. A later verified mirror or full RAUC install
 may legitimately have retired the old overlay.
 
 Slot-sync refuses `kernel_staged_pending` for every nonterminal staging or
-activation state. After a verified mirror it durably copies the booted overlay
+activation state. A waiting OS install is protected even if RAUC still shows
+an older activation. Both writers retire the receipt and index and invalidate
+the target before repair. After a verified mirror slot-sync durably copies the booted overlay
 or removes the target overlay when the booted slot has none. A full RAUC
 post-install hook clears only the installed rootfs slot's overlay after restoring
 its own GPT label. Cert-only installs do not retire rootfs overlays.
+
+## Limits
+
+No image ships before the separate v3 selector work (ADR-0019). With v2,
+a lost or damaged boot record stops automatic boot. Restoring an older valid
+record can list a rejected slot again. If the trial uses all three attempts
+and the old system is interrupted three times before health, the device can
+stay on the failed trial.
+
+These limits remain after v3:
+
+- A damaged journal or quarantine blocks updates until moved aside. A matching
+  healthy root can keep renewing. Attempting an update can unlist the fallback.
+- Version and release are checked, not changes to valid installation counts
+  or bundle digests. Those affect history, not selection.
+- Interrupted confirmation plus a lost overlay and a wrong installed version
+  can confirm the wrong version.
+- A leftover write marker without a journal can unlist a good rollback slot
+  until the next mirror. An OS activation marker can outlive its switch.
+- These records cannot identify a manually started incomplete OS install.
 
 ## Capability release gate [PARTIAL: images on beta only, none on stable]
 

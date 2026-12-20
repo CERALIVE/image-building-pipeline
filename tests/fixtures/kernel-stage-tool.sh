@@ -37,6 +37,8 @@ if [[ "${HANG_TOOL:-}" == "${tool}" ]]; then
   IFS= read -r _ <"${HANG_FIFO}"
 fi
 case "${tool}" in
+  kernel-release) printf '%s\n' "${TEST_PACKAGE#linux-image-}" ;;
+  kernel-query) printf 'hold ok installed\t%s\n' "${INSTALLED_VERSION:-$TEST_VERSION}" ;;
   id) printf '%s\n' "${UID_FIXTURE:-0}" ;;
   rauc)
     event "rauc $*"
@@ -76,6 +78,15 @@ case "${tool}" in
         [[ "${FAIL_TOOL:-}" != revocation ]] || exit 1
         [[ "${FAIL_TOOL:-}" != selector-lie ]] || exit 0 ;;
       get-order)
+        if [[ -e "$FIXTURE/state/kernel-state.json" && -n "${STAGE_PID:-}" &&
+              "$(field "$FIXTURE/state/kernel-state.json" state)" == staged ]]; then
+          if [[ -e "$FIXTURE/state/kernel-stage-intent.json" ]]; then
+            [[ "${FAIL_TOOL:-}" != final-order ]] || fault final-order
+          else
+            checkpoint after_settlement
+            [[ "${FAIL_TOOL:-}" != final-order-after ]] || fault final-order-after
+          fi
+        fi
         [[ "${FAIL_ABORT:-}" != revocation ]] || ! aborting || fault abort-revocation ;;
     esac
     selector "$@" ;;
@@ -266,6 +277,8 @@ EOF
     case "${1:-}" in
       '') checkpoint after_mirror ;;
       "${FIXTURE}/rauc-data/"*) checkpoint index_retired ;;
+      "${CERALIVE_SYNC_RECEIPT_FILE}.tmp."*)
+        if [[ "${HANDOFF_ROW:-}" == mirror ]]; then handoff_fault || exit 1; fi ;;
       *kernel-state.json.tmp.*)
         if [[ ! -e "${state_file}" ]]; then checkpoint before_staging; fi ;;
       *kernel-stage-intent.json.tmp.*)
@@ -285,6 +298,7 @@ EOF
       [[ -f "${state_file}" ]]; then
       case "$(field "${state_file}" state)/$(field "$(target_overlay)" status)" in
         staged/pending)
+          if [[ "${HANDOFF_ROW:-}" == stage && ! -e "${FIXTURE}/injected" ]]; then handoff_fault || exit 1; fi
           checkpoint after_staged
           # The rename landed but its directory sync failed: an ambiguous commit.
           [[ "${FAIL_TOOL:-}" != staged-dir-sync ]] || fault staged-dir-sync ;;
@@ -300,6 +314,12 @@ EOF
     fi
     if [[ "${1:-}" == *kernel-state.json.tmp.* ]] && grep -q '"state":"staged"' "$1"; then
       checkpoint before_staged
+      case "${FAIL_TOOL:-}" in
+        late-version) sed -i 's/7\.2\.0-ceralive2/7.3.0-ceralive2/' "$(target_overlay)" ;;
+        late-vt) truncate -s -1 "$(target_overlay)"; printf '\v' >>"$(target_overlay)" ;;
+        late-base) sed -i 's/"installedCount":3/"installedCount":4/' "$(target_overlay)" ;;
+      esac
+      if [[ "${FAIL_TOOL:-}" == late-* ]]; then cp "$(target_overlay)" "${FIXTURE}/damaged"; fi
       [[ "${FAIL_TOOL:-}" != staged-sync ]] || fault staged-sync
     elif [[ "${1:-}" == *kernel-state.json.tmp.* ]] && grep -q '"state":"failed"' "$1"; then
       checkpoint before_failed

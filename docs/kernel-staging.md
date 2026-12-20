@@ -59,13 +59,14 @@ semantics; staging never upgrades firmware.
 
 After every mount is removed, `findmnt` must prove no target submount or device
 mount remains. The shipped shared ext4 reserve assertion and `e2fsck -fn` precede
-the durable pending overlay, the durable `staged` state, then OTHER mark-good, in
-that order. **`staged` beside its matching `pending` overlay is the commit point**,
+the durable pending overlay and then the durable `staged` state.
+**`staged` beside its matching `pending` overlay is the commit point**,
 not proof of a healthy boot, and it is the only way that pair is ever written.
 The commit is durable state, not what the run believes. A run that dies or fails
-after it, including a rejected or ambiguous mark-good and a `staged` rename whose
-directory sync failed, keeps the committed, activatable record. Activation's
-`set-primary` re-admits OTHER. An abort before the commit revokes OTHER (proven from
+after it, including a `staged` rename whose directory sync failed, keeps the
+committed pair. Staging checks the pair and leaves OTHER unlisted. Only
+activation's `set-primary` lists a kernel trial, after checking the pair again
+and verifying that the running slot has attempts left. An abort before the commit revokes OTHER (proven from
 the order), invalidates the overlay, records `failed`, and only then drops the
 marker. Each step waits for the previous one to be durable, so no abort shows
 `staged`. A cut leaves `staging` for the next pass to repeat.
@@ -93,7 +94,10 @@ healthcheck), and the persistence failures `overlay_invalidation_failed`,
 `state_settlement_failed` and `intent_settlement_failed`. A new attempt that had to
 settle a predecessor refuses with `kernel_interrupted`; the stage CLI is unchanged.
 
-Recovery decides from the durable records only:
+Recovery checks the running overlay first. From a trial or an incomplete copy
+it refuses without revoking the fallback. Before a new write, both staging and
+slot-sync check the running release and installed version against any confirmed
+source overlay. Neither may overwrite an OS install newer than its activation.
 
 Before applying the table, recovery rejects forbidden control bytes (including
 NUL) in the journal, target overlay, quarantine or intent. It preserves the
@@ -105,7 +109,8 @@ records cannot vouch for it. Failed settlement read-back retains the intent.
 | absent | no marker or `pristine`, overlay absent/confirmed | settled; a stale marker is dropped |
 | absent | `possible`, damaged marker, or overlay pending/invalid/damaged | OTHER unlisted (proven); overlay invalidated when the marker or overlay names a UUID attempt; settled |
 | unreadable | — | OTHER revoked unless a complete confirmed overlay and no `possible` marker vouch for it; refuse `kernel_identity_mismatch`, records kept |
-| terminal | — | settled; marker dropped |
+| terminal | any | unlist an unproven OTHER before settling and dropping the marker |
+| `activating`/`activated` | confirmed or absent target overlay, target listed behind source | the old switch cannot describe this replacement; settle as interrupted without revoking it |
 | `staged`/`armed` | matching pending overlay | committed; settled |
 | `staged`/`armed` | overlay invalid, missing, damaged or of another attempt | quarantined to `failed`/`kernel_staging_failed`; settled |
 | `staging`, target now booted | OTHER's overlay | OTHER revoked unless that overlay is absent or confirmed; refuse `kernel_identity_mismatch` |

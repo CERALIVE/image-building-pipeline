@@ -207,6 +207,9 @@ case "$1" in
     exit "${rc}" ;;
   -fn)
     [[ -e "${E2FSCK_DIRTY_FILE}" ]] && exit 4
+    if [[ "${LATE_OVERLAY:-}" == early-journal ]]; then
+      printf '{' >"${CERALIVE_UPDATE_STATE_DIR}/kernel-state.json"
+    fi
     mirror_checkpoint after_verify
     exit "${E2FSCK_EXIT:-0}" ;;
   *) exit 8 ;;
@@ -216,9 +219,19 @@ chmod +x "${WORK}/bin/e2fsck"
 
 cat >"${WORK}/bin/sync" <<'EOF'
 #!/bin/bash
+if [[ "${1:-}" == "${CERALIVE_SYNC_RECEIPT_FILE}.tmp."* ]]; then
+  file="${CERALIVE_UPDATE_STATE_DIR}/slot-overlay-B.json"
+  case "${LATE_OVERLAY:-}" in
+    version) sed -i 's/7\.2\.0-ceralive2/7.3.0-ceralive2/' "${file}" ;;
+    absent) printf 'unexpected\n' >"${file}" ;;
+    journal) printf '{' >"${CERALIVE_UPDATE_STATE_DIR}/kernel-state.json" ;;
+    source) sed -i 's/"installedCount": 3/"installedCount": 4/' "${CERALIVE_UPDATE_STATE_DIR}/slot-overlay-A.json" ;;
+  esac
+fi
 case "${1:-}" in
-  *.tmp.*) [[ "${SYNC_RECEIPT_FAIL:-}" != file ]] || exit 1 ;;
-  */update-state) [[ "${SYNC_RECEIPT_FAIL:-}" != directory ]] || exit 1 ;;
+  "${CERALIVE_SYNC_RECEIPT_FILE}.tmp."*) [[ "${SYNC_RECEIPT_FAIL:-}" != file ]] || exit 1 ;;
+  */update-state)
+    if [[ -e "${CERALIVE_SYNC_RECEIPT_FILE}" && "${SYNC_RECEIPT_FAIL:-}" == directory ]]; then exit 1; fi ;;
 esac
 if [[ $# -gt 0 ]]; then exec sync "$@"; fi
 EOF
@@ -286,6 +299,18 @@ export RAUC_BIN="${WORK}/bin/rauc"
 export SYSTEMCTL_BIN="${WORK}/bin/systemctl"
 export CERALIVE_BUSCTL="${WORK}/bin/busctl"
 export DPKG_BIN="${WORK}/bin/dpkg"
+export UNAME_BIN="${WORK}/bin/uname" DPKG_QUERY_BIN="${WORK}/bin/dpkg-query"
+cat >"${UNAME_BIN}" <<'EOF'
+#!/bin/bash
+[[ "$*" == -r ]] || exit 1
+echo 7.2.0-ceralive-rk3588
+EOF
+cat >"${DPKG_QUERY_BIN}" <<'EOF'
+#!/bin/bash
+[[ "${*: -1}" == linux-image-7.2.0-ceralive-rk3588 ]] || exit 1
+printf 'hold ok installed\t%s\n' "${INSTALLED_VERSION:-7.2.0-ceralive2}"
+EOF
+chmod +x "${UNAME_BIN}" "${DPKG_QUERY_BIN}"
 export RSYNC_BIN="${WORK}/bin/rsync"
 export MOUNT_BIN="${WORK}/bin/mount"
 export UMOUNT_BIN="${WORK}/bin/umount"
@@ -370,6 +395,113 @@ reset_happy_fixtures() {
 
 run_check() { "${SCRIPT}" check; }
 run_run()   { "${SCRIPT}" run; }
+
+# Final grant and lock controls.
+reset_happy_fixtures
+cp -r "${CERALIVE_UPDATE_STATE_DIR}" "${WORK}/before-lock"
+exec 7>"${CERALIVE_ACTIVATION_LOCK}"
+flock -xn 7 || exit 1
+out="$(run_run 2>&1)"; rc=$?
+assert_eq "slot-sync: activation lock busy" 75 "${rc}"
+[[ "${out}" == *activation-lock-busy* && ! -s "${RAUC_CALLS}" && ! -s "${MOUNT_CALLS}" &&
+   ! -s "${E2FSCK_CALLS}" && ! -s "${RSYNC_CALLS}" ]] &&
+  diff -qr "${WORK}/before-lock" "${CERALIVE_UPDATE_STATE_DIR}" >/dev/null &&
+  flock -n "${CERALIVE_UPDATE_LOCK_PATH}" true && flock -n "${CERALIVE_DPKG_LOCK_FRONTEND}" true \
+  && ok "slot-sync: no mutation and earlier locks released" || bad "slot-sync: contention: ${out}"
+exec 7>&-
+out="$(run_run 2>&1)"; rc=$?
+[[ "${rc}" == 0 && -s "${CERALIVE_SYNC_RECEIPT_FILE}" ]] && grep -Fxq 'status mark-good other' "${RAUC_CALLS}" \
+  && ok "activation lock released: mirror succeeds" || bad "activation lock retry: ${out}"
+
+reset_happy_fixtures
+"${BOOT_STATE_BIN}" set-state B bad
+jq '.status="confirmed"' "${ROOT}/tests/fixtures/kernel-stage-contract/pending-overlay.json" \
+  >"${CERALIVE_UPDATE_STATE_DIR}/slot-overlay-A.json"
+cp "${CERALIVE_UPDATE_STATE_DIR}/slot-overlay-A.json" "${WORK}/early-source"
+out="$(LATE_OVERLAY=early-journal run_run 2>&1)"; rc=$?
+assert_eq "early journal: mirror refuses before overlay publication" 1 "${rc}"
+[[ "${out}" == *"journal"* && "$(<"${CERALIVE_UPDATE_STATE_DIR}/kernel-state.json")" == '{' &&
+   ! -e "${CERALIVE_SYNC_RECEIPT_FILE}" && "$("${BOOT_STATE_BIN}" get-order)" == A ]] &&
+  ! grep -q 'mark-good' "${RAUC_CALLS}" &&
+  cmp -s "${WORK}/early-source" "${CERALIVE_UPDATE_STATE_DIR}/slot-overlay-A.json" &&
+  jq -e '.status=="invalid"' "${CERALIVE_UPDATE_STATE_DIR}/slot-overlay-B.json" >/dev/null \
+  && ok "early journal: retained invalid target without receipt or grant" || bad "early journal: published untrusted identity: ${out}"
+rm -f "${CERALIVE_UPDATE_STATE_DIR}"/{slot-overlay-A,slot-overlay-B,kernel-state}.json
+
+for fault in version absent source journal; do
+  reset_happy_fixtures
+  "${BOOT_STATE_BIN}" set-state B bad
+  if [[ "${fault}" != absent && "${fault}" != journal ]]; then
+    jq '.status="confirmed"' "${ROOT}/tests/fixtures/kernel-stage-contract/pending-overlay.json" \
+      >"${CERALIVE_UPDATE_STATE_DIR}/slot-overlay-A.json"
+  fi
+  out="$(LATE_OVERLAY="${fault}" run_run 2>&1)"; rc=$?
+  assert_eq "late ${fault}: damaged mirror refuses grant" 1 "${rc}"
+  if [[ "${fault}" == journal ]]; then
+    [[ "$(<"${CERALIVE_UPDATE_STATE_DIR}/kernel-state.json")" == '{' &&
+       ! -e "${CERALIVE_UPDATE_STATE_DIR}/slot-overlay-A.json" &&
+       ! -e "${CERALIVE_UPDATE_STATE_DIR}/slot-overlay-B.json" ]] \
+      && ok "late journal: only the journal changed" || bad "late journal: wrong fault"
+    rm -f "${CERALIVE_UPDATE_STATE_DIR}/kernel-state.json"
+  fi
+  [[ "${out}" == *"overlay"* && -s "${CERALIVE_SYNC_RECEIPT_FILE}" &&
+     "$("${BOOT_STATE_BIN}" get-order)" == A ]] && ! grep -q 'mark-good' "${RAUC_CALLS}" \
+    && ok "late ${fault}: receipt persisted but OTHER remains excluded" || bad "late ${fault}: grant or wrong boundary: ${out}"
+  rm -f "${CERALIVE_UPDATE_STATE_DIR}"/slot-overlay-{A,B}.json
+done
+
+# A receipt predates this storage fault. Neither a matching running version
+# alone nor a matching journal alone can certify the changed source.
+for mismatch in revision journal installed; do
+  reset_happy_fixtures
+  "${BOOT_STATE_BIN}" set-state B bad
+  dir="${CERALIVE_UPDATE_STATE_DIR}"
+  records="${ROOT}/tests/fixtures/kernel-stage-contract"
+  jq '.target_slot="A" | .booted_slot_at_stage="B" | .state="succeeded" |
+    .boot_id_at_activation="bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"' \
+    "${records}/staged-state.json" >"${dir}/kernel-state.json"
+  jq '.status="confirmed"' "${records}/pending-overlay.json" >"${dir}/slot-overlay-A.json"
+  cp "${records}/invalid-overlay.json" "${dir}/slot-overlay-B.json"
+  run_check | jq -e '.would_refuse == false' >/dev/null \
+    && ok "${mismatch}: intact source passes admission" || bad "${mismatch}: invalid setup"
+  case "${mismatch}" in
+    revision) sed -i 's/7\.2\.0-ceralive2/7.2.0-ceralive3/' "${dir}/slot-overlay-A.json" ;;
+    journal) sed -i 's/7\.2\.0-ceralive2/7.2.0-ceralive3/' "${dir}/kernel-state.json" ;;
+    installed) export INSTALLED_VERSION=7.2.0-ceralive3 ;;
+  esac
+  cp -r "${dir}" "${WORK}/before-${mismatch}"
+  out="$(run_check)"
+  jq -e '.would_refuse and .refuse_reason=="invalid booted kernel overlay"' <<<"${out}" >/dev/null \
+    && ok "${mismatch}: check refuses inconsistent source" || bad "${mismatch}: check admitted source: ${out}"
+  out="$(run_run 2>&1)"; rc=$?
+  assert_eq "${mismatch}: mirror refuses inconsistent source" 1 "${rc}"
+  [[ "${out}" == *"invalid booted kernel overlay"* && "$("${BOOT_STATE_BIN}" get-order)" == A &&
+     ! -s "${MOUNT_CALLS}" && ! -s "${E2FSCK_CALLS}" && ! -s "${RSYNC_CALLS}" ]] &&
+    ! grep -q 'mark-' "${RAUC_CALLS}" && diff -qr "${WORK}/before-${mismatch}" "${dir}" >/dev/null \
+    && ok "${mismatch}: intent and rollback untouched" || bad "${mismatch}: order=$("${BOOT_STATE_BIN}" get-order) rc=${rc}"
+  unset INSTALLED_VERSION
+  rm -f "${dir}"/{kernel-state,kernel-stage-intent,slot-overlay-A,slot-overlay-B}.json
+done
+
+reset_happy_fixtures
+rauc_json_fixture ',"installed":{"timestamp":"2026-11-01T00:00:00Z"},"activated":{"timestamp":"2026-09-01T00:00:00Z"}'
+run_check | jq -e '.would_refuse and .refuse_reason=="other-slot-pending-activation"' >/dev/null &&
+  ok 'newer installation blocks mirror check' || bad 'pending install overlooked'
+out="$(run_run 2>&1)"; rc=$?
+[[ "$rc" == 75 && ! -s "$E2FSCK_CALLS" ]] && ok 'pending installation not overwritten' || bad "pending OS overwritten: $out"
+
+reset_happy_fixtures
+mkdir "$CERALIVE_SYNC_RECEIPT_FILE"
+out="$(run_run 2>&1)"; rc=$?
+[[ "$rc" == 1 && "$("$BOOT_STATE_BIN" get-order)" == A ]] && ! grep -q mark-good "$RAUC_CALLS" &&
+  ok 'receipt directory cannot count as publication' || bad "receipt directory granted: $out"
+rm -rf -- "$CERALIVE_SYNC_RECEIPT_FILE"
+reset_happy_fixtures
+echo old >"$CERALIVE_SYNC_RECEIPT_FILE"
+mkdir -p "$CERALIVE_RAUC_DATA_DIR/slot.rootfs.1/hash-previous"
+out="$(E2FSCK_REPAIR_EXIT=4 run_run 2>&1)"; rc=$?
+[[ "$rc" == 1 && ! -e "$CERALIVE_SYNC_RECEIPT_FILE" && ! -e "$CERALIVE_RAUC_DATA_DIR/slot.rootfs.1/hash-previous" ]] &&
+  ok 'receipt and index retired before failed repair' || bad "stale evidence after repair: $out"
 
 # The shipped x86 root uses RAUC's native grub backend; it has neither the
 # RK3588 parser nor a boot.scr. GRUB marks OTHER bad without removing it from ORDER.
@@ -749,6 +881,8 @@ for sync_failure in file directory; do
   out="$(run_run 2>&1)"; rc=$?
   # Then: the target must stay unconfirmed.
   assert_eq "receipt ${sync_failure} fsync failure aborts mirroring" 1 "${rc}"
+  [[ "${out}" == *"sync receipt ${sync_failure} fsync failed"* ]] \
+    && ok "receipt ${sync_failure} fault reached publication" || bad "wrong sync failure: ${out}"
   grep -qF 'status mark-good other' "${RAUC_CALLS}" \
     && bad "mark-good followed receipt ${sync_failure} fsync failure" || ok "receipt ${sync_failure} fsync failure leaves target bad"
 done
@@ -1060,6 +1194,7 @@ for point in before_mark_bad after_mark_bad after_repair during_mirror after_ver
   NETWORK_CASE=station MIRROR_KILL_AT="${point}" bash -c \
     'export MIRROR_PID=$$; exec "$@"' mirror "${SCRIPT}" run >"${WORK}/mirror-crash.out" 2>&1
   crash_rc=$?
+  flock -w 5 "${CERALIVE_UPDATE_LOCK_PATH}" true || bad "mirror crash matrix ${point}: helper retained lock"
   expected_eligibility=bad expected_bytes='old rollback' expected_receipt=absent
   case "${point}" in before_mark_bad|after_mark_good) expected_eligibility=good ;; esac
   case "${point}" in during_mirror|after_verify|after_receipt|after_mark_good) expected_bytes='new mirror' ;; esac
@@ -1073,6 +1208,12 @@ for point in before_mark_bad after_mark_bad after_repair during_mirror after_ver
         "$(<"${CERALIVE_SLOT_SYNC_TARGET}/image")" != "${expected_bytes}" || "${receipt}" != "${expected_receipt}" ]]; then
     bad "mirror crash matrix ${point}: incorrect crash snapshot (exit ${crash_rc})"; continue
   fi
+  case "${point}" in
+    after_repair|during_mirror|after_verify)
+      jq -e '.status=="invalid" and .reason=="kernel_staging" and (.attempt | length==36)' \
+        "${CERALIVE_UPDATE_STATE_DIR}/slot-overlay-B.json" >/dev/null \
+        && ok "${point}: manual boot sees unfinished mirror" || bad "${point}: interrupted mirror has no invalidation" ;;
+  esac
   : >"${RAUC_CALLS}"; : >"${E2FSCK_CALLS}"; : >"${UMOUNT_CALLS}"; : >"${RSYNC_CALLS}"; : >"${MOUNT_CALLS}"
   check="$(NETWORK_CASE=offline run_check 2>&1)"; checked=$?
   out="$(NETWORK_CASE=offline run_run 2>&1)"; rc=$?

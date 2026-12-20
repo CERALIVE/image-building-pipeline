@@ -97,7 +97,8 @@ block-cache read-back are unproven until a board run.
 6. A healthy OS calls **`ceralive-boot-state mark-good <slot>`** (RAUC `set-state good`),
    which resets the counter to the full budget — so a good slot never counts down.
 7. A slot that keeps failing never marks itself good: its counter bleeds 3→2→1→0 and
-   the **next** boot's selection skips it and chooses the other slot — **automatic rollback**.
+   the next boot selects the other slot only if it is listed with attempts left.
+   With no attempts left, v2 selects the first listed slot as a last resort.
 
 ### The decrement in step 4 uses NO arithmetic command
 

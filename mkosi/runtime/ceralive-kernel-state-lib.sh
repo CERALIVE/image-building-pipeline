@@ -44,6 +44,13 @@ kernel_utc_timestamp_valid() {
     date -u -d "$1" +%s >/dev/null 2>&1
 }
 
+kernel_install_activated() {
+  local installed activated
+  kernel_utc_timestamp_valid "$1" && kernel_utc_timestamp_valid "$2" &&
+    installed="$(date -u -d "$1" +%s%N)" && activated="$(date -u -d "$2" +%s%N)" &&
+    (( installed <= activated ))
+}
+
 # Schema 1. Use the same predicates for command input, RAUC observations,
 # persisted records and the identities read back after a write.
 kernel_states='staging staged armed activating activated succeeded rolled_back failed'
@@ -177,7 +184,7 @@ kernel_overlay_keys='status attempt kernel base_bundle_identity reason'
 
 kernel_load_state() {
   KERNEL_STATE_FILE="$1/kernel-state.json"
-  KERNEL_STATE="" KERNEL_RECORD=""
+  KERNEL_STATE="" KERNEL_RECORD="" KERNEL_TARGET="" KERNEL_BOOTED="" KERNEL_ATTEMPT=""
   kernel_load_quarantine "$1/kernel-quarantine.json" || return 1
   [[ -e "${KERNEL_STATE_FILE}" || -L "${KERNEL_STATE_FILE}" ]] || return 0
   kernel_read_document "${KERNEL_STATE_FILE}" KERNEL_RECORD || return 1
@@ -233,7 +240,7 @@ kernel_transition() {
   case "${KERNEL_STATE}:${next}" in
     staged:armed|armed:staged|armed:activating|activating:activated|activating:armed|\
     activating:succeeded|activated:succeeded|activating:rolled_back|activated:rolled_back|\
-    staging:staged|staging:failed|staged:failed|armed:failed) ;;
+    staging:staged|staging:failed|staged:failed|armed:failed|activating:failed|activated:failed) ;;
     *) printf 'unexpected kernel transition: %s -> %s\n' "${KERNEL_STATE}" "${next}" >&2; return 1 ;;
   esac
   reason="$(kernel_reason_json "${reason}")" || return 1
@@ -253,9 +260,21 @@ kernel_transition() {
   fi
   record="$(kernel_json_edit "${KERNEL_STATE_FILE}" "${KERNEL_RECORD}" "${kernel_journal_keys}" state "\"${next}\"" \
     reason "${reason}" timestamps "${stamps}" boot_id_at_activation "${boot}")" || return 1
+  # A finished attempt keeps no permission to switch.
+  case "${next}" in succeeded|rolled_back|failed) rm -f -- "${KERNEL_STATE_FILE%/*}/activation-armed" || return 1 ;; esac
   kernel_atomic_write "${KERNEL_STATE_FILE}" "${record}" || return 1
   kernel_load_state "$(dirname "${KERNEL_STATE_FILE}")" &&
     [[ "${KERNEL_STATE}" == "${next}" && "${KERNEL_RECORD}" == "${record}"$'\n' ]]
+}
+
+# The exact journal and overlay pair a writer admitted. Empty means still absent.
+kernel_grant_matches() {
+  kernel_snapshot_matches "${KERNEL_STATE_FILE}" "${KERNEL_RECORD}" && kernel_snapshot_matches "$1" "$2"
+}
+
+kernel_invalidate_overlay() {
+  kernel_uuid_valid "$2" &&
+    kernel_atomic_write "$1" "{\"status\":\"invalid\",\"attempt\":\"$2\",\"reason\":\"kernel_staging\"}"
 }
 
 # An invalidation carries an attempt but never vouches for the slot's bytes.
@@ -294,7 +313,10 @@ kernel_overlay_valid() {
 
 # kernel_overlay_matches <file> <status> — a valid overlay bound to the loaded attempt.
 kernel_overlay_matches() {
-  kernel_overlay_valid "$1" "$2" || return 1
+  kernel_overlay_valid "$1" "$2" && kernel_overlay_bound
+}
+
+kernel_overlay_bound() {
   [[ "${KERNEL_OVERLAY_ATTEMPT}" == "${KERNEL_ATTEMPT}" &&
      "$(kernel_json_string "${KERNEL_OVERLAY_KERNEL}" package)" == "${KERNEL_PACKAGE}" &&
      "$(kernel_json_string "${KERNEL_OVERLAY_KERNEL}" version)" == "${KERNEL_VERSION}" &&
@@ -329,6 +351,7 @@ kernel_reconcile_terminal() {
   dir="$(dirname "${KERNEL_STATE_FILE}")"
   case "${KERNEL_STATE}" in
     succeeded)
+      [[ "$1" == "${KERNEL_TARGET}" ]] || return 0
       file="${dir}/slot-overlay-${KERNEL_TARGET}.json"
       # A later verified mirror or full install may have retired this overlay.
       [[ -e "${file}" || -L "${file}" ]] || return 0
@@ -346,54 +369,124 @@ kernel_reconcile_terminal() {
 }
 
 kernel_running_identity_matches() {
-  local installed expected="${KERNEL_PACKAGE#linux-image-}"
-  [[ "$("${UNAME_BIN:-uname}" -r)" == "${expected}" ]] || return 1
-  installed="$("${DPKG_QUERY_BIN:-dpkg-query}" -W -f="\${Status}\t\${Version}\n" "${KERNEL_PACKAGE}")" || return 1
+  local installed package="$1" version="$2"
+  [[ "$("${UNAME_BIN:-uname}" -r)" == "${package#linux-image-}" ]] || return 1
+  installed="$("${DPKG_QUERY_BIN:-dpkg-query}" -W -f="\${Status}\t\${Version}\n" "${package}")" || return 1
   # The stager holds the kernel package, so dpkg reports "hold", not "install", as the wanted state.
-  [[ "${installed}" == $'install ok installed\t'"${KERNEL_VERSION}" ||
-     "${installed}" == $'hold ok installed\t'"${KERNEL_VERSION}" ]]
+  [[ "${installed}" == $'install ok installed\t'"${version}" ||
+     "${installed}" == $'hold ok installed\t'"${version}" ]]
 }
 
-# Read-only selector decisions: never reset the failed target's attempt budget.
-kernel_reconcile_boot() {
-  local slot="$1" boot="$2" primary state overlay
-  KERNEL_CONFIRM_PENDING=0
-  case "${KERNEL_STATE}" in
-    succeeded|rolled_back) kernel_reconcile_terminal; return $? ;;
-    staged|armed|activating|activated)
-      overlay="$(dirname "${KERNEL_STATE_FILE}")/slot-overlay-${KERNEL_TARGET}.json"
-      kernel_overlay_matches "${overlay}" pending || return 1
-      if [[ "${KERNEL_STATE}" == staged || "${KERNEL_STATE}" == armed ]]; then
-        # The target was never authorized to boot in either state.
-        [[ "${slot}" == "${KERNEL_BOOTED}" ]]
-        return $?
-      fi ;;
-    *) return 0 ;;
-  esac
-  primary="$("${BOOT_STATE_BIN:-ceralive-boot-state}" get-primary)" || return 1
-  kernel_slot_valid "${primary}" || return 1
-  if [[ "${slot}" == "${KERNEL_TARGET}" ]]; then
-    kernel_running_identity_matches || return 1
-  fi
-  if [[ "${boot}" == "${KERNEL_ACTIVATION_BOOT}" ]]; then
-    if [[ "${KERNEL_STATE}" == activating && "${primary}" != "${KERNEL_TARGET}" ]]; then
-      kernel_transition armed
-    fi
+# A slot vouches for itself. Both writers invalidate its overlay before their first
+# write, so an absent or confirmed overlay never sits beside partly written bytes.
+# The journal speaks only for a slot still on trial.
+kernel_booted_identity() {
+  local slot="$1" file="${KERNEL_STATE_FILE%/*}/slot-overlay-$1.json"
+  if [[ ! -e "${file}" && ! -L "${file}" ]]; then
+    KERNEL_OVERLAY_STATUS="" KERNEL_OVERLAY_RECORD=""
+    [[ "${KERNEL_TARGET:-}" != "${slot}" || ! "${KERNEL_STATE}" =~ ^(staging|staged|armed|activating|activated)$ ]]
     return $?
   fi
-  if [[ "${slot}" == "${KERNEL_TARGET}" ]]; then
-    KERNEL_CONFIRM_PENDING=1
-  else
-    state="$("${BOOT_STATE_BIN:-ceralive-boot-state}" get-state "${KERNEL_TARGET}")" || return 1
-    case "${state}" in good|bad) ;; *) return 1 ;; esac
-    if [[ "${primary}" != "${KERNEL_TARGET}" || "${state}" == bad ]]; then
-      kernel_transition rolled_back kernel_boot_failed &&
-        kernel_reconcile_terminal || return 1
+  KERNEL_OVERLAY_STATUS=damaged
+  kernel_load_overlay "${file}" || return 1
+  case "${KERNEL_OVERLAY_STATUS}:${KERNEL_STATE}" in
+    confirmed:*) ;;
+    pending:activating|pending:activated|pending:succeeded)
+      [[ "${slot}" == "${KERNEL_TARGET}" && "$2" != "${KERNEL_ACTIVATION_BOOT}" ]] &&
+        kernel_overlay_bound || return 1 ;;
+    *) return 1 ;;
+  esac
+  kernel_running_identity_matches "$(kernel_json_string "${KERNEL_OVERLAY_KERNEL}" package)" \
+    "$(kernel_json_string "${KERNEL_OVERLAY_KERNEL}" version)"
+}
+
+# Unlist a slot without touching the other one's retries. Refuses to leave nothing
+# listed. Always rewrites: an earlier rename may be visible but not yet flushed.
+kernel_exclude_refused_target() {
+  local selector="${BOOT_STATE_BIN:-ceralive-boot-state}" target="${1:-${KERNEL_TARGET}}" source=A left
+  [[ "${target}" != A ]] || source=B
+  [[ " $("${selector}" get-order) " == *" ${source} "* ]] && left="$("${selector}" get-left "${source}")" &&
+    "${selector}" set-state "${target}" bad &&
+    [[ "$("${selector}" get-order)" == "${source}" && "$("${selector}" get-left "${source}")" == "${left}" ]]
+}
+
+# A refused trial also leaves the list, so the next start is the other slot. A root
+# that was confirmed, or whose record cannot be read, only loses this renewal.
+kernel_admit_booted() {
+  kernel_booted_identity "$1" "$2" && return 0
+  [[ "${KERNEL_OVERLAY_STATUS}" == confirmed ]] ||
+    kernel_exclude_refused_target "$1" || printf 'cannot unlist refused slot %s\n' "$1" >&2
+  return 1
+}
+
+# A switch puts the trial first, even after its retries run out. A verified
+# replacement listed behind the source cannot be that trial.
+kernel_replaced_trial() {
+  [[ "${KERNEL_STATE}" == activat* && "${KERNEL_BOOTED}" == "$1" &&
+     "$2" == "$1 ${KERNEL_TARGET}" ]] || return 1
+  local file="${KERNEL_STATE_FILE%/*}/slot-overlay-${KERNEL_TARGET}.json"
+  [[ ! -e "${file}" && ! -L "${file}" ]] || kernel_overlay_valid "${file}" confirmed
+}
+
+# The running slot is judged first and alone. Nothing found on OTHER can refuse it.
+kernel_reconcile_boot() {
+  local slot="$1" boot="$2" other=A order overlay selector="${BOOT_STATE_BIN:-ceralive-boot-state}"
+  [[ "${slot}" != A ]] || other=B
+  overlay="${KERNEL_STATE_FILE%/*}/slot-overlay-${other}.json"
+  KERNEL_CONFIRM_PENDING=0
+  kernel_admit_booted "${slot}" "${boot}" || return 1
+  if [[ "${KERNEL_TARGET:-}" == "${slot}" ]]; then
+    # A confirmed running root cannot still be the unfinished target.
+    if [[ "${KERNEL_OVERLAY_STATUS}" == confirmed && "${KERNEL_STATE}" =~ ^(staging|staged|armed|activating|activated)$ ]]; then
+      kernel_transition failed kernel_interrupted
+      return $?
+    fi
+    if [[ "${KERNEL_OVERLAY_STATUS}:${KERNEL_STATE}" == pending:activat* ]]; then
+      # Running the target proves the switch, even if its last write was cut.
+      [[ "${KERNEL_STATE}" == activated ]] || kernel_transition activated || return 1
+      KERNEL_CONFIRM_PENDING=1
+      return 0
+    fi
+    kernel_reconcile_terminal "${slot}"
+    return $?
+  fi
+  if [[ "${KERNEL_STATE}" == activat* ]]; then
+    order="$("${selector}" get-order)" || return 1
+    if kernel_replaced_trial "${slot}" "${order}"; then
+      kernel_transition failed kernel_interrupted
+      return $?
     fi
   fi
+  # A verified mirror or install has replaced whatever the journal describes.
+  if kernel_overlay_valid "${overlay}" confirmed; then return 0; fi
+  case "${KERNEL_STATE}" in
+    rolled_back) kernel_reconcile_terminal "${slot}" || return 1 ;;
+    staged|armed|activating|activated)
+      [[ -n "${order:-}" ]] || order="$("${selector}" get-order)" || return 1
+      if [[ "${KERNEL_STATE}" != activated ]] && ! kernel_overlay_matches "${overlay}" pending; then
+        kernel_exclude_refused_target || return 1
+        # Recovery owns a damaged `staged` attempt. If it was still listed, confirm on the next run.
+        if [[ "${KERNEL_STATE}" == staged ]]; then [[ "${order}" == "${slot}" ]]; else kernel_transition failed kernel_identity_mismatch; fi
+        return $?
+      fi
+      if [[ "${KERNEL_STATE}" == activating && " ${order} " != *" ${other} "* && -e "${KERNEL_STATE_FILE%/*}/activation-armed" ]]; then
+        # Interrupted before the switch: the permission is still unspent.
+        kernel_transition armed
+        return $?
+      fi
+      if [[ "${KERNEL_STATE}" == activat* ]]; then
+        [[ "${boot}" != "${KERNEL_ACTIVATION_BOOT}" ]] || return 0
+        if [[ "$("${selector}" get-primary)" == "${other}" && "$("${selector}" get-state "${other}")" == good ]]; then return 0; fi
+        kernel_exclude_refused_target && kernel_transition rolled_back kernel_boot_failed && kernel_reconcile_terminal "${slot}"
+        return $?
+      fi ;;
+  esac
+  # Without a live trial an unproven slot is never offered. Native GRUB has no list.
+  [[ ! -e "${overlay}" && ! -L "${overlay}" ]] || ! command -v "${selector}" >/dev/null ||
+    [[ " $("${selector}" get-order) " != *" ${other} "* ]] || kernel_exclude_refused_target "${other}"
 }
 
 kernel_confirm_boot() {
   [[ "${KERNEL_CONFIRM_PENDING:-0}" == 1 ]] || return 0
-  kernel_transition succeeded && kernel_reconcile_terminal
+  kernel_transition succeeded && kernel_reconcile_terminal "${KERNEL_TARGET}"
 }

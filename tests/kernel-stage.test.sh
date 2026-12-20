@@ -96,7 +96,7 @@ assert_eq "real state and pending overlay use the adopted consumer encoding" 0 "
 assert_eq "booted fixture byte-identical" "${before}" "$(stage_tree_hash)"
 [[ ! -s "${FIXTURE}/mounts" ]] && ok "success unmounted every child and slot" || bad "leaked mounts"
 [[ ! -e "${INTENT}" ]] && ok "committed attempt leaves no write marker" || bad "write marker left after commit"
-assert_eq "target eligible only after verification" good "$(stage_eligibility)"
+assert_eq "staging never lists a trial before activation" bad/unlisted "$(stage_eligibility)/$(listing)"
 [[ -s "${FIXTURE}/chroot-script" ]] && ok "bounded chroot worker receives its install script" || bad "chroot stdin lost"
 python3 - "${FIXTURE}/events" <<'PY'
 import pathlib, sys
@@ -104,9 +104,62 @@ events = pathlib.Path(sys.argv[1]).read_text().splitlines()
 assert events.index("mirror") > events.index("rauc status mark-bad other")
 assert events.index("reserve") > max(i for i,v in enumerate(events) if v.startswith("umount "))
 assert events.index("reserve") < next(i for i,v in enumerate(events) if v.startswith("fsck -fn "))
-assert next(i for i,v in enumerate(events) if v.startswith("fsck -fn ")) < events.index("rauc status mark-good other")
+assert "rauc status mark-good other" not in events
+assert next(i for i,v in enumerate(events) if v.startswith("fsck -fn ")) < max(i for i,v in enumerate(events) if v=="boot-state get-order")
 PY
 assert_eq "write-ahead, unmount/reserve/fsck/eligibility ordering" 0 "$?"
+
+# Final grant and lock controls.
+stage_fixture_reset
+cp -r "${FIXTURE}/state" "${WORK}/before-lock"
+exec 7>"${CERALIVE_ACTIVATION_LOCK}"
+flock -xn 7 || exit 1
+for entry in stage_run stage_recover; do
+  "${entry}" >"${WORK}/out" 2>&1
+  assert_eq "${entry}: activation lock busy" 75 "$?"
+  assert_contains "${entry}: contention diagnostic" "${WORK}/out" activation_lock_busy
+  [[ ! -s "${FIXTURE}/events" && ! -s "${FIXTURE}/mounts" ]] &&
+    diff -qr "${WORK}/before-lock" "${FIXTURE}/state" >/dev/null &&
+    flock -n "${CERALIVE_UPDATE_LOCK_PATH}" true && flock -n "${CERALIVE_DPKG_LOCK_FRONTEND}" true \
+    && ok "${entry}: no mutation and earlier locks released" || bad "${entry}: acted or leaked a lock"
+done
+exec 7>&-
+stage_run >"${WORK}/out" 2>&1
+assert_eq "activation lock released: stage succeeds" 0/staged/pending/unlisted "$?/$(tuple)"
+
+for fault in late-version late-vt late-base; do
+  stage_fixture_reset
+  real_selector set-state B bad
+  FAIL_TOOL="${fault}" stage_run >"${WORK}/out" 2>&1
+  assert_eq "${fault}: damaged staged pair refuses grant" 75 "$?"
+  assert_contains "${fault}: identity diagnostic" "${WORK}/out" kernel_identity_mismatch
+  cmp -s "${FIXTURE}/damaged" "${OVERLAY}" && [[ "$(listing)" == unlisted && -f "${INTENT}" &&
+    "$(journal_state)" == staged ]] && ! grep -q 'mark-good' "${FIXTURE}/events" \
+    && ok "${fault}: retained pair and intent without grant" || bad "${fault}: lost evidence or granted OTHER"
+done
+
+# A different kernel revision remains inconsistent after recovery.
+for path in direct recovered; do
+  stage_fixture_reset
+  FAIL_TOOL=late-version stage_run >"${WORK}/out" 2>&1
+  assert_eq "${path}: late version refused" 75 "$?"
+  jq -e '.kernel.version=="7.3.0-ceralive2"' "${OVERLAY}" >/dev/null &&
+    jq -e '.version=="7.2.0-ceralive2"' "${STATE}" >/dev/null \
+    && ok "${path}: changed version observed" || bad "${path}: missing version fault"
+  if [[ "${path}" == recovered ]]; then
+    stage_recover >"${WORK}/out" 2>&1
+    assert_eq "rejected version settles as failed" 0/failed/invalid/unlisted "$?/$(tuple)"
+  fi
+  CERALIVE_STREAMING_MARKER="${FIXTURE}/streaming" bash "${REPO}/mkosi/runtime/ceralive-rauc-activate.sh" --arm >"${WORK}/out" 2>&1
+  assert_eq "${path}: rejected version cannot arm" 1 "$?"
+  [[ "$(listing)" == unlisted && ! -e "${FIXTURE}/state/activation-armed" ]] &&
+    ! grep -qE 'mark-good|mark-active' "${FIXTURE}/events" \
+    && ok "${path}: no activation or grant" || bad "${path}: rejected version was scheduled"
+done
+TEST_ATTEMPT=bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb stage_run >"${WORK}/out" 2>&1
+assert_eq "verified restage replaces rejected version" 0/staged/pending/unlisted "$?/$(tuple)"
+jq -e '.base_bundle_identity.installedCount==3' "${OVERLAY}" >/dev/null \
+  && ok "restage restored verified count" || bad "restage kept damaged count"
 
 # RAUC configuration is the label authority, including explicit bench overlays.
 stage_fixture_reset
@@ -175,6 +228,7 @@ for gate in root capability primary selected target-state target-device nested-d
     build-id) printf 'BUILD_ID=changed\n' >"${CERALIVE_OS_RELEASE_FILE}"; reason=healthy-state-mismatch ;;
     healthy-slot) jq -c '.slot="B"' "${CERALIVE_HEALTHY_STATE_FILE}" >"${WORK}/json"; cp "${WORK}/json" "${CERALIVE_HEALTHY_STATE_FILE}"; reason=healthy_slot_mismatch ;;
     active-state) jq '.state="armed"' "${WORK}/staged-state.json" >"${STATE}"; cp "${WORK}/pending-overlay.json" "${OVERLAY}"
+      real_selector set-state B bad
       reason=kernel_staged_pending ;;
     board) printf '{}\n' >"${CERALIVE_BOARD_BOOT}"; reason=board_identity_invalid ;;
   esac
@@ -518,7 +572,7 @@ no_writes() { ! grep -qE 'mark-|^boot-state set-|^umount |^mount |^fsck |^mirror
 # reachable through the real selector.
 boot_safe() {
   local outcome
-  [[ "$(journal_state)" == staged || "$(journal_state)" == armed || "$(target_hash)" == "${pristine_hash}" ]] && return 0
+  [[ "$(target_hash)" == "${pristine_hash}" ]] && return 0
   outcome="$(boots)" || return 1
   [[ "${outcome}" =~ ^([AB][[:space:]])*(ABORTED[[:space:]]?|[AB][[:space:]])$ ]] &&
     [[ " ${outcome}" != *" $(stage_target) "* ]]
@@ -565,7 +619,7 @@ matrix_retry() {
   case "${cell}" in
     fresh)
       if [[ "${entry}/${network}" == new/online ]]; then
-        [[ "${rc}/${after}" == 0/staged/pending/listed && "$(jq -r .attempt "${STATE}")" == bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb ]] \
+        [[ "${rc}/${after}" == 0/staged/pending/unlisted && "$(jq -r .attempt "${STATE}")" == bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb ]] \
           && { ok "${label}: new request staged"; return; }
       elif [[ "${entry}" == new ]]; then
         [[ "${rc}" == 75 && "${last}" == 'ceralive-kernel-stage: network-not-connected' && "${after}" == "${snapshot}" ]] &&
@@ -626,7 +680,7 @@ for point in before_staging before_mark_bad after_mark_bad index_retired after_i
   before_write_intent after_write_intent during_repair after_target_mount after_source_mount \
   mirror during_mirror after_mirror after_package_copy after_child_mounts dpkg after_dpkg \
   boot_artifacts boot_verify firmware after_unmount reserve final_fsck before_overlay \
-  after_overlay before_staged after_staged after_mark_good before_failed after_failed \
+  after_overlay before_staged after_staged after_settlement before_failed after_failed \
   corrupt_state nested_terminal missing_state orphan_dirty_intent corrupt_stamps legacy_staging corrupt_intent \
   contradictory_intent intent_directory swapped_identity failed_mark_bad legacy_prewrite \
   legacy_prewrite_absent legacy_mid truncated_prewrite truncated_prewrite_confirmed \
@@ -646,7 +700,7 @@ for point in before_staging before_mark_bad after_mark_bad index_retired after_i
     after_mark_bad|index_retired) want_snapshot='staging/confirmed/unlisted' ;;
     after_overlay|before_staged) want_snapshot='staging/pending/unlisted' ;;
     after_staged) want_snapshot='staged/pending/unlisted'; want=committed ;;
-    after_mark_good) want_snapshot='staged/pending/listed'; want=committed ;;
+    after_settlement) want_snapshot='staged/pending/unlisted'; want=committed ;;
     before_failed) failure=final-fsck ;;
     after_failed) failure=final-fsck; want_snapshot='failed/invalid/unlisted'; want=fresh ;;
     # Pre-write cuts carry the original confirmed overlay, or none at all.
@@ -689,7 +743,7 @@ for point in before_staging before_mark_bad after_mark_bad index_retired after_i
       ok "${label}: possible intent precedes partial repair and installation" ;;
     during_mirror) [[ "$(<"${target}/rollback")" == 'partially copied' ]] || { bad "${label}: partial mirror did not write"; continue; } ;;
     after_mirror|after_package_copy|after_child_mounts|dpkg|after_dpkg|boot_artifacts|boot_verify|firmware|after_unmount|\
-    reserve|final_fsck|before_overlay|after_overlay|before_staged|after_staged|after_mark_good|before_failed|after_failed)
+    reserve|final_fsck|before_overlay|after_overlay|before_staged|after_staged|after_settlement|before_failed|after_failed)
       [[ ! -e "${target}/rollback" ]] || { bad "${label}: mirror did not replace rollback bytes"; continue; } ;;
     *) [[ "$(<"${target}/rollback")" == 'original rollback' ]] || { bad "${label}: original bytes not intact"; continue; } ;;
   esac
@@ -803,7 +857,7 @@ done
 
 # Commit/abort conformance. CeraUI arms any `staged` record beside a matching pending
 # overlay whatever the stage unit's exit, so every kill or failure from the pending
-# overlay through mark-good, and every fault in the abort, must leave either no
+# overlay through the final exclusion check, and every fault in the abort, must leave either no
 # `staged` record or a commit the real activation helper arms. Recovery (twice, to
 # prove a rerun is safe) never produces one and never undoes one.
 arm() {
@@ -813,8 +867,8 @@ arm() {
 # <boundary>=<outcome>: the required outcome is fixed per boundary. Once `staged` is
 # durable (even when its directory sync failed) nothing may undo it.
 for case in kill:before_overlay=abort kill:after_overlay=abort kill:before_staged=abort \
-  kill:after_staged=commit kill:after_mark_good=commit fail:pending-sync=abort fail:staged-sync=abort \
-  fail:staged-dir-sync=commit fail:mark-good=commit fail:mark-good-after=commit \
+  kill:after_staged=commit kill:after_settlement=commit fail:pending-sync=abort fail:staged-sync=abort \
+  fail:staged-dir-sync=commit fail:final-order=commit fail:final-order-after=commit \
   abort:final-fsck:revocation=abort abort:staged-sync:revocation=abort abort:staged-sync:overlay=abort \
   abort:staged-sync:state=abort; do
   label="commit conformance ${case}"
@@ -905,7 +959,7 @@ RECOVERY_NETWORK=online run_refused kernel_interrupted
    "$(<"${CERALIVE_KERNEL_STAGE_TARGET}/rollback")" == 'original rollback' ]] \
   && ok "marker directory: settled as damaged evidence, nothing written to the target" || bad "marker directory: $(tuple)"
 RECOVERY_NETWORK=online stage_run >"${WORK}/out" 2>&1
-assert_eq "marker directory: the next request stages" 0/staged/pending/listed "$?/$(tuple)"
+assert_eq "marker directory: the next request stages" 0/staged/pending/unlisted "$?/$(tuple)"
 
 for damaged in kernel-state slot-overlay-B kernel-quarantine; do
   stage_fixture_reset
@@ -978,8 +1032,36 @@ for layout in compact multiline indented reordered truncated stale-readback; do
       && ok "${layout}: settled journal ${pass}" || bad "${layout}: incomplete settlement ${pass}"
   done
   TEST_ATTEMPT=bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb stage_run >"${WORK}/out" 2>&1
-  assert_eq "${layout}: fresh staging succeeds" 0/staged/pending/listed "$?/$(tuple)"
+  assert_eq "${layout}: fresh staging succeeds" 0/staged/pending/unlisted "$?/$(tuple)"
 done
+
+# Recovery must resolve ownership before interpreting today's OTHER.
+for loss in missing truncated; do
+  stage_fixture_reset
+  KILL_AT=after_staged stage_run >"$WORK/cut" 2>&1
+  assert_eq "$loss: staged before reboot" 137 "$?"
+  stage_fixture_boot_b
+  mv "$OVERLAY_A" "$OVERLAY"
+  real_selector set-primary B
+  if [[ "$loss" == missing ]]; then rm "$STATE"; else truncate -s -2 "$STATE"; fi
+  stage_recover >"$WORK/out" 2>&1; rc=$?
+  assert_eq "$loss: recovery on B protects A" 75/A/3/0 "$rc/$(real_selector get-order)/$(real_selector get-left A)/$(real_selector get-left B)"
+  [[ ! -e "$OVERLAY_A" && -f "$INTENT" ]] && ok "$loss: retained intent, untouched A" || bad "$loss: wrong recovery owner"
+done
+stage_fixture_reset
+KILL_AT=during_mirror stage_run >"$WORK/cut" 2>&1
+assert_eq 'terminal conflict: cut during copy' 137 "$?"
+jq '.state="failed" | .reason="kernel_staging_failed"' "$STATE" >"$WORK/terminal"
+jq '.target_slot="A" | .booted_slot_at_stage="B"' "$WORK/terminal" >"$STATE"
+stage_readmit
+stage_recover >"$WORK/out" 2>&1; rc=$?
+assert_eq 'opposite terminal journal: excludes dirty B' 0/A/3/0 "$rc/$(real_selector get-order)/$(real_selector get-left A)/$(real_selector get-left B)"
+[[ ! -e "$INTENT" ]] && ok 'opposite terminal journal: conflict settled' || bad 'conflicting intent blocks recovery'
+mv "$WORK/terminal" "$STATE"
+stage_readmit
+stage_recover >"$WORK/out" 2>&1; rc=$?
+assert_eq 'terminal conflict: excludes dirty target before settlement' 0/A/3/0 "$rc/$(real_selector get-order)/$(real_selector get-left A)/$(real_selector get-left B)"
+[[ ! -e "$INTENT" ]] && ok 'terminal conflict: settled after exclusion' || bad 'terminal conflict: unsettled'
 
 for bootname in A B; do
   stage_fixture_reset

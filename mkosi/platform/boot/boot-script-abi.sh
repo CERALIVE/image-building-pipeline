@@ -5,7 +5,7 @@ script="${1:?boot script required}"
 [[ -f "${script}" && ! -L "${script}" && -r "${script}" ]] || exit 1
 size="$(stat -c %s -- "${script}")"
 (( size > 72 && size <= 65536 )) || exit 1
-crc() { gzip -nc | tail -c 8 | head -c 4 | od -An -tu4 --endian=little | tr -d ' \n'; }
+crc() { gzip -nc | tail -c 8 | od -An -tu4 --endian=little | awk 'NF==2 {print $1}'; }
 word() { od -An -N4 -j "$1" -tu4 --endian=big -- "${script}" | tr -d ' \n'; }
 # Magic, payload length, Linux/ARM64/script/uncompressed, single script length.
 [[ "$(word 0)" == 654645590 && "$(word 12)" == "$((size - 64))" &&

@@ -395,11 +395,24 @@ gate_rauc_idle() {
 
 gate_other_slot_pending() {
   resolve_other_rootfs_slot || return 1
-  if json_has_object "${OTHER_SLOT_OBJECT}" installed && ! json_has_object "${OTHER_SLOT_OBJECT}" activated; then
-    REFUSE_REASON="other-slot-pending-activation"
-    return 1
+  other_slot_clear
+}
+
+other_slot_clear() {
+  local details="$OTHER_SLOT_OBJECT" installed activated
+  REFUSE_REASON="other-slot-pending-activation"
+  [[ ! -e "$UPDATE_STATE_DIR/activation-armed" && ! -L "$UPDATE_STATE_DIR/activation-armed" ]] || return 1
+  if json_has_object "$details" slot_status; then
+    ! json_has_object "${details%%\"slot_status\"*}" installed || return 1
+    details="$(kernel_json_object "$details" slot_status)" || return 1
   fi
-  return 0
+  if ! json_has_object "$details" installed; then
+    ! json_has_object "$details" activated
+    return $?
+  fi
+  installed="$(kernel_json_object "$details" installed)" &&
+    activated="$(kernel_json_object "$details" activated)" &&
+    kernel_install_activated "$(kernel_json_string "$installed" timestamp)" "$(kernel_json_string "$activated" timestamp)"
 }
 
 gate_hawkbit_idle() {
@@ -430,7 +443,7 @@ current_build_id() {
 
 # Reject an unusable mirror source before revoking or writing OTHER.
 gate_mirror_source() {
-  local booted="$1" source="${UPDATE_STATE_DIR}/slot-overlay-$1.json"
+  local booted="$1"
   REFUSE_REASON="healthy-state-mismatch"
   if [[ "${HEALTHY_SLOT}" != "${booted}" ]]; then
     kernel_rootfs_valid "${HEALTHY_SLOT}" &&
@@ -438,7 +451,9 @@ gate_mirror_source() {
   fi
   REFUSE_REASON="invalid booted kernel overlay"
   kernel_slot_valid "${booted}" || return 1
-  [[ ! -e "${source}" && ! -L "${source}" ]] || kernel_overlay_valid "${source}" confirmed
+  kernel_booted_identity "${booted}" "" || return 1
+  # Copying spreads this record to both slots, so it must also agree with its journal.
+  [[ -z "${KERNEL_OVERLAY_RECORD}" || "${KERNEL_OVERLAY_ATTEMPT}" != "${KERNEL_ATTEMPT}" ]] || kernel_overlay_bound
 }
 
 gate_healthy_state() {
@@ -603,7 +618,7 @@ write_sync_receipt() {
 }
 EOF
   "${SYNC_BIN}" "${tmp}" || die "sync receipt file fsync failed"
-  mv -f "${tmp}" "${SYNC_RECEIPT_FILE}" || die "sync receipt rename failed"
+  mv -fT "${tmp}" "${SYNC_RECEIPT_FILE}" || die "sync receipt rename failed"
   "${SYNC_BIN}" "$(dirname "${SYNC_RECEIPT_FILE}")" || die "sync receipt directory fsync failed"
 }
 
@@ -622,7 +637,7 @@ cmd_check() {
   if resolve_other_rootfs_slot; then
     json_has_object "${OTHER_SLOT_OBJECT}" installed && other_installed=1
     json_has_object "${OTHER_SLOT_OBJECT}" activated && other_activated=1
-    if [[ "${other_installed}" -eq 1 && "${other_activated}" -eq 0 ]]; then
+    if ! other_slot_clear; then
       other_bad=1
       [[ -z "${first_reason}" ]] && first_reason="other-slot-pending-activation"
     fi
@@ -700,6 +715,10 @@ cmd_run() {
   booted_name="$(json_field "$(booted_rootfs_slot_object)" bootname)"
   gate_mirror_source "${booted_name}" || die "${REFUSE_REASON}"
   other_name="$(json_field "${OTHER_SLOT_OBJECT}" bootname)"
+  kernel_slot_valid "${other_name}" && [[ "${other_name}" != "${booted_name}" ]] || die "overlay slot identity invalid"
+  local source_overlay="${UPDATE_STATE_DIR}/slot-overlay-${booted_name}.json" expected="${KERNEL_OVERLAY_RECORD}"
+  local target_overlay="${UPDATE_STATE_DIR}/slot-overlay-${other_name}.json" mirrored=""
+  [[ -z "${expected}" ]] || mirrored="${expected%$'\n'}"$'\n'
   if native_grub_backend; then grub=1; else gate_selector "${booted_name}" || refuse_exit; fi
 
   [[ -n "${OTHER_SLOT_DEVICE}" ]] || die "other slot device could not be resolved from rauc status"
@@ -732,6 +751,13 @@ cmd_run() {
     *) die "cannot determine whether target ${OTHER_SLOT_DEVICE} is mounted (findmnt rc=${mount_rc})" ;;
   esac
 
+  # Retire everything that vouches for OTHER before its first byte can change.
+  rm -f -- "${SYNC_RECEIPT_FILE}" && "${SYNC_BIN}" "${UPDATE_STATE_DIR}" || die "receipt retirement failed"
+  delete_adaptive_index "${OTHER_SLOT_NAME}" || die "index retirement failed"
+  if [[ -d "${RAUC_DATA_DIR}/slot.${OTHER_SLOT_NAME}" ]]; then
+    "${SYNC_BIN}" "${RAUC_DATA_DIR}/slot.${OTHER_SLOT_NAME}" || die "index retirement sync failed"
+  fi
+  kernel_invalidate_overlay "${target_overlay}" "$(< /proc/sys/kernel/random/uuid)" || die "overlay invalidation failed"
   log "repairing unmounted target: e2fsck -fy ${OTHER_SLOT_DEVICE}"
   set -m
   "${E2FSCK_BIN}" -fy "${OTHER_SLOT_DEVICE}" &
@@ -777,12 +803,13 @@ cmd_run() {
   [[ "${fsck_rc}" -eq 0 ]] || die "e2fsck -fn ${OTHER_SLOT_DEVICE} reported errors (rc=${fsck_rc})"
   log "e2fsck -fn clean"
 
-  delete_adaptive_index "${OTHER_SLOT_NAME}"
-
+  kernel_grant_matches "${source_overlay}" "${expected}" || die "source overlay or journal changed during mirror"
   mirror_slot_overlay
   write_sync_receipt "${state_sha256}" "${OTHER_SLOT_NAME}"
   log "wrote sync receipt: ${SYNC_RECEIPT_FILE}"
 
+  kernel_snapshot_matches "${source_overlay}" "${expected}" &&
+    kernel_grant_matches "${target_overlay}" "${mirrored}" || die "overlay or journal changed before mirror grant"
   "${RAUC_BIN}" status mark-good other >/dev/null || die "rauc status mark-good other failed"
   log "slot-sync complete: ${OTHER_SLOT_NAME} mirrored and marked good"
   return 0
