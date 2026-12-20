@@ -139,7 +139,7 @@ os_release_version_writer() {
   writer="$(os_release_version_writer)"
   [[ "$writer" == *'CERALIVE_OS_RELEASE_VERSION'* && "$writer" == *'os-release-version'* ]]
   CERALIVE_IMAGE_BUILD_COMMIT=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
-  CERALIVE_OS_RELEASE_VERSION=2026.10.0
+  export CERALIVE_OS_RELEASE_VERSION=2026.10.0
   eval "${writer//\/etc\/ceralive\//$root/}"
   cmp -s "$root/os-release-version" <(printf '2026.10.0\n')
   [ "$(wc -l <"$root/os-release-version")" -eq 1 ]
@@ -162,7 +162,7 @@ os_release_version_writer() {
 
 # ===========================================================================
 # 8b. First-boot WiFi provisioning captive portal (Task 14).
-#     The offline proof harness stubs nmcli/ip/systemctl/systemd-run and drives the
+#     The offline proof harness stubs nmcli/ip/systemctl and drives the
 #     real ceralive-provision.sh + ceralive-portal.sh through bring-up, the GET/POST
 #     captive page, the credential handoff, and the four-condition MAC6 teardown
 #     (incl. wrong-passphrase retry + hard-timeout return-to-AP). Unit resolution
@@ -181,10 +181,9 @@ os_release_version_writer() {
 @test "provision wiring: postinst installs the WiFi selector executable" {
   local runtime="$BATS_TEST_TMPDIR/runtime" root="$BATS_TEST_TMPDIR/root"
   mkdir -p "$runtime/brand" "$root/etc/systemd/system"
-  touch "$runtime"/ceralive-{provision,portal}.sh \
-    "$runtime"/ceralive-{provision.service,provision-settle.service,portal.socket,portal@.service} \
-    "$runtime/brand/ceralive-mark-small-dark.svg"
-  ln -s "$PIPELINE_DIR/mkosi/runtime/ceralive-wifi-select.sh" "$runtime/ceralive-wifi-select.sh"
+  ln -s "$PIPELINE_DIR/mkosi/runtime"/ceralive-{provision,portal,wifi-select}.sh "$runtime/"
+  ln -s "$PIPELINE_DIR/mkosi/runtime"/ceralive-{provision.service,provision-connect.service,portal.socket,portal@.service} "$runtime/"
+  touch "$runtime/brand/ceralive-mark-small-dark.svg"
   run bash -eu -c '
     root="$3"
     mkdir() { [[ $# = 2 && "$1" = -p && "$2" = /* ]]; command mkdir -p -- "$root$2"; }
@@ -195,11 +194,17 @@ os_release_version_writer() {
     }
     systemctl() { printf "unexpected systemctl call: %s\n" "$*" >&2; exit 1; }
     source "$1"
-    enable_service() { :; }
+    enable_service() { echo "$*" >>"$root/enabled"; }
     CERALIVE_RUNTIME_SRC="$2"
     setup_provisioning
   ' _ "$POSTINST_ENTRY" "$runtime" "$root"
   [ "$status" -eq 0 ]
+  [ "$(<"$root/enabled")" = ceralive-provision.service ]
+  local unit
+  for unit in ceralive-provision{,-connect}.service ceralive-portal.socket ceralive-portal@.service; do
+    [ "$(stat -c '%a' "$root/etc/systemd/system/$unit")" = 644 ]
+    cmp "$runtime/$unit" "$root/etc/systemd/system/$unit"
+  done
   local selector="$root/usr/local/sbin/ceralive-wifi-select"
   [ -f "$selector" ]
   [ "$(stat -c '%a' "$selector")" = 755 ]

@@ -8,34 +8,25 @@ Description=CeraLive first-boot WiFi provisioning portal (AP-mode trigger + brin
 RequiresMountsFor=/data
 After=ceralive-migrate-data.service NetworkManager.service
 Wants=NetworkManager.service
-# When the start, the stop or the post-stop cleanup fails, a separate unit retries
-# the cleanup until the hotspot is either fully serving or fully gone. Job mode
-# "fail" never displaces a pending shutdown.
-OnFailure=ceralive-provision-settle.service
+StartLimitIntervalSec=0
+# Stop the listener even if both cleanup commands are interrupted.
+PropagatesStopTo=ceralive-portal.socket
+OnFailure=ceralive.service
 OnFailureJobMode=fail
-# DELIBERATELY NOT ordered After=network-online.target: the trigger's whole job is to
-# OBSERVE the absence of connectivity. The script runs a 60-90s in-process grace loop
-# instead, so a wired/modem/known-WiFi uplink still wins and suppresses the AP.
 
 [Service]
 Type=oneshot
 RemainAfterExit=yes
 ExecStart=/usr/local/sbin/ceralive-provision start
-# Clean stop on shutdown = link-down only (RETAINS the AP profile + the /data flags so
-# the next boot re-evaluates the trigger and a pending factory reset is not disarmed).
-# The Task 14 FULL teardown (delete profile, release the radio, clear flags) is the
-# explicit `ceralive-provision teardown` verb, NOT this stop.
 ExecStop=/usr/local/sbin/ceralive-provision service-stop
-# Runs after every stop, including a failed or interrupted start: the unit is down,
-# so its setup session is closed.
-ExecStopPost=/usr/local/sbin/ceralive-provision recover-start
-# The longest wait for a busy setup session (120s, which covers the grace window)
-# plus the 105s bring-up the released portal allowed must fit; never wedge boot on
-# a slow NM.
-TimeoutStartSec=225
+# Also covers an interrupted start, when ExecStop does not run.
+ExecStopPost=/usr/local/sbin/ceralive-provision service-stop
+TimeoutStartSec=180
 TimeoutStopSec=10
-# A failed bring-up must not loop holding the radio; the next boot re-evaluates cleanly.
-Restart=no
+Restart=on-failure
+RestartSec=5
+RestartSteps=5
+RestartMaxDelaySec=300
 
 [Install]
 WantedBy=multi-user.target

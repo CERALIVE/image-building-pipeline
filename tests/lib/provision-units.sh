@@ -28,7 +28,7 @@ stage_provision_units() {
 
 install_provision_units() {
   local root="$1" source="$2" unit
-  for unit in ceralive-provision.service ceralive-provision-settle.service ceralive-portal.socket \
+  for unit in ceralive-provision.service ceralive-provision-connect.service ceralive-portal.socket \
       ceralive-portal@.service; do
     install -D -m 0644 "${source}/${unit}" "${root}/etc/systemd/system/${unit}" || return 1
   done
@@ -141,6 +141,13 @@ check_provision_unit_contracts() {
     stage_provision_peers "${reference}" || return 1
   provision_observables "${reference}" "${expected}" &&
     provision_observables "${root}" "${actual}" || return 1
+  # Some systemd versions omit start limits from the native dump. Check
+  # the installed declarations as well as the normalized runtime graph.
+  local name
+  for name in ceralive-provision{,-connect}.service; do
+    awk -F= '/^StartLimitInterval(Sec)?=/ {limit=$2} END {exit !(limit=="0")}' \
+      "${root}/etc/systemd/system/${name}" || status=1
+  done
   for kind in installed {enable-only,full}.{links,observed}; do
     diff -u --label "expected ${kind}" --label "effective ${kind}" \
       "${expected}/${kind}" "${actual}/${kind}" >&2 || status=1

@@ -2,7 +2,9 @@
 RequiresMountsFor=/data
 Wants=NetworkManager.service
 After=NetworkManager.service ceralive-migrate-data.service
-OnFailure=ceralive-provision-settle.service
+StartLimitIntervalSec=0
+OnFailure=ceralive.service
+PropagatesStopTo=ceralive-portal.socket
 OnFailureJobMode=fail
 
 [Service]
@@ -10,8 +12,12 @@ Type=oneshot
 RemainAfterExit=yes
 ExecStart=/usr/local/sbin/ceralive-provision start
 ExecStop=/usr/local/sbin/ceralive-provision service-stop
-ExecStopPost=/usr/local/sbin/ceralive-provision recover-start
-TimeoutStartSec=225
+ExecStopPost=/usr/local/sbin/ceralive-provision service-stop
+Restart=on-failure
+RestartSec=5
+RestartSteps=5
+RestartMaxDelaySec=300
+TimeoutStartSec=180
 TimeoutStopSec=10
 
 [Install]
