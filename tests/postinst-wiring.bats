@@ -207,13 +207,10 @@ os_release_version_writer() {
 }
 
 @test "provision wiring: portal socket requires its runtime binding and has no static device" {
-  run awk '
-    /^\[/ { section = $0 }
-    /^ConditionPathExists=/ && section == "[Unit]" { print }
-    /^BindToDevice=/ && section == "[Socket]" { print }
-  ' "$PIPELINE_DIR/mkosi/runtime/ceralive-portal.socket"
-  [ "$status" -eq 0 ]
-  [ "$output" = "ConditionPathExists=/run/systemd/system/ceralive-portal.socket.d/10-bind.conf" ]
+  local HERE="$TESTS_DIR" SANDBOX="$BATS_TEST_TMPDIR" RUNTIME="$PIPELINE_DIR/mkosi/runtime"
+  local PROVISION="$RUNTIME/ceralive-provision.sh"
+  source "$TESTS_DIR/lib/provision-units.sh"
+  check_provision_unit_contracts >/dev/null
 }
 
 # ===========================================================================

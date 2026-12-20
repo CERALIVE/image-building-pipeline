@@ -183,16 +183,26 @@ with_intent() {
   return "${rc}"
 }
 
-# revoke <mode> [<revocation the caller last saw>]
+# Replace only the caller's observed record. Keep the new record for a
+# possible upgrade from a service stop to shutdown.
 revoke() {
-  local token
-  IFS= read -r token </proc/sys/kernel/random/uuid &&
-    with_intent swap_revocation "$1"$'\n'"${token}" "${@:2}"
+  local -n observed="$2"
+  local token next
+  IFS= read -r token </proc/sys/kernel/random/uuid || return 1
+  next="$1"$'\n'"${token}"
+  with_intent swap_revocation "${next}" "${observed}" || return "$?"
+  observed="${next}"
 }
 
-# swap_revocation <new revocation, or empty to clear> [<expected current one>]
+intent_matches() {
+  local current=''
+  if [[ -e "${REVOKED}" ]]; then current="$(<"${REVOKED}")" || return 1; fi
+  [[ "${current}" == "$1" ]] || return 2
+}
+
+# Called under with_intent for both publication and clearing.
 swap_revocation() {
-  if (( $# > 1 )) && [[ "$(cat -- "${REVOKED}" 2>/dev/null)" != "$2" ]]; then return 2; fi
+  intent_matches "$2" || return "$?"
   if [[ -z "$1" ]]; then rm -f -- "${REVOKED}"; else atomic_write "${REVOKED}" "$1"; fi
 }
 
@@ -680,9 +690,7 @@ delete_ap() {
 # Run under with_intent. A newer request owns the flags even when it arrived
 # during the last CeraUI check. Return 2 for that handoff, not a cleanup error.
 clear_teardown_state() {
-  local current=''
-  if [[ -e "${REVOKED}" ]]; then current="$(<"${REVOKED}")" || return 1; fi
-  [[ "${current}" == "$1" ]] || return 2
+  intent_matches "$1" || return "$?"
   rm -f -- "${ACTIVE_FLAG}" "${AP_RECEIPT}" "${PENDING}" "${FORCE_FLAG}" "${TEARDOWN_FLAG}" "${ERROR_MARKER}"
 }
 
@@ -797,11 +805,20 @@ queue_settle() {
   return 1
 }
 
+# Publish debt before revocation, without overwriting an outstanding request.
+request_teardown() {
+  if [[ ! -e "${TEARDOWN_FLAG}" && ! -L "${TEARDOWN_FLAG}" ]]; then
+    (set -C; : >"${TEARDOWN_FLAG}") && return 0
+  fi
+  [[ -f "${TEARDOWN_FLAG}" && ! -L "${TEARDOWN_FLAG}" ]]
+}
+
 # Ends setup by teardown, which stays owed on /data until it completes. A
 # recorded stop or shutdown is newer than the caller and rules this close.
 finish_teardown() {
-  mkdir -p -- "${STATE_DIR}" && : >"${TEARDOWN_FLAG}" || return 1
-  revoke teardown '' || [[ "$?" == 2 ]] || return 1
+  local intent=''
+  request_teardown || return 1
+  revoke teardown intent || [[ "$?" == 2 ]] || return 1
   settle_session
 }
 
@@ -931,18 +948,19 @@ activate_ap() {
 # re-evaluates the trigger; the factory-reset force flag is NOT cleared here.
 # Teardown (MAC6 end-state) also deletes the setup profile and clears the flags.
 stop_ap() {
-  local mode="$1"
-  if [[ "${mode}" == teardown ]]; then mkdir -p -- "${STATE_DIR}" && : >"${TEARDOWN_FLAG}" || return 1; fi
-  revoke "${mode}" || return 1
+  local mode="$1" intent="$2"
+  if [[ "${mode}" == teardown ]]; then request_teardown || return 1; fi
+  revoke "${mode}" intent || { [[ "$?" == 2 ]]; return; }
   # A stop while the manager is shutting down never restores CeraUI.
   if [[ "${mode}" == @(unit-stop|recover) &&
         "$(recovery_call 1 "${SYSTEMCTL}" is-system-running 2>/dev/null)" == stopping ]]; then
     mode=shutdown
-    revoke "${mode}" || return 1
+    revoke "${mode}" intent || { [[ "$?" == 2 ]]; return; }
   fi
   # A command run from a shell has no unit to retry it.
   if [[ "${mode}" == @(stop|teardown) ]]; then queue_settle; fi
   lock_session || return 1
+  intent_matches "${intent}" || { [[ "$?" == 2 ]]; return; }
   log "stopping provisioning AP (mode=${mode})"
   if [[ "${mode}" == teardown ]]; then settle_session; return; fi
   close_setup "${mode}" || { log "WARN: setup cleanup is incomplete; ownership retained"; return 1; }
@@ -1108,12 +1126,11 @@ connect_target() {
 
 main() {
   local cmd="${1:-start}" receipt submission ap_uuid initial_revocation='' started
-  # Only a revocation already present at entry may be cleared. State repair
-  # and receipt cleanup can both overlap a newer stop or shutdown.
-  if [[ "${cmd}" == start ]]; then
+  # Snapshot before state repair, receipt cleanup or publishing teardown debt.
+  if [[ "${cmd}" == @(start|stop|service-stop|shutdown|teardown) ]]; then
     if [[ -e "${REVOKED}" ]]; then initial_revocation="$(<"${REVOKED}")" || exit 1; fi
-    started="$(uptime_seconds)"
   fi
+  if [[ "${cmd}" == start ]]; then started="$(uptime_seconds)"; fi
   secure_portal_state || die "could not secure setup state"
   if [[ "${cmd}" == @(start|settle) ]]; then sweep_handoffs; fi
   # ExecStopPost needs the same receipt even if connect dies before taking
@@ -1127,13 +1144,13 @@ main() {
       die "connect requires distinct submission and AP UUIDs"
   fi
   case "${cmd}" in
-    service-stop) stop_ap unit-stop; exit "$?" ;;
-    shutdown|stop|teardown) stop_ap "${cmd}"; exit "$?" ;;
+    service-stop) stop_ap unit-stop "${initial_revocation}"; exit "$?" ;;
+    shutdown|stop|teardown) stop_ap "${cmd}" "${initial_revocation}"; exit "$?" ;;
     # Post-stop hook of ceralive-provision.service: the unit is down, so its
     # session is not wanted. What it cannot settle goes to the settle service.
     recover-start)
       if [[ -e "${REVOKED}" ]]; then lock_session && settle_session && exit 0
-      else stop_ap recover && exit 0; fi
+      else stop_ap recover '' && exit 0; fi
       queue_settle; exit "$?" ;;
     # Post-stop hook of the credential worker. Even a worker that never took
     # the lock leaves no unsaved submission behind.

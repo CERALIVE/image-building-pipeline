@@ -122,6 +122,13 @@ make_stub timeout \
 make_stub logger 'printf "%s\n" "$*" >>"${STUB_LOG_FILE:-/dev/null}"; exit 0'
 # Passes through; STUB_FLOCK_SIGNAL announces a wait for the session lock.
 make_stub flock \
+  'if [[ -n "${STUB_STOP_BEFORE_INTENT:-}" && -f "$CERALIVE_PROVISION_STATE_DIR/teardown-requested" &&
+        "$(readlink "/proc/$$/fd/${!#}")" == */portal-active.revoked.lock && ! -e "$FIXTURE_JOBS/early-stop" ]]; then' \
+  '  verb="$STUB_STOP_BEFORE_INTENT"; unset STUB_STOP_BEFORE_INTENT' \
+  '  bash "$CERALIVE_PROVISION_BIN" "$verb" >/dev/null || exit 1' \
+  '  cp "$CERALIVE_PROVISION_ACTIVE_FLAG.revoked" "$FIXTURE_JOBS/early-stop" || exit 1' \
+  '  cp "$CALL_LOG" "$FIXTURE_JOBS/after-stop" || exit 1' \
+  'fi' \
   'if [[ -n "${STUB_FLOCK_SIGNAL:-}" && "$(readlink "/proc/$$/fd/${!#}")" == */portal-active.lock ]]; then' \
   '  printf "waiting\n" >"$STUB_FLOCK_SIGNAL"' \
   'fi' \
@@ -412,6 +419,38 @@ for outcome in success failure lost timeout absent different switched; do
   fi
 done
 export CERALIVE_PROVISION_ACTIVE_FLAG="${STATE}/portal-active"
+
+echo "== Direct teardown: a newer stop owns the session =="
+for verb in stop shutdown; do
+  reset_state
+  setup_recovery_ap
+  : >"${CALL_LOG}"
+  STUB_STOP_BEFORE_INTENT="${verb}" bash "${PROVISION}" teardown >/dev/null &&
+    [[ "$(head -n1 "${FIXTURE_JOBS}/early-stop")" == "${verb}" &&
+       -e "${STATE}/force-portal" && -e "${STATE}/teardown-requested" &&
+       -f "${FIXTURE_NM}/ap-profile" && ! -e "${FIXTURE_NM}/ap-active" &&
+       ! -e "${FIXTURE_JOBS}/ceralive-portal.socket" ]] &&
+    cmp -s "${FIXTURE_JOBS}/early-stop" "${CERALIVE_PROVISION_ACTIVE_FLAG}.revoked" &&
+    cmp -s "${FIXTURE_JOBS}/after-stop" "${CALL_LOG}" &&
+    pass "completed ${verb} supersedes a pending teardown" ||
+    fail "completed ${verb} supersedes a pending teardown"
+
+  reset_state
+  setup_recovery_ap && bash "${PROVISION}" "${verb}" >/dev/null &&
+    bash "${PROVISION}" teardown >/dev/null && control_plane_on &&
+    [[ ! -e "${STATE}/force-portal" && ! -e "${STATE}/teardown-requested" ]] &&
+    pass "deliberately later teardown supersedes ${verb}" ||
+    fail "deliberately later teardown supersedes ${verb}"
+done
+
+# A manager reply belongs to the service stop that asked, not a later stop.
+reset_state
+setup_recovery_ap &&
+  STUB_SYSTEM_STATE=stopping STUB_FAULT='run-stop|systemctl is-system-running|1|1' \
+    bash "${PROVISION}" service-stop >/dev/null &&
+  [[ "$(head -n1 "${CERALIVE_PROVISION_ACTIVE_FLAG}.revoked")" == stop &&
+     -e "${STATE}/force-portal" && -f "${FIXTURE_NM}/ap-profile" && ! -e "${FIXTURE_NM}/ap-active" ]] &&
+  pass "shutdown upgrade preserves a newer stop" || fail "shutdown upgrade preserves a newer stop"
 
 echo "== Interrupted launch: expire only unreferenced handoffs =="
 for verb in stop shutdown; do

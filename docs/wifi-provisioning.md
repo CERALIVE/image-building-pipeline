@@ -236,8 +236,10 @@ running.
 - Stop, shutdown, teardown and a verified join first record a revocation. A
   queued or running handoff cannot reopen a revoked session, and the portal
   refuses credentials once it exists. Each revocation carries a fresh token. An
-  actor that began earlier (a start, a join that is just finishing) replaces only
-  the revocation it last saw, so a later stop or shutdown always stands.
+  actor replaces only the record it observed. If a stop or shutdown completes
+  after a direct teardown marks cleanup owed but before it gets the intent
+  lock, the older teardown leaves the flags and AP profile alone. An explicit
+  teardown started after that stop can still finish cleanup.
 - If the final save returns an error or times out, the worker reads the profile
   back once within its remaining time limit. NetworkManager must report the
   submitted UUID and network name with autoconnect enabled. The worker also

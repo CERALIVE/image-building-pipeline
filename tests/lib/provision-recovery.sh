@@ -279,7 +279,9 @@ recovery_nm() {
             rm -f "${file}" "${FIXTURE_NM}/station-wlP2p33s0"
             exit 1
           fi
-          sed -i '3s/.*/yes/;4s/.*/yes/' "${file}" || exit 1
+          if [[ -z "${STUB_DISABLED_AUTO:-}" ]]; then
+            sed -i '3s/.*/yes/;4s/.*/yes/' "${file}" || exit 1
+          fi
           case "${STUB_SAVE:-}" in
             lost) exit 1 ;;
             timeout) exit 137 ;;
@@ -331,7 +333,8 @@ recovery_nm() {
       elif [[ "${field}" == connection.uuid,connection.autoconnect,802-11-wireless.ssid ]]; then
         printf '%s\n' "${STUB_PROFILE_DIAGNOSTIC:-}" >&2
         printf '%s\n' "${uuid}"
-        tail -n1 "${file}"
+        if [[ "${STUB_DISABLED_AUTO:-}" == padded ]]; then printf '  no \t\n'
+        else tail -n1 "${file}"; fi
         head -n1 "${file}"
       elif [[ "${field}" == 802-11-wireless.ssid ]]; then
         [[ "${STUB_SSID_ERROR:-}" != 1 ]] || exit 1
@@ -791,6 +794,27 @@ check_session_requests() {
   check_session_intent
 }
 
+check_disabled_autoconnect() {
+  local reply format rc
+  for reply in lost timeout; do
+    for format in plain padded; do
+      reset_state
+      setup_recovery_ap && recovery_post >/dev/null ||
+        { fail "seed disabled autoconnect (${reply}, ${format})"; continue; }
+      rc=0
+      run_queued_worker STUB_SAVE="${reply}" STUB_DISABLED_AUTO="${format}" STUB_CONNECTIVITY=none \
+        >/dev/null 2>&1 || rc=$?
+      [[ "${rc}" == 1 && -f "${STATE}/force-portal" && ! -e "${FIXTURE_NM}/${SUBMISSION}" &&
+         "$(<"${STATE}/last-error")" == $'ssid=HomeNet\nreason=auth_or_timeout' ]] &&
+        called "connection modify uuid ${SUBMISSION} connection.autoconnect yes" &&
+        called "connection.uuid,connection.autoconnect,802-11-wireless.ssid connection show uuid ${SUBMISSION}" &&
+        portal_on wlP2p33s0 &&
+        pass "disabled live autoconnect keeps forced retry (${reply}, ${format})" ||
+        fail "disabled live autoconnect keeps forced retry (${reply}, ${format})"
+    done
+  done
+}
+
 check_late_teardown_stop() {
   local verb action fault revoked="${CERALIVE_PROVISION_ACTIVE_FLAG}.revoked"
   for action in settle teardown start; do
@@ -824,6 +848,7 @@ check_late_teardown_stop() {
 check_session_intent() {
   local read revoked="${STATE}/portal-active.revoked" signal="${SANDBOX}/flock-signal" sig lock pid status up ap_uuid
   echo "== Settlement: recorded intent keeps its behavior; empty replies prove nothing =="
+  check_disabled_autoconnect
   check_late_teardown_stop
   reset_state
   setup_recovery_ap
