@@ -79,13 +79,18 @@ make_stub ip \
 make_stub systemd-run \
   'echo "systemd-run $*" >>"$CALL_LOG"' \
   '[[ "${STUB_QUEUE_RC:-0}" == 0 ]] || exit "$STUB_QUEUE_RC"' \
+  'description=""' \
+  'printf "Unit options: %s\n" "$*" >"$FIXTURE_JOBS/manager"' \
   'while [[ "${1:-}" == --* ]]; do' \
   '  case "$1" in' \
+  '    --description=*) description="${1#--description=}" ;;' \
+  '    --setenv=*) printf "Environment=%s\n" "${1#--setenv=}" >>"$FIXTURE_JOBS/manager" ;;' \
   '    --property=ExecStopPost=*) printf "%s\n" "${1#--property=ExecStopPost=}" >"$FIXTURE_JOBS/worker-stop-post" ;;' \
   '    --property=OnFailure=*) printf "%s\n" "${1#--property=OnFailure=}" >"$FIXTURE_JOBS/worker-on-failure" ;;' \
   '  esac' \
   '  shift' \
   'done' \
+  'printf "Started %s.\nExecStart=%s\n" "${description:-$*}" "$*" >>"$FIXTURE_JOBS/manager"' \
   'printf "%s\0" "$@" >"$FIXTURE_JOBS/queued-worker"'
 
 # timeout: records, then either simulates a hard timeout (STUB_TIMEOUT_RC) or execs the
@@ -239,8 +244,21 @@ called "nmcli connection add type wifi con-name ceralive-wifi" && pass "writes N
 called "con-name ceralive-wifi ifname * ssid HomeNet"  && pass "user network is not tied to a radio name" || fail "user network is not tied to a radio name"
 called "wifi-sec.psk hunter2pass"                && pass "passphrase handed to NM only (not a file)" || fail "passphrase handed to NM only"
 called "systemd-run"                             && pass "detached worker launched"     || fail "detached worker launched"
-called "ceralive-provision.sh connect ${SUBMISSION} $(<"${FIXTURE_NM}/ap-uuid")" &&
+mapfile -d '' -t queued <"${FIXTURE_JOBS}/queued-worker"
+handoff="${STATE}/${queued[2]}"
+[[ "${queued[0]}" == "${PROVISION}" && "${queued[1]}" == connect && "${#queued[@]}" == 3 &&
+   -f "${handoff}" && "$(stat -c %a "${handoff}")" == 600 &&
+   "$(<"${handoff}")" == "${SUBMISSION} $(<"${FIXTURE_NM}/ap-uuid")" ]] &&
   pass "handoff identifies both submission and setup instance" || fail "handoff identifies both submission and setup instance"
+grep -qxF 'Started CeraLive Wi-Fi setup.' "${FIXTURE_JOBS}/manager" &&
+  pass "fixed manager description" || fail "fixed manager description"
+printf '%s\n' 69303e4c-1f04-4bfb-9355-fc3817aad90c >"${CERALIVE_UUID_FILE}"
+STUB_QUEUE_RC=1 recovery_post >/dev/null
+receipts=("${STATE}"/handoff.*)
+[[ "${#receipts[@]}" == 1 && "${receipts[0]}" == "${handoff}" && -f "${handoff}" ]] &&
+  pass "queue rejection preserves only the first receipt" || fail "queue rejection preserves only the first receipt"
+run_worker_stop_post >/dev/null && [[ ! -e "${handoff}" && ! -e "${FIXTURE_NM}/${SUBMISSION}" ]] &&
+  pass "hook removes unstarted submission and handoff" || fail "hook removes unstarted submission and handoff"
 SETTLE_UNIT="$(unit_setting ceralive-provision.service OnFailure)"
 [[ -n "${SETTLE_UNIT}" && "$(cat "${FIXTURE_JOBS}/worker-on-failure" 2>/dev/null)" == "${SETTLE_UNIT}" ]] &&
   called "--property=OnFailureJobMode=fail" &&
@@ -380,7 +398,7 @@ for outcome in success failure lost timeout absent different switched; do
   fi
   # The socket response intentionally names the target once in the heading.
   printf '%s\n' "${OUT/Connecting to "${ssid}"/}" >"${SANDBOX}/response"
-  for sink in "${NM_LOG}" "${SANDBOX}"/worker-{out,err,journal} "${SANDBOX}/response"; do
+  for sink in "${NM_LOG}" "${SANDBOX}"/worker-{out,err,journal} "${SANDBOX}/response" "${FIXTURE_JOBS}/manager"; do
     grep -qF -e "${ssid}" -e "${psk}" -e 'CeraLive-Setup-f00d' -e 'ceralive-setup' \
       -e "${SUBMISSION}" -e "${ap_uuid}" -e "${SAME_NAME_STATION}" -e OtherNetwork "${sink}"
     [[ $? == 1 ]] && pass "private ${sink##*/} (${outcome})" || fail "private ${sink##*/} (${outcome})"

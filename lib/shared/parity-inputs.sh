@@ -99,14 +99,19 @@ parity_probe_input() {
 }
 
 parity_read_inventory() {
-  local destination="$1"
+  local destination="$1" restore=0 rc=0
   shift
-  local fd producer read_status=0
-  exec {fd}< <("$@") || return 1
-  producer=$!
-  mapfile -d '' -t "${destination}" <&"${fd}" || read_status=$?
-  exec {fd}<&-
-  wait "${producer}" && (( read_status == 0 ))
+  # A fast process substitution can be reaped before Bash registers it for
+  # wait. Use a foreground pipeline and keep mapfile in this shell. LIVE's
+  # bash -s does not inherit the caller's pipefail setting.
+  local -
+  set +m
+  set -o pipefail
+  shopt -q lastpipe || restore=1
+  shopt -s lastpipe
+  "$@" | mapfile -d '' -t "${destination}" || rc=$?
+  if (( restore )); then shopt -u lastpipe; fi
+  return "${rc}"
 }
 
 # Both direct and LIVE use this inventory, including content inputs selected

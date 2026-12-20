@@ -19,7 +19,7 @@
 #   POST /           → validate ssid/passphrase, add an in-memory NM profile via nmcli
 #                      (the scripts never write credentials to a file),
 #                      answer with a "connecting…" page, then trigger the DETACHED
-#                      handoff worker `ceralive-provision connect <uuid>` via systemd-run
+#                      handoff worker `ceralive-provision connect <receipt>` via systemd-run
 #                      (it must outlive THIS per-connection service, which dies when the
 #                      AP — and thus this socket — is torn down).
 #
@@ -311,14 +311,24 @@ write_user_profile() {
 # per-connection service (and the AP) being torn down. RuntimeMaxSec caps the worker;
 # its post-stop hook and, on failure, the settle service close what it leaves.
 trigger_connect() {
-  "${SYSTEMD_RUN}" --no-block --collect \
+  # PID 1 records unit properties, including the post-stop command. Give
+  # overlapping requests separate private receipts, never UUID-bearing argv.
+  local receipt
+  receipt="$(mktemp -- "${STATE_DIR}/handoff.XXXXXXXXXX")" || return 1
+  if printf '%s %s\n' "$1" "$2" >"${receipt}" &&
+    "${SYSTEMD_RUN}" --no-block --collect \
+    --description="CeraLive Wi-Fi setup" \
     --unit=ceralive-provision-connect \
     --property=RuntimeMaxSec="${CONNECT_RUNTIME_MAX}" \
-    --property="ExecStopPost=${PROVISION_BIN} recover-worker $1" \
+    --property="ExecStopPost=${PROVISION_BIN} recover-worker ${receipt##*/}" \
     --property=OnFailure=ceralive-provision-settle.service \
     --property=OnFailureJobMode=fail \
     --setenv=CERALIVE_CONNECT_RUNTIME_MAX="${CONNECT_RUNTIME_MAX}" \
-    "${PROVISION_BIN}" connect "$1" "$2" >/dev/null 2>&1
+    "${PROVISION_BIN}" connect "${receipt##*/}" >/dev/null 2>&1; then
+    return 0
+  fi
+  rm -f -- "${receipt}"
+  return 1
 }
 
 handle_post() {

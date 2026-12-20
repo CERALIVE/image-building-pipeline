@@ -6,6 +6,20 @@ PIPELINE_DIR="$(cd "${HERE}/.." && pwd)"
 # shellcheck source=tests/lib/parity-fixture.bash
 source "${HERE}/lib/parity-fixture.bash"
 
+# Model a completed producer whose asynchronous status is already gone at
+# EOF. Drain only this isolated shell's children, not the test runner's.
+inventory_after_reap() (
+  # shellcheck source=lib/shared/parity-inputs.sh
+  source "${PIPELINE_DIR}/lib/shared/parity-inputs.sh"
+  local -a entries=()
+  mapfile() { builtin mapfile "$@" && wait; }
+  emit_paths() { printf 'first.list\0two\nlines.list\0'; return "$1"; }
+  parity_read_inventory entries emit_paths "$1" || return 1
+  [[ "${#entries[@]}" == 2 && "${entries[0]}" == first.list && "${entries[1]}" == $'two\nlines.list' ]]
+)
+expect 'complete inventory survives child reaping' 0 '' inventory_after_reap 0
+expect 'partial inventory still fails after child reaping' 1 '' inventory_after_reap 23
+
 prepare_parity_smoke_fixture
 write_legacy 'Type=wlan'
 mv -- "${legacy}" "${WORK}/legacy-fallback"

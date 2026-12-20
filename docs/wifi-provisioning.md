@@ -181,9 +181,13 @@ request:
    output streams from `nmcli` so the HTTP status line comes first and raw
    diagnostics stay out of the journal. If saving fails, the portal logs the
    operation and exit code, shows the retry form and starts no handoff.
-2. It answers the browser, then fires a detached worker in its own transient unit:
-   `systemd-run --no-block --collect --unit=ceralive-provision-connect
-   --property=RuntimeMaxSec=120 ceralive-provision connect <submission-uuid> <ap-uuid>`. The transient
+2. It answers the browser, then writes the submission and AP UUIDs to a unique
+   `0600` receipt in the `0700` provisioning directory. The transient unit
+   `ceralive-provision-connect` has a fixed description, `CeraLive Wi-Fi setup`,
+   and a 120-second runtime limit. Only the random receipt basename goes to
+   `connect` and its `recover-worker` post-stop hook. The hook reads and removes
+   the receipt even if the worker was killed. If queueing fails, the handler
+   removes its own receipt instead. The transient
    unit outlives the per-connection portal service (which dies when the AP is torn down).
    An overlapping submission may get a progress page even if the fixed worker
    unit rejects it. When a failed submission is identifiable, cleanup removes
@@ -361,7 +365,8 @@ manager. It stubs `nmcli` / `ip` / `systemctl` / `systemd-run` / `timeout` and d
 real scripts through bring-up, the `GET`/`POST` page, the credential handoff, all four
 MAC6 conditions, the wrong-passphrase retry, the hard-timeout return-to-AP, and the
 out-of-band teardown verb. On both successful and failed joins it checks the
-worker's stdout, stderr and `logger` output for network names, connection UUIDs
+worker's stdout, stderr and `logger` output, plus the simulated manager's start
+message, arguments, unit properties and environment for network names, connection UUIDs
 and passwords with shell tracing inherited. It checks preserved state permissions
 on connected boots, hotspot startup and failed joins.
 It also drives the unit's configured `ExecStop` after

@@ -57,7 +57,7 @@
 # CREDENTIAL HANDOFF (the captive-portal handoff problem): the portal POST handler
 #   adds an in-memory NM profile (credentials are never written by the scripts), answers
 #   the browser with a "connecting…" page, then triggers a DETACHED worker
-#   (`ceralive-provision connect <submission-uuid> <ap-uuid>` via `systemd-run`, so it survives the
+#   (`ceralive-provision connect <receipt>` via `systemd-run`, so it survives the
 #   per-connection portal service being torn down). The worker drops the AP, switches
 #   the radio to client mode, and joins the target with a bounded timeout. On success it
 #   saves the profile and runs teardown. On failure it removes only the submission,
@@ -105,7 +105,6 @@ die()  { log "FATAL: $*"; exit 1; }
 NMCLI="${NMCLI:-nmcli}"
 IP_BIN="${IP_BIN:-ip}"
 SYSTEMCTL="${SYSTEMCTL:-systemctl}"
-SYSTEMD_RUN="${SYSTEMD_RUN:-systemd-run}"
 TIMEOUT_BIN="${TIMEOUT_BIN:-timeout}"   # set empty to skip the outer hard-timeout wrapper
 MACHINE_ID_FILE="${CERALIVE_MACHINE_ID_FILE:-/etc/machine-id}"
 
@@ -997,8 +996,6 @@ submission_saved() {
 connect_target() {
   local con="$1" ap_uuid="$2" iface index mac phy attempt_ssid now autoconnect active_rc=0
   local down_rc=1 submission_removed=yes
-  [[ "${con}" =~ ${UUID_RE} && "${ap_uuid}" =~ ${UUID_RE} && "${con}" != "${ap_uuid}" ]] ||
-    die "connect requires distinct submission and AP UUIDs"
   command -v "${TIMEOUT_BIN}" >/dev/null 2>&1 || return 1
   if ! now="$(uptime_seconds)"; then
     discard_submission "${con}"
@@ -1079,8 +1076,18 @@ connect_target() {
 }
 
 main() {
-  local cmd="${1:-start}"
+  local cmd="${1:-start}" receipt submission ap_uuid
   secure_portal_state || die "could not secure setup state"
+  # ExecStopPost needs the same receipt even if connect dies before taking
+  # the session lock. Only that hook consumes it.
+  if [[ "${cmd}" == @(connect|recover-worker) ]]; then
+    [[ "${2:-}" =~ ^handoff\.[a-zA-Z0-9]{10}$ ]] || exit 1
+    receipt="${STATE_DIR}/$2"
+    [[ -f "${receipt}" && ! -L "${receipt}" ]] || exit 1
+    IFS=' ' read -r submission ap_uuid <"${receipt}" || exit 1
+    [[ "${submission}" =~ ${UUID_RE} && "${ap_uuid}" =~ ${UUID_RE} && "${submission}" != "${ap_uuid}" ]] ||
+      die "connect requires distinct submission and AP UUIDs"
+  fi
   case "${cmd}" in
     service-stop) stop_ap unit-stop; exit "$?" ;;
     shutdown|stop|teardown) stop_ap "${cmd}"; exit "$?" ;;
@@ -1093,13 +1100,14 @@ main() {
     # Post-stop hook of the credential worker. Even a worker that never took
     # the lock leaves no unsaved submission behind.
     recover-worker)
-      discard_submission "${2:-}" || true
+      rm -f -- "${receipt}" || exit 1
+      discard_submission "${submission}" || true
       lock_session && settle_session && exit 0
       queue_settle; exit "$?" ;;
     settle) lock_session && settle_session; exit "$?" ;;
-    connect)  connect_target "${2:-}" "${3:-}"; exit "$?" ;;
+    connect)  connect_target "${submission}" "${ap_uuid}"; exit "$?" ;;
     start)    ;;
-    *)        die "unknown command: ${cmd} (use: start | stop | teardown | settle | connect <submission-uuid> <ap-uuid>)" ;;
+    *)        die "unknown command: ${cmd} (use: start | stop | teardown | settle | connect <receipt>)" ;;
   esac
   # A revocation that exists now predates this start; only such may be cleared.
   local seen started

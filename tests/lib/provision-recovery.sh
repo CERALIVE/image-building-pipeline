@@ -440,7 +440,7 @@ check_review_recovery() {
 }
 
 check_initial_handoff() {
-  local reading rc reply outcome file mutations prior before="${SANDBOX}/before-handoff"
+  local reading rc reply outcome file mutations prior before
   local -a ap_state
   echo "== Initial handoff: resolve AP identity before touching setup =="
   for reading in uuid mode iface partial-mode wrong-iface; do
@@ -449,7 +449,8 @@ check_initial_handoff() {
     printf 'sae\nwlan0\n' >"${FIXTURE_NM}/${SAVED_WPA3}"
     printf 'ssid=PriorNet\nreason=auth_or_timeout\n' >"$(state_file last-error)"
     recovery_post >/dev/null
-    mkdir -p "${before}"
+    before="${SANDBOX}/before-handoff-${reading}"
+    mkdir "${before}"
     ap_state=("${STATE}" "${DNSDIR}" "$(dirname "${DROPIN}")")
     cp -Rp "${ap_state[@]}" "${FIXTURE_NM}"/ap-{active,profile,uuid} \
       "${FIXTURE_NM}/${SAVED_WPA3}" "${before}/"
