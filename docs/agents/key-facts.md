@@ -3765,8 +3765,9 @@ apt package update on the BOOTED slot (the software-update path CeraUI's
 `system.startUpdate()` drives) leaves the OTHER slot silently stale — and if
 that stale slot is ever activated (rollback, a bench A/B flip, an operator
 mistake), it boots an old, unpatched image. `check` prints every gate INPUT as
-JSON and takes no lock; `run` takes `/run/lock/ceralive-update.lock` then
-`/var/lib/dpkg/lock-frontend` (both `flock -n`, in that order, held for the
+JSON and takes no lock; `run` takes `/run/lock/ceralive-update.lock`, then
+`/var/lib/dpkg/lock-frontend`, then `/run/lock/ceralive-rauc-activate.lock`
+(all nonblocking, in that order, held for the
 whole operation) and refuses (exit 75, named reason) on the first of six gates
 to fail: `/run/ceralive/partlabel-guard.failed` present, `dpkg --audit`
 non-empty, RAUC `Operation` != idle (`busctl get-property … Installer
@@ -3775,6 +3776,8 @@ pending OTA must never be silently overwritten), `rauc-hawkbit-updater.service`
 active, or `healthy-state.json` (todo 27) not matching the current boot_id +
 dpkg status sha256 + build_id — the G3 lagged-mirror gate: only a state that has
 already survived a reboot and the boot healthcheck may ever be mirrored.
+The receipt must identify the booted slot. If a booted overlay exists it must
+carry a complete, consistent confirmed identity before the mirror revokes OTHER.
 
 The OTHER slot's device and name are resolved from `rauc status --detailed
 --output-format=json`, never a hardcoded PARTLABEL — RAUC's JSON shape nests

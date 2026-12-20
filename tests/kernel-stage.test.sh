@@ -227,18 +227,35 @@ assert_eq "a confirmed overlay wins over the stale RAUC record" 0 "$?"
 assert_eq "stale RAUC record is not recorded as the base" "$(expected_base)" "$(jq -c .base_bundle_identity "${OVERLAY}")"
 rm -f "${OVERLAY_A}"
 
-for overlay_case in unconfirmed malformed short-hash; do
+for overlay_case in unconfirmed malformed short-hash mismatched-release; do
   stage_fixture_reset
   case "${overlay_case}" in
     unconfirmed) booted_overlay pending ;;
     malformed) printf '{not json' >"${OVERLAY_A}" ;;
     short-hash) booted_overlay confirmed abc ;;
+    mismatched-release)
+      real_selector set-state B bad
+      booted_overlay confirmed
+      sed -i 's/7.2.0-ceralive2/7.3.0-ceralive2/' "${OVERLAY_A}" ;;
   esac
   run_refused kernel_identity_mismatch
+  if [[ "${overlay_case}" == mismatched-release ]]; then
+    assert_eq "contradictory booted identity never grants OTHER" A "$(real_selector get-order)"
+  fi
   [[ ! -e "${STATE}" && ! -s "${FIXTURE}/mounts" ]] \
     && ok "${overlay_case} booted overlay: no mutation" || bad "${overlay_case} booted overlay: mutated"
   rm -f "${OVERLAY_A}"
 done
+
+stage_fixture_reset
+printf '{' >"${STATE}"
+sed -i 's/7.2.0-ceralive1/7.3.0-ceralive1/' "${OVERLAY}"
+cp "${OVERLAY}" "${WORK}/contradictory"
+stage_recover >"${WORK}/out" 2>&1
+assert_eq "contradictory rollback identity: refuses unreadable journal" 75 "$?"
+assert_eq "contradictory rollback identity cannot vouch for B" A "$(real_selector get-order)"
+cmp -s "${WORK}/contradictory" "${OVERLAY}" && [[ "$(<"${STATE}")" == '{' ]] \
+  && ok "recovery retains contradictory records" || bad "recovery replaced contradictory records"
 
 for state in staged armed activating activated; do
   stage_fixture_reset
@@ -907,6 +924,14 @@ for damaged in kernel-state slot-overlay-B kernel-quarantine; do
   diff -qr "${WORK}/before-${damaged}" "${FIXTURE}/state" >/dev/null \
     && ok "${damaged} NUL: evidence unchanged, no activation marker" || bad "${damaged} NUL: records changed"
 done
+
+stage_fixture_reset
+FAIL_TOOL=changed-journal stage_run >"${WORK}/out" 2>&1
+assert_eq "changed journal: stage refuses stale commit" 75 "$?"
+assert_contains "changed journal: settlement diagnostic" "${WORK}/out" state_settlement_failed
+cmp -s "${FIXTURE}/replacement" "${STATE}" && [[ -f "${INTENT}" && "$(listing)" == unlisted ]] \
+  && ok "changed journal: neither commit nor abort overwrites the replacement" \
+  || bad "changed journal: lost replacement or intent, or granted OTHER"
 
 for fault in nul-readback truncated-readback; do
   stage_fixture_reset

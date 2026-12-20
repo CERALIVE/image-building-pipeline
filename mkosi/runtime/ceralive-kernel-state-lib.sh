@@ -44,6 +44,43 @@ kernel_utc_timestamp_valid() {
     date -u -d "$1" +%s >/dev/null 2>&1
 }
 
+# Schema 1. Use the same predicates for command input, RAUC observations,
+# persisted records and the identities read back after a write.
+kernel_states='staging staged armed activating activated succeeded rolled_back failed'
+kernel_state_valid() { [[ "$1" =~ ^[a-z_]+$ && " ${kernel_states} " == *" $1 "* ]]; }
+kernel_slot_valid() { [[ "$1" == A || "$1" == B ]]; }
+kernel_rootfs_valid() { [[ "$1" =~ ^rootfs[.][0-9]+$ ]]; }
+kernel_digest_valid() { [[ "$1" =~ ^[a-f0-9]{64}$ ]]; }
+kernel_build_valid() { [[ "$1" =~ ^[a-zA-Z0-9._:+-]+$ ]]; }
+kernel_identity_keys='package version deb_sha256'
+kernel_identity_valid() {
+  local package="$1" version="$2" digest="$3"
+  [[ "${version}" =~ ^[0-9]+[.][0-9]+[.][0-9]+-ceralive[1-9][0-9]*$ &&
+     "${package}" == "linux-image-${version%%-ceralive*}-ceralive-rk3588" ]] &&
+    kernel_digest_valid "${digest}"
+}
+
+kernel_base_valid() {
+  kernel_rootfs_valid "$1" && kernel_digest_valid "$2" && kernel_digest_valid "$3" &&
+    kernel_utc_timestamp_valid "$4" && [[ "$5" =~ ^[1-9][0-9]{0,14}$ ]]
+}
+
+kernel_health_valid() {
+  kernel_uuid_valid "$1" && { kernel_slot_valid "$2" || kernel_rootfs_valid "$2"; } &&
+    kernel_build_valid "$3" && kernel_digest_valid "$4" && kernel_utc_timestamp_valid "$5"
+}
+
+kernel_decode_health() {
+  local key keys='boot_id slot build_id dpkg_status_sha256 recorded_at'
+  local -n receipt="$2"
+  kernel_json_read_object "$1" "$2" "${keys}" || return 1
+  for key in ${keys}; do
+    receipt[${key}]="$(kernel_json_unquote "${receipt[${key}]:-}")" || return 1
+  done
+  kernel_health_valid "${receipt[boot_id]}" "${receipt[slot]}" "${receipt[build_id]}" \
+    "${receipt[dpkg_status_sha256]}" "${receipt[recorded_at]}"
+}
+
 # Adopted shared kernel reason vocabulary; journal detail is never serialized.
 kernel_reason_json() {
   case "$1" in
@@ -107,13 +144,22 @@ kernel_json_read_object() {
   done <<<"${members}"
 }
 
+# Empty snapshot means the file must still be absent.
+kernel_snapshot_matches() {
+  local current
+  if [[ -z "$2" ]]; then
+    [[ ! -e "$1" && ! -L "$1" ]]
+  else
+    kernel_read_document "$1" current && [[ "${current}" == "$2" ]]
+  fi
+}
+
 # Replace only existing top-level members of a schema-checked snapshot.
 kernel_json_edit() {
   local -A object=()
-  local current key result=''
-  # Health checks can take time. Do not replace a changed or damaged snapshot.
-  kernel_read_document "$1" current && [[ "${current}" == "$2" ]] || return 1
-  kernel_json_read_object "${current}" object "$3" || return 1
+  local key result=''
+  kernel_snapshot_matches "$1" "$2" || return 1
+  kernel_json_read_object "$2" object "$3" || return 1
   shift 3
   while (($#)); do
     [[ $# -ge 2 && -v "object[$1]" ]] || return 1
@@ -126,7 +172,7 @@ kernel_json_edit() {
   printf '{%s}' "${result}"
 }
 
-kernel_journal_keys='schema attempt package version deb_sha256 target_slot booted_slot_at_stage boot_id_at_activation state reason timestamps acknowledged'
+kernel_journal_keys="schema attempt ${kernel_identity_keys} target_slot booted_slot_at_stage boot_id_at_activation state reason timestamps acknowledged"
 kernel_overlay_keys='status attempt kernel base_bundle_identity reason'
 
 kernel_load_state() {
@@ -152,24 +198,20 @@ kernel_load_state() {
     kernel_uuid_valid "${KERNEL_ACTIVATION_BOOT}" || return 1
   fi
   kernel_uuid_valid "${KERNEL_ATTEMPT}" || return 1
-  [[ "${KERNEL_PACKAGE}" =~ ^linux-image-[0-9]+[.][0-9]+[.][0-9]+-ceralive-rk3588$ &&
-     "${KERNEL_VERSION}" =~ ^[0-9]+[.][0-9]+[.][0-9]+-ceralive[0-9]+$ &&
-     "${KERNEL_SHA}" =~ ^[a-f0-9]{64}$ &&
-     "${KERNEL_TARGET}" =~ ^[AB]$ && "${KERNEL_BOOTED}" =~ ^[AB]$ &&
-     "${KERNEL_TARGET}" != "${KERNEL_BOOTED}" ]] || return 1
-  [[ "${KERNEL_PACKAGE}" == "linux-image-${KERNEL_VERSION%%-ceralive*}-ceralive-rk3588" ]] || return 1
+  kernel_identity_valid "${KERNEL_PACKAGE}" "${KERNEL_VERSION}" "${KERNEL_SHA}" &&
+    kernel_slot_valid "${KERNEL_TARGET}" && kernel_slot_valid "${KERNEL_BOOTED}" &&
+    [[ "${KERNEL_TARGET}" != "${KERNEL_BOOTED}" ]] && kernel_state_valid "${KERNEL_STATE}" || return 1
   case "${KERNEL_STATE}" in
-    staging|staged|armed|failed) ;;
     activating|activated|succeeded|rolled_back)
       kernel_uuid_valid "${KERNEL_ACTIVATION_BOOT}" || return 1 ;;
-    *) return 1 ;;
   esac
   if [[ "${journal[reason]:-}" != null ]]; then
     value="$(kernel_json_unquote "${journal[reason]:-}")" && [[ -n "${value}" ]] &&
       kernel_reason_json "${value}" >/dev/null || return 1
   fi
   KERNEL_TIMESTAMPS="${journal[timestamps]:-}"
-  kernel_json_read_object "${KERNEL_TIMESTAMPS}" stamps 'staging staged armed activating activated succeeded rolled_back failed' || return 1
+  kernel_json_read_object "${KERNEL_TIMESTAMPS}" stamps "${kernel_states}" || return 1
+  [[ -v 'stamps[staging]' ]] || return 1
   for key in "${!stamps[@]}"; do
     value="$(kernel_json_unquote "${stamps[${key}]}")" && kernel_utc_timestamp_valid "${value}" || return 1
   done
@@ -179,8 +221,21 @@ kernel_load_state() {
   esac
 }
 
+# The activation lock covers the selector decision and journal update together.
+# Writers that also need update and dpkg locks take those first, never in reverse.
+kernel_lock_activation() {
+  exec {KERNEL_LOCK_FD}>>"${CERALIVE_ACTIVATION_LOCK:-/run/lock/ceralive-rauc-activate.lock}" &&
+    flock -w "$1" "${KERNEL_LOCK_FD}"
+}
+
 kernel_transition() {
   local next="$1" reason="${2:-}" boot="${3:-${KERNEL_ACTIVATION_BOOT}}" now record stamps
+  case "${KERNEL_STATE}:${next}" in
+    staged:armed|armed:staged|armed:activating|activating:activated|activating:armed|\
+    activating:succeeded|activated:succeeded|activating:rolled_back|activated:rolled_back|\
+    staging:staged|staging:failed|staged:failed|armed:failed) ;;
+    *) printf 'unexpected kernel transition: %s -> %s\n' "${KERNEL_STATE}" "${next}" >&2; return 1 ;;
+  esac
   reason="$(kernel_reason_json "${reason}")" || return 1
   now="$(date -u +%Y-%m-%dT%H:%M:%SZ)" || return 1
   stamps="${KERNEL_TIMESTAMPS}"
@@ -222,17 +277,14 @@ kernel_load_overlay() {
     reason="$(kernel_json_unquote "${overlay[reason]}")" && [[ "${reason}" =~ ^[a-z][a-z0-9_]*$ ]] || return 1
   fi
   kernel_json_read_object "${overlay[base_bundle_identity]:-}" base 'slot bundleHash checksum installedAt installedCount' &&
-    kernel_json_read_object "${overlay[kernel]:-}" kernel 'package version deb_sha256' || return 1
+    kernel_json_read_object "${overlay[kernel]:-}" kernel "${kernel_identity_keys}" || return 1
   for key in slot bundleHash checksum installedAt; do
     base[${key}]="$(kernel_json_unquote "${base[${key}]:-}")" || return 1
   done
-  [[ "${base[slot]}" =~ ^rootfs[.][0-9]+$ &&
-     "${base[bundleHash]}" =~ ^[a-f0-9]{64}$ && "${base[checksum]}" =~ ^[a-f0-9]{64}$ &&
-     "${base[installedCount]:-}" =~ ^[1-9][0-9]*$ ]] &&
-    kernel_utc_timestamp_valid "${base[installedAt]}" || return 1
-  [[ "$(kernel_json_unquote "${kernel[package]:-}")" =~ ^linux-image-[0-9]+[.][0-9]+[.][0-9]+-ceralive-rk3588$ &&
-     "$(kernel_json_unquote "${kernel[version]:-}")" =~ ^[0-9]+[.][0-9]+[.][0-9]+-ceralive[1-9][0-9]*$ &&
-     "$(kernel_json_unquote "${kernel[deb_sha256]:-}")" =~ ^[a-f0-9]{64}$ ]] || return 1
+  kernel_base_valid "${base[slot]}" "${base[bundleHash]}" "${base[checksum]}" \
+    "${base[installedAt]}" "${base[installedCount]:-}" || return 1
+  kernel_identity_valid "$(kernel_json_unquote "${kernel[package]:-}")" \
+    "$(kernel_json_unquote "${kernel[version]:-}")" "$(kernel_json_unquote "${kernel[deb_sha256]:-}")" || return 1
   KERNEL_OVERLAY_RECORD="${record}" KERNEL_OVERLAY_KERNEL="${overlay[kernel]}"
 }
 
@@ -263,13 +315,11 @@ kernel_load_quarantine() {
   while [[ -n "${rest}" ]]; do
     [[ "${rest}" =~ ${element} ]] || return 1
     item="${BASH_REMATCH[1]}" rest="${BASH_REMATCH[3]}"
-    kernel_json_read_object "${item}" identity 'package version deb_sha256' || return 1
+    kernel_json_read_object "${item}" identity "${kernel_identity_keys}" || return 1
     package="$(kernel_json_unquote "${identity[package]:-}")" &&
       version="$(kernel_json_unquote "${identity[version]:-}")" &&
       sha="$(kernel_json_unquote "${identity[deb_sha256]:-}")" || return 1
-    [[ "${version}" =~ ^[0-9]+[.][0-9]+[.][0-9]+-ceralive[0-9]+$ &&
-       "${package}" == "linux-image-${version%%-ceralive*}-ceralive-rk3588" &&
-       "${sha}" =~ ^[a-f0-9]{64}$ ]] || return 1
+    kernel_identity_valid "${package}" "${version}" "${sha}" || return 1
     KERNEL_QUARANTINE+="${KERNEL_QUARANTINE:+,}{\"package\":\"${package}\",\"version\":\"${version}\",\"deb_sha256\":\"${sha}\"}"
   done
 }
@@ -313,11 +363,15 @@ kernel_reconcile_boot() {
     staged|armed|activating|activated)
       overlay="$(dirname "${KERNEL_STATE_FILE}")/slot-overlay-${KERNEL_TARGET}.json"
       kernel_overlay_matches "${overlay}" pending || return 1
-      [[ "${KERNEL_STATE}" == activating || "${KERNEL_STATE}" == activated ]] || return 0 ;;
+      if [[ "${KERNEL_STATE}" == staged || "${KERNEL_STATE}" == armed ]]; then
+        # The target was never authorized to boot in either state.
+        [[ "${slot}" == "${KERNEL_BOOTED}" ]]
+        return $?
+      fi ;;
     *) return 0 ;;
   esac
   primary="$("${BOOT_STATE_BIN:-ceralive-boot-state}" get-primary)" || return 1
-  [[ "${primary}" =~ ^[AB]$ ]] || return 1
+  kernel_slot_valid "${primary}" || return 1
   if [[ "${slot}" == "${KERNEL_TARGET}" ]]; then
     kernel_running_identity_matches || return 1
   fi

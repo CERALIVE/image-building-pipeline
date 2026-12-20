@@ -65,6 +65,10 @@ case "$*" in
     ;;
   'status mark-active other')
     [[ "${CRASH_BOUNDARY:-}" != before-mark-active ]] || { kill -KILL "$PPID"; exit 99; }
+    if [[ "${CRASH_BOUNDARY:-}" == overlap ]]; then
+      SYSTEMCTL_BIN=true bash "$HEALTH_SCRIPT" >"$FIXTURE/inner.log" 2>&1
+      echo "inner=$? mid=$(jq -r .state "$FIXTURE/state/kernel-state.json")" >"$FIXTURE/inner"
+    fi
     printf 'mark-active B\n' >>"$FIXTURE/calls"
     "$BOOT_STATE_BIN" set-primary B ;;
   'status mark-good')
@@ -135,6 +139,7 @@ snapshot() {
   local directory="$T10_QA_DIR/$BATS_TEST_NUMBER-$1"
   mkdir -p "$directory"
   cp "$FIXTURE/state/"* "$FIXTURE/calls" "$FIXTURE/boot-state" "$directory/"
+  cp "$FIXTURE"/{boot-id,status,os-release} "$directory/"
 }
 
 assert_state() {
@@ -270,6 +275,19 @@ confirm_layout() {
 @test "indented overlay confirms and permits the next update" { confirm_layout indented; }
 @test "reordered overlay confirms and permits the next update" { confirm_layout reordered; }
 
+@test "activation and the next update agree on the installedCount limit" {
+  local file="$FIXTURE/state/slot-overlay-B.json"
+  cp "$file" "$FIXTURE/original"
+  jq '.base_bundle_identity.installedCount=1000000000000000' "$FIXTURE/original" >"$file"
+  run bash "$ACTIVATE_SCRIPT" --arm
+  echo "16-digit count: arm=$status"
+  [ "$status" -eq 1 ]
+  assert_state staged
+  [ ! -e "$FIXTURE/state/activation-armed" ]
+  jq '.base_bundle_identity.installedCount=999999999999999' "$FIXTURE/original" >"$file"
+  confirm_layout compact
+}
+
 @test "disarm preserves staged overlay and allows a later rearm" {
   bash "$ACTIVATE_SCRIPT" --arm
   run bash "$ACTIVATE_SCRIPT" --disarm
@@ -297,6 +315,17 @@ confirm_layout() {
   assert_state staged
   [ ! -s "$FIXTURE/calls" ]
   [ "$("$BOOT_STATE_BIN" get-primary)" = A ]
+}
+
+@test "a stale arm marker cannot move a staged journal directly to activating" {
+  touch "$FIXTURE/state/activation-armed"
+  cp "$FIXTURE/state/kernel-state.json" "$FIXTURE/before"
+  run bash "$ACTIVATE_SCRIPT" --now
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"expected armed kernel state"* ]]
+  cmp "$FIXTURE/before" "$FIXTURE/state/kernel-state.json"
+  [ ! -s "$FIXTURE/calls" ]
+  [ -f "$FIXTURE/state/activation-armed" ]
 }
 
 @test "streaming prevents both immediate and shutdown activation" {
@@ -343,6 +372,50 @@ confirm_layout() {
   sed 's/"schema":1/"schema":1,"schema":1/' "$FIXTURE/valid-state" >"$FIXTURE/state/kernel-state.json"
   run bash "$ACTIVATE_SCRIPT" --arm
   [ "$status" -ne 0 ]
+}
+
+@test "overlapping health and activation cannot rearm or confirm a mismatched target" {
+  bash "$ACTIVATE_SCRIPT" --arm
+  # The first healthcheck is paused in its service probe after reading armed.
+  # Activation pauses in RAUC before switching primary for a second healthcheck.
+  cat >"$FIXTURE/bin/probe" <<'SH'
+#!/bin/bash
+CRASH_BOUNDARY=overlap bash "$ACTIVATE_SCRIPT" --now >"$FIXTURE/activate.log" 2>&1
+echo "$?" >"$FIXTURE/activate.rc"
+SH
+  chmod +x "$FIXTURE/bin/probe"
+  run env SYSTEMCTL_BIN="$FIXTURE/bin/probe" bash "$HEALTH_SCRIPT"
+  local outer="$status" diagnostic="$output"
+  boot_target
+  run env INSTALLED_VERSION=7.2.0-ceralive9 bash "$HEALTH_SCRIPT"
+  echo "outer=$outer $(<"$FIXTURE/inner") activation=$(<"$FIXTURE/activate.rc") target=$status"
+  echo "state=$(jq -r .state "$FIXTURE/state/kernel-state.json") calls=$(<"$FIXTURE/calls")"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'kernel identity or reconciliation failed'* ]]
+  [ "$outer" -eq 1 ]
+  [[ "$diagnostic" == *'kernel state changed during health checks'* ]]
+  [ "$(<"$FIXTURE/inner")" = 'inner=1 mid=activating' ]
+  grep -Fq 'activation lock unavailable' "$FIXTURE/inner.log"
+  [ "$(<"$FIXTURE/activate.rc")" = 0 ]
+  [ "$(<"$FIXTURE/calls")" = 'mark-active B' ]
+  [ ! -e "$CERALIVE_HEALTHY_STATE_FILE" ]
+  assert_state activated
+  jq -e '.status=="pending"' "$FIXTURE/state/slot-overlay-B.json"
+  bash "$HEALTH_SCRIPT"
+  assert_state succeeded
+  next_stage
+}
+
+@test "unexpected armed target cannot bypass kernel verification" {
+  bash "$ACTIVATE_SCRIPT" --arm
+  "$BOOT_STATE_BIN" set-primary B
+  boot_target
+  run env INSTALLED_VERSION=7.2.0-ceralive9 bash "$HEALTH_SCRIPT"
+  echo "armed target: health=$status calls=$(<"$FIXTURE/calls")"
+  [ "$status" -eq 1 ]
+  [ ! -s "$FIXTURE/calls" ]
+  [ ! -e "$CERALIVE_HEALTHY_STATE_FILE" ]
+  assert_state armed
 }
 
 @test "crash before mark active returns activating to armed on the same boot" {

@@ -21,6 +21,7 @@ stage_fixture_init() {
   export CERALIVE_SLOT_SYNC_EXCLUDE="${REPO}/mkosi/runtime/ceralive-slot-sync.exclude"
   export CERALIVE_UPDATE_STATE_DIR="${FIXTURE}/state"
   export CERALIVE_UPDATE_LOCK_PATH="${FIXTURE}/update.lock"
+  export CERALIVE_ACTIVATION_LOCK="${FIXTURE}/activation.lock"
   export CERALIVE_DPKG_LOCK_FRONTEND="${FIXTURE}/dpkg.lock"
   export CERALIVE_PARTLABEL_DIR="${FIXTURE}/by-partlabel"
   export CERALIVE_PARTLABEL_FAILURE="${FIXTURE}/partlabel-failed"
@@ -104,7 +105,7 @@ stage_fixture_reset() {
   real_selector init >/dev/null
   printf 'original booted dpkg status\n' >"${CERALIVE_DPKG_STATUS_FILE}"
   printf 'BUILD_ID="fixture-build"\n' >"${CERALIVE_OS_RELEASE_FILE}"
-  printf 'fixture-boot\n' >"${CERALIVE_HEALTHCHECK_BOOT_ID_FILE}"
+  printf '00000000-0000-4000-8000-000000000001\n' >"${CERALIVE_HEALTHCHECK_BOOT_ID_FILE}"
   printf '{"features":["kernel-apt-stage"]}\n' >"${CERALIVE_UPDATE_CAPABILITIES}"
   cat >"${CERALIVE_BOARD_BOOT}" <<'EOF'
 {
@@ -114,8 +115,8 @@ stage_fixture_reset() {
   "kernel_package_regex": "^linux-image-[0-9]+[.][0-9]+[.][0-9]+-ceralive-rk3588$"
 }
 EOF
-  printf '{"boot_id":"fixture-boot","slot":"A","build_id":"fixture-build","dpkg_status_sha256":"%s"}\n' \
-    "$(sha256sum "${CERALIVE_DPKG_STATUS_FILE}" | cut -d' ' -f1)" >"${CERALIVE_HEALTHY_STATE_FILE}"
+  printf '{"boot_id":"%s","slot":"A","build_id":"fixture-build","dpkg_status_sha256":"%s","recorded_at":"2026-10-01T00:00:00Z"}\n' \
+    "$(<"${CERALIVE_HEALTHCHECK_BOOT_ID_FILE}")" "$(sha256sum "${CERALIVE_DPKG_STATUS_FILE}" | cut -d' ' -f1)" >"${CERALIVE_HEALTHY_STATE_FILE}"
   cat >"${FIXTURE}/rauc.json" <<EOF
 {"booted":"A","boot_primary":"rootfs.0","slots":[{"rootfs.0":{"class":"rootfs","device":"${FIXTURE}/by-partlabel/rootfs_a","bootname":"A","state":"booted","boot_status":"good","bundle":{"version":"2026.10.99"},"slot_status":{"bundle":{"hash":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"checksum":{"sha256":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},"installed":{"timestamp":"2026-10-01T00:00:00Z","count":3},"activated":{"timestamp":"2026-10-01T00:00:05Z","count":3}}}},{"rootfs.1":{"class":"rootfs","device":"${FIXTURE}/by-partlabel/rootfs_b","bootname":"B","state":"inactive","boot_status":"good","slot_status":{"bundle":{"hash":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"},"checksum":{"sha256":"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"},"installed":{"timestamp":"2026-09-01T00:00:00Z","count":2},"activated":{"timestamp":"2026-09-01T00:00:05Z","count":2}}}}]}
 EOF

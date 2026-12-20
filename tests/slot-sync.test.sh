@@ -297,6 +297,7 @@ export SYNC_BIN="${WORK}/bin/sync"
 export SHA256SUM_BIN="sha256sum"
 
 export CERALIVE_UPDATE_LOCK_PATH="${WORK}/run/lock/ceralive-update.lock"
+export CERALIVE_ACTIVATION_LOCK="${WORK}/run/lock/activation.lock"
 export CERALIVE_DPKG_LOCK_FRONTEND="${WORK}/run/lock/dpkg-lock-frontend"
 export CERALIVE_PARTLABEL_FAILURE="${WORK}/run/partlabel-guard.failed"
 export CERALIVE_SLOT_SYNC_DATA_ROOT="${WORK}/data"
@@ -318,11 +319,11 @@ export CERALIVE_OS_RELEASE_VERSION_FILE="${WORK}/os-release-version"
 export RAUC_JSON_FIXTURE="${WORK}/rauc-status.json"
 
 mkdir -p "${WORK}/srcroot"
-printf '00000000-0000-0000-0000-00000000dead\n' >"${WORK}/boot-id"
+printf '00000000-0000-4000-8000-00000000dead\n' >"${WORK}/boot-id"
 printf 'a dpkg status db\n' >"${WORK}/dpkg-status"
 printf 'BUILD_ID="2026.9.99"\n' >"${WORK}/os-release"
 
-BOOT_ID="00000000-0000-0000-0000-00000000dead"
+BOOT_ID="$(<"${WORK}/boot-id")"
 BUILD_ID="2026.9.99"
 DPKG_SHA="$(sha256sum "${WORK}/dpkg-status" | awk '{print $1}')"
 
@@ -981,6 +982,20 @@ out="$(run_run 2>&1)"; rc=$?
 assert_eq "damaged booted overlay aborts mirror" 1 "${rc}"
 [[ "${out}" == *"invalid booted kernel overlay"* ]] && ! grep -Fq 'mark-good' "${RAUC_CALLS}" \
   && ok 'damaged identity never certifies OTHER' || bad "damaged identity mirror: ${out}"
+reset_happy_fixtures
+"${BOOT_STATE_BIN}" set-state B bad
+jq '.status="confirmed" | .kernel.version="7.3.0-ceralive2"' \
+  "${ROOT}/tests/fixtures/kernel-stage-contract/pending-overlay.json" >"${CERALIVE_UPDATE_STATE_DIR}/slot-overlay-A.json"
+cp "${CERALIVE_UPDATE_STATE_DIR}/slot-overlay-B.json" "${WORK}/before-identity"
+out="$(run_check)"
+jq -e '.would_refuse and .refuse_reason=="invalid booted kernel overlay"' <<<"${out}" >/dev/null \
+  && ok "check rejects package/version disagreement" || bad "contradictory check: ${out}"
+out="$(run_run 2>&1)"; rc=$?
+assert_eq "contradictory mirror source refuses before writing" 1 "${rc}"
+[[ "$("${BOOT_STATE_BIN}" get-order)" == A && ! -e "${CERALIVE_SYNC_RECEIPT_FILE}" &&
+   ! -s "${E2FSCK_CALLS}" && ! -s "${RSYNC_CALLS}" ]] &&
+  cmp -s "${WORK}/before-identity" "${CERALIVE_UPDATE_STATE_DIR}/slot-overlay-B.json" \
+  && ok "contradictory source leaves B unlisted and untouched" || bad "contradictory identity changed OTHER"
 rm "${CERALIVE_UPDATE_STATE_DIR}"/slot-overlay-{A,B}.json
 
 # Both writers use the same connectivity admission; exercise their actual
@@ -1188,17 +1203,26 @@ rc=$?
 cat "${WORK}/kernel-network.out"
 assert_eq "IS-13 kernel-stage network matrix" 0 "${rc}"
 
-for receipt in nested duplicate; do
+for receipt in nested duplicate vt ff; do
   reset_happy_fixtures
   case "${receipt}" in
     nested) jq '{unexpected: .}' "${CERALIVE_HEALTHY_STATE_FILE}" >"${WORK}/bad-health" ;;
     duplicate)
       record="$(<"${CERALIVE_HEALTHY_STATE_FILE}")"
       printf '%s,"boot_id":"contradictory-boot"}\n' "${record%\}}" >"${WORK}/bad-health" ;;
+    vt|ff)
+      "${BOOT_STATE_BIN}" set-state B bad
+      head -c -1 "${CERALIVE_HEALTHY_STATE_FILE}" >"${WORK}/bad-health"
+      if [[ "${receipt}" == vt ]]; then printf '\v'; else printf '\f'; fi >>"${WORK}/bad-health" ;;
   esac
   cp "${WORK}/bad-health" "${CERALIVE_HEALTHY_STATE_FILE}"
+  cp "${CERALIVE_BOOT_STATE_FILE}" "${WORK}/receipt-order"
+  out="$(run_check)"
+  jq -e '.would_refuse and .refuse_reason=="healthy-state-mismatch"' <<<"${out}" >/dev/null \
+    && ok "${receipt} receipt: check refuses" || bad "${receipt} receipt: check ${out}"
   out="$(run_run 2>&1)"; rc=$?
   [[ "${rc}" == 75 && "${out}" == *healthy-state-mismatch* ]] &&
+    cmp -s "${WORK}/receipt-order" "${CERALIVE_BOOT_STATE_FILE}" && [[ ! -e "${CERALIVE_SYNC_RECEIPT_FILE}" ]] &&
     ! grep -q 'mark-' "${RAUC_CALLS}" && [[ ! -s "${E2FSCK_CALLS}" && ! -s "${RSYNC_CALLS}" ]] \
     && ok "${receipt} health receipt cannot authorize a mirror" \
     || bad "${receipt} health receipt: mirror exit=${rc}: ${out}"
@@ -1385,6 +1409,7 @@ if [[ "${CERALIVE_RUN_REAL_SLOT_SYNC_CONTRACT:-}" != skip ]] && real_slot_sync_a
       SHA256SUM_BIN=sha256sum \
       RAUC_JSON_FIXTURE="${RAUC_JSON_FIXTURE}" \
       CERALIVE_UPDATE_LOCK_PATH="${CERALIVE_UPDATE_LOCK_PATH}" \
+      CERALIVE_ACTIVATION_LOCK="${CERALIVE_ACTIVATION_LOCK}" \
       CERALIVE_DPKG_LOCK_FRONTEND="${CERALIVE_DPKG_LOCK_FRONTEND}" \
       CERALIVE_PARTLABEL_FAILURE="${CERALIVE_PARTLABEL_FAILURE}" \
       CERALIVE_SLOT_SYNC_DATA_ROOT="${CERALIVE_SLOT_SYNC_DATA_ROOT}" \

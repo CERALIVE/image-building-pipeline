@@ -56,11 +56,12 @@
 # After mark-bad, the record's order must no longer list OTHER before anything
 # writes it: `bad` alone can mean an exhausted slot the selector still boots.
 #
-# LOCK ORDER (run only, both `flock -n`, both held for the whole operation):
+# LOCK ORDER (run only, nonblocking, held for the whole operation):
 #   1. /run/lock/ceralive-update.lock  — the SAME lock /usr/local/bin/ceralive-
 #      update takes, so a local mirror and a real bundle install can never race.
 #   2. /var/lib/dpkg/lock-frontend      — so a concurrent apt/dpkg transaction on
 #      the booted slot cannot mutate package state mid-mirror.
+#   3. /run/lock/ceralive-rauc-activate.lock protects selector and overlay changes.
 #
 # THE NON-RECURSIVE BIND MOUNT (why `mount --bind`, never `--rbind`): the FAT
 # `/boot` partition is mounted OVER an ext4 `/boot` directory that also exists
@@ -427,6 +428,19 @@ current_build_id() {
   printf '%s' "${id}"
 }
 
+# Reject an unusable mirror source before revoking or writing OTHER.
+gate_mirror_source() {
+  local booted="$1" source="${UPDATE_STATE_DIR}/slot-overlay-$1.json"
+  REFUSE_REASON="healthy-state-mismatch"
+  if [[ "${HEALTHY_SLOT}" != "${booted}" ]]; then
+    kernel_rootfs_valid "${HEALTHY_SLOT}" &&
+      [[ "$(json_field "$(json_slot_object "$(rauc_status_json)" "${HEALTHY_SLOT}")" state)" == booted ]] || return 1
+  fi
+  REFUSE_REASON="invalid booted kernel overlay"
+  kernel_slot_valid "${booted}" || return 1
+  [[ ! -e "${source}" && ! -L "${source}" ]] || kernel_overlay_valid "${source}" confirmed
+}
+
 gate_healthy_state() {
   HEALTHY_STATE_BOOT_MATCH=0
   HEALTHY_STATE_SHA_MATCH=0
@@ -439,6 +453,7 @@ gate_healthy_state() {
   local -A health=()
   REFUSE_REASON="healthy-state-mismatch"
   read_healthy_state "${HEALTHY_STATE_FILE}" health || return 1
+  HEALTHY_SLOT="${health[slot]}"
   cur_boot="$(current_boot_id)"
   cur_sha="$(current_dpkg_status_sha256)"
   cur_build="$(current_build_id)"
@@ -617,7 +632,8 @@ cmd_check() {
   fi
 
   gate_hawkbit_idle || { hawkbit_bad=1; [[ -z "${first_reason}" ]] && first_reason="${REFUSE_REASON}"; }
-  gate_healthy_state || { healthy_bad=1; [[ -z "${first_reason}" ]] && first_reason="${REFUSE_REASON}"; }
+  gate_healthy_state && gate_mirror_source "$(json_field "$(booted_rootfs_slot_object)" bootname)" ||
+    { healthy_bad=1; [[ -z "${first_reason}" ]] && first_reason="${REFUSE_REASON}"; }
   # Folded into would_refuse/refuse_reason only: the JSON keys stay as published.
   gate_network || { admission_bad=1; [[ -z "${first_reason}" ]] && first_reason="${REFUSE_REASON}"; }
   native_grub_backend || gate_selector "$(json_field "$(booted_rootfs_slot_object)" bootname)" \
@@ -669,7 +685,8 @@ cmd_run() {
     refuse_exit
   fi
 
-  log "locks acquired (${LOCK_UPDATE}, ${LOCK_DPKG_FRONTEND}) — evaluating gates"
+  kernel_lock_activation 0 || { REFUSE_REASON=activation-lock-busy; refuse_exit; }
+  log "update, dpkg and activation locks acquired; evaluating gates"
 
   gate_partlabel_guard || refuse_exit
   gate_dpkg_audit || refuse_exit
@@ -681,6 +698,7 @@ cmd_run() {
   gate_network || refuse_exit
   local booted_name other_name grub=0
   booted_name="$(json_field "$(booted_rootfs_slot_object)" bootname)"
+  gate_mirror_source "${booted_name}" || die "${REFUSE_REASON}"
   other_name="$(json_field "${OTHER_SLOT_OBJECT}" bootname)"
   if native_grub_backend; then grub=1; else gate_selector "${booted_name}" || refuse_exit; fi
 
@@ -776,7 +794,7 @@ mirror_slot_overlay() {
   local booted other source target
   booted="$(json_field "$(booted_rootfs_slot_object)" bootname)"
   other="$(json_field "${OTHER_SLOT_OBJECT}" bootname)"
-  [[ "${booted}" =~ ^[AB]$ && "${other}" =~ ^[AB]$ && "${booted}" != "${other}" ]] \
+  kernel_slot_valid "${booted}" && kernel_slot_valid "${other}" && [[ "${booted}" != "${other}" ]] \
     || die "overlay slot identity invalid"
   source="${UPDATE_STATE_DIR}/slot-overlay-${booted}.json"
   target="${UPDATE_STATE_DIR}/slot-overlay-${other}.json"

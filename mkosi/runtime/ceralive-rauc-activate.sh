@@ -4,7 +4,6 @@ set -uo pipefail
 STATE_DIR="${CERALIVE_ACTIVATION_STATE_DIR:-${CERALIVE_UPDATE_STATE_DIR:-/data/ceralive/update-state}}"
 ARMED="${STATE_DIR}/activation-armed"
 STREAMING="${CERALIVE_STREAMING_MARKER:-/run/ceralive/streaming}"
-LOCK="${CERALIVE_ACTIVATION_LOCK:-/run/lock/ceralive-rauc-activate.lock}"
 
 log() { printf 'ceralive-rauc-activate: %s\n' "$*" >&2; }
 die() { log "ERROR: $*"; exit 1; }
@@ -19,8 +18,7 @@ action="${1:---stop}"
 case "$action" in --arm|--disarm|--now|--stop) ;; *) die "invalid action: $action" ;; esac
 [[ $(id -u) -eq 0 ]] || die 'root is required (use systemctl start ceralive-rauc-arm@<action>.service)'
 
-exec {lock_fd}>"$LOCK" || die 'cannot open activation lock'
-flock -w 10 "$lock_fd" || die 'cannot acquire activation lock'
+kernel_lock_activation 10 || die 'cannot acquire activation lock'
 kernel_load_state "${STATE_DIR}" || die 'invalid kernel state'
 
 if [[ "$action" == --disarm ]]; then
@@ -130,7 +128,7 @@ fi
 
 if [[ "$action" == --arm ]]; then
   install -d -m 0750 "$STATE_DIR" || die 'cannot create activation state directory'
-  if [[ "${kernel_pending}" == 1 ]]; then
+  if [[ "${KERNEL_STATE}" == staged ]]; then
     kernel_transition armed || die 'cannot persist armed kernel state'
   fi
   umask 077
@@ -141,6 +139,7 @@ fi
 [[ -f "$ARMED" ]] || die 'activation is not armed'
 [[ ! -e "$STREAMING" ]] || die 'streaming began during activation check'
 if [[ "${kernel_pending}" == 1 ]]; then
+  [[ "${KERNEL_STATE}" == armed ]] || die 'expected armed kernel state'
   boot_id="$(<"${CERALIVE_HEALTHCHECK_BOOT_ID_FILE:-/proc/sys/kernel/random/boot_id}")" \
     || die 'cannot read activation boot identity'
   kernel_uuid_valid "${boot_id}" || die 'invalid activation boot identity'

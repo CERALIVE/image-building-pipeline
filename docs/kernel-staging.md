@@ -13,7 +13,9 @@ not an APT downloader or an activation service. CeraUI launches it as:
 
 The inherited descriptor must resolve to the update lock, with a matching
 granted FLOCK WRITE row owned by the parent in `/proc/locks`. The stager never
-acquires this lock. It acquires the booted dpkg frontend flock itself and reuses
+acquires this lock. It takes the booted dpkg frontend lock and then the activation
+lock, both without waiting. A busy activation lock refuses with `activation_lock_busy`.
+The stager reuses
 slot-sync's read-only gates: its six, connectivity (`network-not-connected`: a saved
 autoconnect station Wi-Fi profile without a usable non-hotspot IPv4 default route) and
 the selector pair (`selector-not-qualified`, `selector-state-invalid`,
@@ -67,6 +69,8 @@ directory sync failed, keeps the committed, activatable record. Activation's
 the order), invalidates the overlay, records `failed`, and only then drops the
 marker. Each step waits for the previous one to be durable, so no abort shows
 `staged`. A cut leaves `staging` for the next pass to repeat.
+Both commit and abort compare the journal with the original staging snapshot.
+A changed journal is not overwritten and its intent remains available for recovery.
 
 ### `--recover` (producer contract for CeraUI)
 
@@ -137,7 +141,7 @@ root are not covered.
 Attempts are UUIDs. State slot fields and overlay filenames use bootnames `A`/`B`. Pending overlays
 retain the actual booted RAUC identity as `base_bundle_identity`:
 `slot` (the RAUC `rootfs.N` name), `bundleHash`, `checksum`, `installedAt` and
-`installedCount`. The booted slot's own confirmed overlay supplies that identity when one
+`installedCount` (1 to 999999999999999). The booted slot's own confirmed overlay supplies that identity when one
 exists, because RAUC's record describes the bytes of the last bundle install; otherwise
 RAUC's slot record does. An unconfirmed, malformed or invalid booted overlay refuses.
 Missing or invalid byte identity refuses before mutation;

@@ -3,6 +3,7 @@
 setup() {
   ROOT="$(cd "$BATS_TEST_DIRNAME/.." && pwd)"
   export CERALIVE_HEALTHCHECK_CONF="$BATS_TEST_TMPDIR/update.conf"
+  export CERALIVE_ACTIVATION_LOCK="$BATS_TEST_TMPDIR/activation.lock"
   export CERALIVE_HEALTHCHECK_MARKER="$BATS_TEST_TMPDIR/.slot-marked-good"
   export CERALIVE_HEALTHCHECK_BOOT_ID_FILE="$BATS_TEST_TMPDIR/boot_id"
   export CERALIVE_BOOT_STATE_FILE="$BATS_TEST_TMPDIR/boot_state.txt"
@@ -210,6 +211,22 @@ PY
   assert_no_match -q mark-good "$TEST_CALLS"
 }
 
+@test "vertical tab and form feed cannot authorize the same-boot fast path" {
+  bash "$ROOT/mkosi/runtime/ceralive-healthcheck.sh"
+  cp "$CERALIVE_HEALTHY_STATE_FILE" "$BATS_TEST_TMPDIR/original"
+  export TEST_SERVICE_FAIL=1
+  for byte in '\v' '\f'; do
+    : >"$TEST_CALLS"
+    head -c -1 "$BATS_TEST_TMPDIR/original" >"$CERALIVE_HEALTHY_STATE_FILE"
+    printf '%b' "$byte" >>"$CERALIVE_HEALTHY_STATE_FILE"
+    run bash "$ROOT/mkosi/runtime/ceralive-healthcheck.sh"
+    echo "receipt suffix $byte: health=$status"
+    [ "$status" -eq 1 ]
+    grep -Fxq check-service "$TEST_CALLS"
+    assert_no_match -q mark-good "$TEST_CALLS"
+  done
+}
+
 @test "failed mark-good never writes healthy state" {
   export TEST_RAUC_FAIL=1
   run bash "$ROOT/mkosi/runtime/ceralive-healthcheck.sh"
@@ -393,7 +410,7 @@ PY
   chmod +x "$CERALIVE_DATA_READY_BIN"
   run bash "$ROOT/mkosi/runtime/ceralive-healthcheck.sh"
   [ "$status" -ne 0 ]
-  ! grep -q mark-good "$TEST_CALLS"
+  assert_no_match -q mark-good "$TEST_CALLS"
   [ ! -e "$CERALIVE_HEALTHY_STATE_FILE" ]
 }
 
@@ -404,7 +421,7 @@ PY
   printf 'boot-id %s\n' "$(<"$CERALIVE_HEALTHCHECK_BOOT_ID_FILE")" > "$CERALIVE_HEALTHCHECK_MARKER"
   run bash "$ROOT/mkosi/runtime/ceralive-healthcheck.sh"
   [ "$status" -ne 0 ]
-  ! grep -q mark-good "$TEST_CALLS"
+  assert_no_match -q mark-good "$TEST_CALLS"
   [ ! -e "$CERALIVE_HEALTHY_STATE_FILE" ]
 }
 
@@ -429,7 +446,7 @@ SH
   run bash "$ROOT/mkosi/runtime/ceralive-healthcheck.sh"
   [ "$status" -ne 0 ]
   [ "$(grep -cx readiness "$TEST_CALLS")" = 2 ]
-  ! grep -q mark-good "$TEST_CALLS"
+  assert_no_match -q mark-good "$TEST_CALLS"
   [ ! -e "$CERALIVE_HEALTHY_STATE_FILE" ]
 }
 
@@ -441,7 +458,7 @@ SH
   cp "$CERALIVE_BOOT_STATE_FILE" "$BATS_TEST_TMPDIR/old-boot-state"
   run bash "$ROOT/mkosi/runtime/ceralive-healthcheck.sh"
   [ "$status" -ne 0 ]
-  ! grep -q mark-good "$TEST_CALLS"
+  assert_no_match -q mark-good "$TEST_CALLS"
   [ ! -e "$CERALIVE_HEALTHY_STATE_FILE" ]
   cmp "$CERALIVE_BOOT_STATE_FILE" "$BATS_TEST_TMPDIR/old-boot-state"
 }

@@ -114,8 +114,8 @@ boot_loop="$(losetup --find --show "${FIXTURE}/boot.img")"
 target_loop="$(losetup --find --show "${FIXTURE}/target.img")"
 mount -o ro "${boot_loop}" "${FIXTURE}/booted"
 ln -sfn "${target_loop}" "${FIXTURE}/by-partlabel/rootfs_b"
-printf '{"boot_id":"fixture-boot","slot":"A","build_id":"fixture-build","dpkg_status_sha256":"%s"}\n' \
-  "$(sha256sum "${CERALIVE_DPKG_STATUS_FILE}" | cut -d' ' -f1)" >"${CERALIVE_HEALTHY_STATE_FILE}"
+printf '{"boot_id":"%s","slot":"A","build_id":"fixture-build","dpkg_status_sha256":"%s","recorded_at":"2026-10-01T00:00:00Z"}\n' \
+  "$(<"${CERALIVE_HEALTHCHECK_BOOT_ID_FILE}")" "$(sha256sum "${CERALIVE_DPKG_STATUS_FILE}" | cut -d' ' -f1)" >"${CERALIVE_HEALTHY_STATE_FILE}"
 printf 'BUILD_ID="fixture-build"\n' >"${FIXTURE}/os-release"
 export CERALIVE_OS_RELEASE_FILE="${FIXTURE}/os-release"
 export CERALIVE_KERNEL_BOOT_STAGING="${REPO}/mkosi/runtime/ceralive-kernel-boot-staging.sh"

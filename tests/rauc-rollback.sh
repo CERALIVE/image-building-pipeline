@@ -228,6 +228,7 @@ mock_run_healthcheck() {
    MOCK_DPKG_AUDIT_FILE="${SIM}/dpkg-audit" \
    PATH="${SIM}/bin:${PATH}" \
    CERALIVE_HEALTHCHECK_CONF="${SIM}/data/ceralive/update.conf" \
+   CERALIVE_ACTIVATION_LOCK="${SIM}/activation.lock" \
    CERALIVE_HEALTHCHECK_MARKER="${SIM}/data/ceralive/.slot-marked-good" \
    CERALIVE_HEALTHCHECK_BOOT_ID_FILE="${SIM}/boot-id" \
    CERALIVE_HEALTHCHECK_CMDLINE_FILE="${SIM}/cmdline" \

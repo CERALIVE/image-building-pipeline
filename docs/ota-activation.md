@@ -126,6 +126,14 @@ selection is reconciled to `armed` when the same boot still sees another primary
 Once the target is primary, recovery never re-arms it or resets its attempt
 budget.
 
+Activation holds `/run/lock/ceralive-rauc-activate.lock` from before its first
+journal read through the selector change and the final journal write. Healthcheck
+takes that same lock before reconciliation, including on its fast path. It
+releases the lock during service checks, then reacquires it and compares the
+journal byte for byte before mark-good. Contention or a changed snapshot stops
+confirmation. A target that boots with only a `staged` or `armed` journal
+cannot be confirmed. An activation marker alone cannot authorize the switch.
+
 The healthcheck reconciles before its already-confirmed fast exit and before
 mark-good. On a new target boot, `uname -r` must equal the release encoded in
 the package name and `dpkg-query` must report that exact package installed at the
@@ -145,7 +153,12 @@ does not write the target filesystem or change its selector counters.
 ## Durable identity records [EXISTS: host contract]
 
 Slot-sync and the healthcheck fast path read their boot-health receipt from one
-snapshot. Nested or duplicate fields do not certify the current boot.
+snapshot. All five fields must be valid. Nested or duplicate fields, vertical
+tabs and form feeds cannot certify the current boot. The shared validator
+requires the same release in the package name and version in journals,
+overlays and quarantine. Overlay and RAUC install counts use the same positive
+15-digit maximum. `tests/kernel-state-mutations.test.sh` checks the reader and
+consumer contracts against records from the shipped writers.
 
 All kernel JSON writes share `ceralive-kernel-state-lib.sh`: create a mode-0600
 temporary file beside the destination, fsync it, rename it, then fsync the

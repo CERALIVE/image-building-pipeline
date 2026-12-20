@@ -242,7 +242,7 @@ current_build_id() {
   if [[ -z "${id}" && -r "${IMAGE_VERSION_FILE}" ]]; then
     id="$(tr -d '\n' <"${IMAGE_VERSION_FILE}")"
   fi
-  [[ "${id}" =~ ^[a-zA-Z0-9._:+-]+$ ]] || return 1
+  kernel_build_valid "${id}" || return 1
   printf '%s' "${id}"
 }
 
@@ -259,13 +259,14 @@ boot_slot() {
         ;;
     esac
   done
-  [[ "${slot}" == A || "${slot}" == B ]] || return 1
+  kernel_slot_valid "${slot}" || return 1
   printf '%s' "${slot}"
 }
 
 record_healthy_state() {
   local slot="$1" build_id="$2" status_sha="$3" recorded_at temporary
   recorded_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)" || return 1
+  kernel_health_valid "${BOOT_ID}" "${slot}" "${build_id}" "${status_sha}" "${recorded_at}" || return 1
   temporary="${HEALTHY_STATE_FILE}.tmp.$$"
   mkdir -p "$(dirname "${HEALTHY_STATE_FILE}")" || return 1
   if ! printf '{"boot_id":"%s","slot":"%s","build_id":"%s","dpkg_status_sha256":"%s","recorded_at":"%s"}\n' \
@@ -282,7 +283,7 @@ healthy_state_matches_boot() {
   read_healthy_state "${HEALTHY_STATE_FILE}" health || return 1
   build_id="$(current_build_id)" || return 1
   status_sha="$(sha256sum "${DPKG_STATUS_FILE}" | cut -d' ' -f1)" || return 1
-  [[ "${health[boot_id]}" == "${BOOT_ID}" && "${health[build_id]}" == "${build_id}" &&
+  [[ "${health[slot]}" == "$(boot_slot)" && "${health[boot_id]}" == "${BOOT_ID}" && "${health[build_id]}" == "${build_id}" &&
      "${health[dpkg_status_sha256]}" == "${status_sha}" ]]
 }
 
@@ -494,11 +495,13 @@ main() {
   load_conf
 
   if ! BOOT_ID="$(cat "${BOOT_ID_FILE}")" ||
-    [[ ! ${BOOT_ID} =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]]; then
+    ! kernel_uuid_valid "${BOOT_ID}"; then
     fail "cannot establish current boot identity — slot left unconfirmed"
     exit 1
   fi
-  if ! kernel_load_state "${CERALIVE_UPDATE_STATE_DIR:-${HEALTHY_STATE_FILE%/*}}"; then
+  local state_dir="${CERALIVE_UPDATE_STATE_DIR:-${HEALTHY_STATE_FILE%/*}}" expected
+  kernel_lock_activation 0 || { fail 'activation lock unavailable; slot left unconfirmed'; exit 1; }
+  if ! kernel_load_state "${state_dir}"; then
     fail 'invalid kernel state'
     exit 1
   fi
@@ -515,6 +518,10 @@ main() {
     log "marker ${MARKER} matches this boot — already confirmed good; no-op"
     exit 0
   fi
+  # Do not hold up activation during service retries. A decision made on the
+  # earlier snapshot cannot authorize mark-good after a concurrent transition.
+  expected="${KERNEL_RECORD}"
+  exec {KERNEL_LOCK_FD}>&-
   if [ -e "${MARKER}" ]; then
     log "marker ${MARKER} belongs to an earlier boot — re-verifying current slot"
   fi
@@ -529,6 +536,15 @@ main() {
     log "streaming healthcheck attempt #${attempt} (deadline in $(( deadline - $(date +%s) ))s)"
    if run_checks; then
         partlabel_guard_ok && dpkg_integrity_ok && drill_guard_ok || exit 1
+      kernel_lock_activation 0 || { fail 'activation lock unavailable; slot left unconfirmed'; exit 1; }
+      if ! kernel_load_state "${state_dir}" || [[ "${KERNEL_RECORD}" != "${expected}" ]]; then
+        fail 'kernel state changed during health checks; slot left unconfirmed'
+        exit 1
+      fi
+      if [[ "${KERNEL_CONFIRM_PENDING:-0}" == 1 ]]; then
+        kernel_overlay_matches "${state_dir}/slot-overlay-${KERNEL_TARGET}.json" pending ||
+          { fail 'kernel overlay changed during health checks'; exit 1; }
+      fi
       mark_good
       exit $?
     fi

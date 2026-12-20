@@ -172,6 +172,10 @@ case "${tool}" in
       printf 'partially repaired\n' >"${CERALIVE_KERNEL_STAGE_TARGET}/repair-write"
       checkpoint during_repair
     elif [[ "$1" == -fn ]]; then
+      if [[ "${FAIL_TOOL:-}" == changed-journal ]]; then
+        jq '.attempt="cccccccc-cccc-4ccc-8ccc-cccccccccccc"' "${FIXTURE}/state/kernel-state.json" >"${FIXTURE}/replacement" || exit 1
+        cp "${FIXTURE}/replacement" "${FIXTURE}/state/kernel-state.json" || exit 1
+      fi
       checkpoint final_fsck
     fi ;;
   rsync)
