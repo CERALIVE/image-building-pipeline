@@ -4,6 +4,7 @@ stub_provision_jobs() {
   export INVALID_JOB_LOG="${SANDBOX}/invalid-jobs"
   : >"${INVALID_JOB_LOG}"
   make_stub systemctl \
+    '[[ -n "${STUB_BOUNDED:-}" ]] || echo "unbounded systemctl $*" >>"$CALL_LOG"' \
     'source "$RECOVERY_FIXTURE"; stub_fault systemctl "$@" || exit 1' \
     'mode=blocking job_mode=replace verb= options=1; targets=()' \
     'for arg; do' \
@@ -48,6 +49,7 @@ stub_provision_jobs() {
     '        stop:ceralive-provision.service)' \
     '          echo "job $mode $verb $target" >>"$CALL_LOG"' \
     '          [[ "${STUB_REFUSE_STOP:-}" != 1 ]] || exit 1' \
+    '          : >"$FIXTURE_JOBS/parent-stopped"' \
     '          rm -f "$FIXTURE_JOBS/active" "$FIXTURE_JOBS/queued-worker" "$FIXTURE_JOBS/restart" "$FIXTURE_JOBS/retry"' \
     '          for hook in ExecStop ExecStopPost; do' \
     '            cmd=$(unit_setting "$target" "$hook") || exit 1' \
@@ -55,7 +57,7 @@ stub_provision_jobs() {
     '          done; exit 0 ;;' \
     '        start:ceralive-provision-connect.service)' \
     '          echo "job $mode $verb $target" >>"$CALL_LOG"' \
-    '          [[ -e "$CERALIVE_PROVISION_ACTIVE_FLAG" && ! -e "$FIXTURE_JOBS/stopping" ]] || exit 1' \
+    '          [[ -e "$CERALIVE_PROVISION_ACTIVE_FLAG" && ! -e "$FIXTURE_JOBS/stopping" && ! -e "$FIXTURE_JOBS/parent-stopped" ]] || exit 1' \
     '          [[ "${STUB_QUEUE_RC:-0}" == 0 ]] || exit "$STUB_QUEUE_RC"' \
     '          cp "$RUNTIME/$target" "$FIXTURE_JOBS/manager"' \
     '          : >"$FIXTURE_JOBS/queued-worker"; [[ "${STUB_LOST_QUEUE:-}" != 1 ]]; exit ;;' \
@@ -68,6 +70,9 @@ stub_provision_jobs() {
     '      esac' \
     '      if [[ "$verb:$target" == "${STUB_REJECT_REQUEST:-}" ]]; then' \
     '        echo "manager rejected $verb $target" >&2; exit 98' \
+    '      fi' \
+    '      if [[ "$verb:$target" == stop:ceralive-portal.socket && "${STUB_WITHDRAW_DURING_DRAIN:-}" == 1 ]]; then' \
+    '        rm "${CERALIVE_PROVISION_ACTIVE_FLAG%/*}/submission" "$FIXTURE_NM/$SUBMISSION" || exit 1' \
     '      fi' \
     '      if [[ "$verb:$target" == stop:ceralive-portal.socket && "${STUB_STOP_UNCERTAIN:-}" == 1 &&' \
     '         -f "$FIXTURE_JOBS/bind-failed" ]]; then' \
@@ -97,7 +102,7 @@ stub_provision_jobs() {
     '            rm -f "$STUB_JOB_DIR/listener-start-pending" "$STUB_JOB_DIR/listening" ;;' \
     '          stop:ceralive-portal@\*.service)' \
     '            touch "$STUB_JOB_DIR/drain-queued"' \
-    '            if [[ "$mode" == blocking ]]; then /usr/bin/sleep "$STUB_DRAIN_DELAY"; fi ;;' \
+    '            if [[ "$mode" == blocking ]]; then read -r released <"$STUB_JOB_DIR/release"; fi ;;' \
     '          restart:ceralive.service|start:ceralive.service) touch "$STUB_JOB_DIR/restore-queued" ;;' \
     '        esac' \
     '      fi' \
@@ -154,38 +159,51 @@ stop_markers_retained() {
     [[ "$(<"$(state_file force-portal)")" == force-portal ]]
 }
 
+# Judge ownership, bounded work and the final state. Retuning a probe or
+# adding a read within the unit deadline should not change this contract.
 check_stop_nm_ledger() {
-  local scenario="$1" mode="${2:-manual}" expected actual uuid nm ctl inventory
-  local -a requests=()
-  if [[ "${mode}" != unowned ]]; then
-    uuid="$(sed -n 's/^ap_uuid=//p' "${SANDBOX}/stop-marker.expected")"
-    printf -v inventory -- '-t -f %q connection show' UUID,TYPE,FILENAME,NAME
-    local mode_query="-g 802-11-wireless.mode connection show uuid ${uuid}"
-    local delete="connection delete uuid ${uuid}"
-    printf -v nm '%q' "${NMCLI}"
-    printf -v ctl '%q' "${SYSTEMCTL}"
-    requests+=("argv timeout --signal=KILL 0.4 ${ctl} --no-block stop ceralive-portal.socket"
-               "argv timeout --signal=KILL 0.4 ${ctl} --no-block stop ceralive-portal@\*.service"
-               "argv timeout --signal=KILL 1 ${nm} ${inventory}" "argv nmcli ${inventory}"
-               "argv timeout --signal=KILL 1 ${nm} ${mode_query}" "argv nmcli ${mode_query}"
-               "argv timeout --signal=KILL 2 ${nm} ${delete}")
-    if [[ "${mode}" != timed-out ]]; then
-      requests+=("argv nmcli ${delete}" "argv timeout --signal=KILL 1 ${nm} ${inventory}" "argv nmcli ${inventory}")
-    fi
-    requests+=("argv timeout --signal=KILL 0.4 ${ctl} is-system-running")
-    if [[ "${mode}" == manual ]]; then
-      requests+=("argv timeout --signal=KILL 0.4 ${ctl} reset-failed ceralive.service"
-                 "argv timeout --signal=KILL 0.4 ${ctl} --no-block restart ceralive.service")
-    fi
+  local scenario="$1" mode="${2:-manual}" uuid limit
+  if [[ "$mode" == unowned ]]; then
+    [[ ! -s "$CALL_LOG" ]] && pass "$scenario makes no requests" || fail "$scenario makes no requests"
+    return
   fi
-  expected="$(printf '%s\n' "${requests[@]}")"
-  actual="$(awk '/^argv (nmcli|timeout) /' "${CALL_LOG}")"
-  if [[ "${actual}" == "${expected}" ]]; then
+  uuid="$(sed -n 's/^ap_uuid=//p' "${SANDBOX}/stop-marker.expected")"
+  limit="$(unit_setting ceralive-provision.service TimeoutStopSec)"
+  if awk -v uuid="$uuid" -v limit="$limit" -v mode="$mode" '
+    /^timeout / {
+      if ($2 != "--signal=KILL" || $3 !~ /^[0-9]+([.][0-9]+)?$/ || $3 <= 0) bad=1
+      budget += $3
+      if ($4 ~ /\/nmcli$/) nm_budget += $3
+    }
+    /^delete timeout / {timed_out=($3 == uuid)}
+    /^unbounded / {bad=1}
+    /^nmcli / {
+      if (/ connection show$/) { if (deleted) confirmed=1; else inventory=1 }
+      else if (/802-11-wireless.mode connection show uuid / && $NF == uuid) owned=inventory
+      else if ($0 == "nmcli connection delete uuid " uuid && owned) deleted++
+      else bad=1
+    }
+    /^reset-failed ceralive.service$/ {reset=NR}
+    /^job async (re)?start ceralive.service$/ {restore=NR}
+    END {
+      if (bad || !owned || !nm_budget || nm_budget > 5 || budget > limit) exit 1
+      if (mode == "manual" && !(reset && reset < restore)) exit 1
+      if (mode != "manual" && (reset || restore)) exit 1
+      if (mode == "timed-out") exit !(deleted == 0 && timed_out)
+      exit !(deleted == 1 && confirmed)
+    }
+  ' "$CALL_LOG" && {
+    case "$mode" in
+      manual) control_plane_on ;;
+      shutdown) [[ ! -e "${CERALIVE_PROVISION_ACTIVE_FLAG}" && ! -e "${FIXTURE_NM}/ap-profile" &&
+                   ! -e "${FIXTURE_JOBS}/ceralive-portal.socket" && ! -e "${FIXTURE_JOBS}/ceralive.service" ]] ;;
+      timed-out) stop_markers_retained && [[ -e "${FIXTURE_NM}/ap-active" && ! -e "${FIXTURE_JOBS}/ceralive-portal.socket" ]] ;;
+      rejected) stop_markers_retained && [[ ! -e "${FIXTURE_NM}/ap-profile" && ! -e "${FIXTURE_JOBS}/ceralive.service" ]] ;;
+    esac
+  }; then
     pass "${scenario} has only the bounded AP request"
   else
     fail "${scenario} has only the bounded AP request"
-    diff -u --label 'expected request ledger' --label 'observed request ledger' \
-      <(printf '%s\n' "${expected}") <(printf '%s\n' "${actual}") >&2
   fi
 }
 
@@ -248,7 +266,7 @@ check_pending_portal_jobs() {
 }
 
 check_provision_stop() {
-  local unit_dump exec_start exec_stop stop_verb system_state manual_jobs
+  local unit_dump exec_start exec_stop stop_verb system_state
   echo "== Scenario I: shutdown and manual stop =="
   reset_state
   seed_stop_cleanup
@@ -295,8 +313,7 @@ check_provision_stop() {
   seed_stop_cleanup
   STUB_SYSTEM_STATE=running bash "${PROVISION}" "${stop_verb}" >/dev/null 2>&1 &&
     called 'job async restart ceralive.service' && pass "manual unit stop queues CeraUI start" || fail "manual unit stop queues CeraUI start"
-  manual_jobs="$(grep '^job ' "${CALL_LOG}")"
-  [[ "${manual_jobs}" == $'job async stop ceralive-portal.socket\njob async stop ceralive-portal@*.service\njob async restart ceralive.service' ]] &&
+  both_async_portal_stops_requested && manual_cleanup_precedes_start &&
     pass "manual unit stop requests both portal stops before CeraUI start" || fail "manual unit stop requests both portal stops before CeraUI start"
   check_stop_dns "manual unit stop"
   [ ! -e "${DROPIN}" ] && pass "manual unit stop removes the socket binding" || fail "manual unit stop removes the socket binding"
@@ -364,7 +381,7 @@ check_provision_stop() {
 }
 
 check_provision_stop_deadline() {
-  local unit_dump exec_stop deadline jobs drain_pid rc=0
+  local unit_dump exec_stop deadline jobs rc=0
   unit_dump="$(check_provision_unit_contracts)" || return 1
   exec_stop="$(provision_unit_command ExecStop <<<"${unit_dump}")"
   deadline="$(awk '$1 == "TimeoutStopSec:" && $2 ~ /^[0-9]+s$/ {print $2}' <<<"${unit_dump}")"
@@ -375,27 +392,24 @@ check_provision_stop_deadline() {
   jobs="${SANDBOX}/slow-stop-jobs"
   mkdir -p "${jobs}"
   touch "${jobs}/listening" "${jobs}/handler-active"
-  # This fake manager drains independently of ExecStop and outlives its deadline.
-  local delay=$(( ${deadline%s} + 1 ))
-  (
-    /usr/bin/sleep "${delay}"
-    settle_portal_jobs "${jobs}"
-  ) &
-  drain_pid=$!
-  STUB_SYSTEM_STATE=running STUB_JOB_DIR="${jobs}" STUB_DRAIN_DELAY="${delay}" \
+  # The handler remains active until the test explicitly completes the drain.
+  # A blocking stop cannot pass the deadline by waiting for the test to sleep.
+  mkfifo "${jobs}/release" || return 1
+  STUB_SYSTEM_STATE=running STUB_JOB_DIR="${jobs}" \
     /usr/bin/timeout "${deadline}" bash "${PROVISION}" "${BASH_REMATCH[1]}" >/dev/null 2>&1 || rc=$?
-  /usr/bin/timeout "${deadline}" bash "${PROVISION}" service-stop || rc=$?
-  [[ "${rc}" == 0 && -e "${jobs}/handler-active" && ! -e "${jobs}/ceraui-active" ]] &&
+  STUB_JOB_DIR="${jobs}" /usr/bin/timeout "${deadline}" bash "${PROVISION}" service-stop || rc=$?
+  [[ "${rc}" == 0 && -e "${jobs}/drain-queued" && -e "${jobs}/restore-queued" &&
+     -e "${jobs}/handler-active" && ! -e "${jobs}/ceraui-active" ]] &&
     pass "manual ExecStop returns before the stop deadline with the handler still draining" ||
     fail "manual ExecStop returns before the stop deadline with the handler still draining (exit=${rc})"
-  wait "${drain_pid}"
+  settle_portal_jobs "${jobs}"
   [[ -e "${jobs}/ceraui-active" ]] &&
     pass "CeraUI becomes active after the slow portal drain" ||
     fail "CeraUI becomes active after the slow portal drain"
 }
 
 check_provision_stop_mutations() {
-  local mutation copy root unit script witness request log dropins rc native_field
+  local mutation copy root unit script witness request log dropins rc native_field diagnostic
   for mutation in timeout retain quiet_start quiet_stop async_start rejected_start \
       rejected_ap_fallback shorthand_delete reload drop_in stop_post default_dependencies exec_search dns_readonly \
       listener_order handler_order rate_limit join_limit requisite propagate; do
@@ -404,7 +418,7 @@ check_provision_stop_mutations() {
     unit="${root}/runtime/ceralive-provision.service"
     script="${root}/runtime/ceralive-provision.sh"
     log="${copy}/result.log"
-    native_field=
+    native_field='' diagnostic=''
     mkdir -p "${root}/runtime"
     cp "${RUNTIME}"/ceralive-provision*.service "${PROVISION}" "${RUNTIME}"/ceralive-portal* "${root}/runtime/" || {
       fail "stage mutation ${mutation}"
@@ -473,6 +487,16 @@ check_provision_stop_mutations() {
         printf '[Service]\n%s=%s\n' "${native_field}" "${request}" >"${dropins}/90-context.conf"
         witness="${native_field}: ${request}" ;;
     esac
+    case "$mutation" in
+      rate_limit) diagnostic='Unexpected start limit: ceralive-provision.service' ;;
+      join_limit) diagnostic='Unexpected start limit: ceralive-provision-connect.service' ;;
+      requisite) diagnostic='-ceralive-provision-connect.service Requisite: ceralive-provision.service' ;;
+      propagate) diagnostic='-ceralive-provision.service PropagatesStopTo: ceralive-portal.socket' ;;
+      stop_post) diagnostic='Command Line: /usr/local/sbin/ceralive-provision stop' ;;
+      default_dependencies) diagnostic='+ceralive-provision.service DefaultDependencies: no' ;;
+      listener_order) diagnostic='-ceralive-portal.socket Before: ceralive.service' ;;
+      handler_order) diagnostic="-${PROVISION_HANDLER} Before: ceralive.service" ;;
+    esac
     rc=0
     ( RUNTIME="${root}/runtime"; PROVISION="${script}"; SANDBOX="${copy}"; FAILED=0
          export CALL_LOG="${copy}/calls.log" INVALID_JOB_LOG="${copy}/invalid-jobs"
@@ -500,7 +524,8 @@ check_provision_stop_mutations() {
           END {exit !found}
         ' "${log}"
       else
-        grep -qxF "  FAIL  ${witness}" "${log}"
+        grep -qxF "  FAIL  ${witness}" "${log}" &&
+          { [[ -z "$diagnostic" ]] || grep -qF -- "$diagnostic" "$log"; }
       fi
     }; then
       pass "mutation rejected for the expected reason: ${mutation}"

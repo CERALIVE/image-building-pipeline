@@ -728,17 +728,19 @@ The portal mark is vendored under `mkosi/runtime/brand/`, pinned by `brand-asset
 - **Join:** the form publishes the temporary profile UUID and AP UUID in
   `/run/ceralive/provision/submission`. A fixed unit drains the page and joins
   on the selected radio. Only a verified connection is saved, without an
-  interface pin. Its post-stop hook requests a fresh setup decision. On failure
+  interface pin. A submission or a marked session without a working page
+  triggers a fresh setup decision when the join job ends. On failure
   the first working radio can be the original one. Only `force-portal` persists
   as setup control. The session and AP are boot-local.
 - **Close:** systemd stops the listener. Both provisioning stop hooks queue page
   and handler stops, remove the binding and DNS capture, delete the owned AP by
   UUID and request CeraUI unless the manager reports `stopping`. A queued job
   does not prove HTTP readiness. Port conflicts can prevent startup and cause
-  502 responses on 443. If the hotspot refuses to switch off, CeraUI is restored
-  anyway and is reachable on the hotspot until reboot.
+  502 responses on 443. If the hotspot stays on and CeraUI starts, anyone
+  nearby with the setup password may reach it. Reboot and verify closure.
 - **Operator controls:** `ceralive-provision stop` delegates to the unit and
-  preserves force. `teardown` clears force before delegating. Both check the
+  preserves force unless resolving a saved submission. `teardown` clears
+  force before delegating. Both check the
   marker is gone. See [verification scope](../wifi-provisioning.md#verification).
 
 **CeraUI TLS front — nginx on 443 (Task 15, SC3)** [EXISTS]

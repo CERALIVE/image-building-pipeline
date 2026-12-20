@@ -437,8 +437,9 @@ does not give it back. Finish setup or use `ceralive-provision stop` from the
 console. Check `systemctl status ceralive.service` and try the page again.
 Use `systemctl restart ceralive-provision.service` for a new setup decision.
 
-If the hotspot refuses to switch off, CeraUI is restored anyway and is reachable
-on the hotspot until reboot. Reboot and confirm the hotspot is gone.
+Outside shutdown the device requests CeraUI even if the hotspot stays on.
+If CeraUI starts, anyone nearby with the setup password may reach it until
+reboot. Reboot and confirm the hotspot is gone.
 
 ### nginx / HTTPS not working
 

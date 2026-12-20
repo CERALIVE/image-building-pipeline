@@ -52,11 +52,13 @@ in memory until the join works, then saves it in its own `system-connections` st
 Evaluated at runtime by `ceralive-provision start` (the unit cannot express it as a
 static `Condition`):
 
-1. `force-portal` flag present → **start** (factory-reset hook).
+1. `force-portal` bypasses network admission, not startup cleanup, inventory
+   or radio occupancy checks.
 2. Else a saved WiFi profile normally keeps setup down after an OTA. The exception
    is an infrastructure WPA3-Personal (`sae`) profile pinned to `wlan0` when a
    successful physical-radio inventory and sysfs both show that `wlan0` is absent.
-   The profile is left intact. A saved station normally suppresses setup even
+   The profile is left intact. Other saved stations and uplinks still count.
+   A saved station normally suppresses setup even
    out of range or with autoconnect disabled. An AP named `ceralive-ap` does
    not count as a station. A station of that name does.
 3. Otherwise allow 75 seconds of polling for a default route or NetworkManager
@@ -98,9 +100,10 @@ or cancel work NetworkManager has already accepted.
    AP's own shared-mode connectivity is not evidence of another uplink. Load
    `/run/systemd/system/ceralive-portal.socket.d/10-bind.conf` with the selected
    `BindToDevice`, reload systemd, stop CeraUI, start the socket, then check
-   socket activity and the AP UUID on the radio. The socket requires the binding.
+   socket activity and the AP UUID on the radio. The socket condition checks
+   for the binding file, not its validity. This is not an HTTP readiness check.
 
-`start` succeeds only for a serving page, a saved network that blocks setup,
+`start` succeeds only for an active listener and AP, a blocking saved network,
 or connectivity. An offline device with no usable radio fails and retries.
 `Restart=on-failure` starts with a 5-second delay, increases over five steps
 and caps the delay at 5 minutes. There is no start-rate cutoff. A start attempt
@@ -156,12 +159,12 @@ request:
    diagnostics stay out of the journal. If saving fails, the portal logs the
    operation and exit code, shows the retry form and starts no handoff.
 2. The handler publishes the UUID pair by rename before asking systemd to start
-   the fixed join unit. Only form writers share a short directory lock. The
-   last accepted pair before drain wins. A rejection restores the prior pair
-   and discards the failed submission. An interrupted request or lost response
-   can leave temporary data until the next start. The progress page means the
-   request was accepted, not that the device has joined.
-3. `connect` lets the response flush, stops the listener and handlers, reads
+   the fixed join unit. Only form writers share a short directory lock.
+   For completed forms the last complete pair before drain is used. Publication
+   precedes acknowledgment. A competing interrupted writer can require
+   resubmission. On launch failure the handler tries to restore the prior pair
+   and discard the temporary profile. Connecting is not proof of a join.
+3. `connect` lets the response flush, rechecks the pair, stops the page, reads
    the submission, verifies the AP and switches only that UUID down. It checks
    the selected radio again before joining. NetworkManager gets 45 seconds
    with a 60-second outer guard. The unit has 120 seconds. A usable address,
@@ -169,8 +172,8 @@ request:
    The saved profile has no interface pin. After a lost save reply, one live
    readback checks UUID, autoconnect, SSID and the active join. A failed check
    fails the worker. Live confirmation is not proof of durable storage.
-4. `connect-done` asks for a provisioning restart if a submission remains,
-   even after a failure, signal or timeout. It cannot replace a pending stop.
+4. `connect-done` requests a restart if a submission remains or the marked
+   session is not serving. It cannot replace a pending stop.
    A failed join unit retries after two seconds. `Requisite=` and `After=` tie it
    to an active provisioning unit. It cannot reopen setup after an explicit stop.
 5. Closing attempts to resolve the submission. Start must finish this before
@@ -184,10 +187,38 @@ The portal and worker log the operation and outcome without network names,
 profile names, connection UUIDs or passwords. Both disable shell tracing before
 handling credentials and keep trace settings out of child processes.
 They discard raw `nmcli` output from profile
-changes and activation because it can repeat those values.
+changes and activation because it can repeat those values. The SSID and password
+remain visible as `nmcli` arguments. Addressing that exposure is a separate PR
+after board tests. These checks do not cover process listings or the whole journal.
 
 The captive form still supports open and WPA2 networks only. A preserved WPA3
 network is not repaired by submitting its credentials through this form.
+
+### Recovery at job boundaries
+
+This table applies to a setup attempt with a boot-local marker. AP means the
+owned hotspot on its recorded radio. Page means an active socket with its
+binding present, not a successful HTTP probe. Pair means a submission file.
+Either UI state uses the same rule: a running UI does not prove setup closed.
+
+| AP | Page | Pair | Join job | CeraUI | Action |
+|---|---|---|---|---|---|
+| Either | Either | Either | None | Either | On a fresh start, close the previous attempt and resolve any submission before checking admission. Open, skip for a blocking saved network or connectivity, or fail for retry. |
+| Either | Either | Yes | Running | Either | After flush, drain handlers and read the pair again. Join only with verified ownership. If the pair remains, request a parent restart on exit. |
+| Up | Active | No | Running | Either | Keep the working page. Do not join or restart. |
+| Up | Inactive | No | Running | Either | Fail the worker and request a parent restart. |
+| Down | Either | No | Running | Either | Fail the worker and request a parent restart. |
+
+An unknown radio or socket result cannot confirm a working page. A failed
+restart request fails the join unit so systemd can retry. A stop takes priority
+in every row: cancel the join, close setup, and do not schedule a new opening.
+Without a marker and pair the worker has no session to change. A plain start
+of an already active unit does not run a new decision. This is not a monitor.
+
+A lost launch reply can make the handler withdraw a pair after the worker
+has seen it. The worker checks again before stopping the page. If withdrawal
+happens during drain, the post-stop hook checks the page and AP even though
+the pair is gone. A retry cannot declare an unserved hotspot idle.
 
 ## Stopping and restoring CeraUI
 
@@ -195,7 +226,7 @@ network is not repaired by submitting its credentials through this form.
   even after a skipped start. Use `systemctl restart ceralive-provision.service`
   for a fresh decision. Do not run its internal hooks by hand.
 - `ceralive-provision stop` delegates to `systemctl stop ceralive-provision.service`.
-  It cancels retries and preserves force for a later start.
+  It cancels retries and preserves force unless resolving a saved submission.
   `ceralive-provision teardown` clears force **before** asking for that stop, even if refused. Both
   commands require the marker to be gone before reporting success. Neither
   disconnects a whole device. Manual `shutdown` and `settle` are gone.
@@ -209,12 +240,15 @@ network is not repaired by submitting its credentials through this form.
   request. Otherwise, including an empty or failed read, the hook clears the
   restart limit with `reset-failed`, then queues a restart if the binding was
   present or a start otherwise. `OnFailure` provides a fallback without replacing
-  a pending shutdown. The 10-second stop timeout applies to each command, not
+  a pending shutdown. Restoration can replace an ordinary queued UI stop, not
+  a pending provisioning stop. If both cleanup commands die while CeraUI is
+  rate-limited, the fallback alone cannot clear the limit. No later verifier
+  confirms UI startup. The 10-second stop timeout applies to each command, not
   to the whole shutdown. A timeout can interrupt cleanup.
 
-**If the hotspot refuses to switch off, CeraUI is restored anyway and is
-reachable on the hotspot until reboot.** Anyone nearby with the documented
-setup password could reach it. Reboot and confirm the hotspot is gone.
+**Outside shutdown, cleanup requests CeraUI even if the AP stays up.** If CeraUI
+starts, anyone nearby with the documented setup password may reach it while
+the AP remains active. Reboot and verify closure.
 
 The socket and handlers are ordered before CeraUI. If port 80 is still occupied,
 CeraUI can exit instead of falling back to 8080. An accepted job is not proof of
@@ -251,7 +285,8 @@ its routed summary is in [`docs/agents/add-on-subsystem.md`](agents/add-on-subsy
 `tests/provision-portal.test.sh` drives the real scripts with simulated jobs,
 NetworkManager, radios, timeouts and routes. It checks GET, POST, form errors,
 boot-local permissions, private worker output and manager metadata, stop ordering,
-manager uncertainty, rejected requests and a handler drain past the stop deadline.
+manager uncertainty, rejected requests and a handler held until both stop
+commands return. A FIFO blocks the hung join under a real timeout.
 It is gated in `tests/postinst-wiring.bats`
 (*"provision portal: offline harness proves the 4-condition teardown + handoff"*).
 Its GET scenarios also compare the embedded mark's SHA-256 to the vendored file,
@@ -284,7 +319,15 @@ does not load package units or presets, run image or host generators, evaluate
 conditions on a device, or verify values from live environment files. The
 native debug dump is not a stable API. Command comparisons cover the ordered
 argv that the dump exposes, not execution flags it omits. Only edges reported
-for the staged graph are compared. No real jobs are submitted.
+for the staged graph are compared. The default suite submits no real jobs.
+
+For a separate, opt-in loopback check on a host with a user systemd manager,
+`curl` and delegated scopes, run `tests/provision-portal.test.sh --private-manager`
+with `entry`, `flush` or `drain` as the next argument. A FIFO holds the worker
+at that boundary until a real HTTP POST receives the failed-launch response.
+After jobs finish, check that the withdrawn network was not joined and either
+GET returns the form or the AP is gone and the UI stand-in is active. The
+radio and NetworkManager are still simulated.
 
 Before release build an image and check Rock onboard, M.2 and USB and Orange
 M.2 and USB with a phone. Test the first candidate failing, a late radio, a bad

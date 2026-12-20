@@ -46,6 +46,7 @@ make_stub() { local p="${BIN}/$1"; shift; printf '%s\n' '#!/usr/bin/env bash' "$
 # Record the complete argument ledger. The file-backed fixture keeps saved
 # and temporary profiles distinct and independently controls AP and station jobs.
 make_stub nmcli \
+  '[[ -n "${STUB_BOUNDED:-}" ]] || echo "unbounded nmcli" >>"$CALL_LOG"' \
   'echo "nmcli $*" >>"$CALL_LOG"' \
   '{ printf "argv nmcli"; printf " %q" "$@"; printf "\n"; } >>"$CALL_LOG"' \
   'source "$RECOVERY_FIXTURE"; stub_fault nmcli "$@" || exit 1; recovery_nm "$@"' \
@@ -82,12 +83,12 @@ make_stub timeout \
   'echo "timeout $*" >>"$CALL_LOG"' \
   '{ printf "argv timeout"; printf " %q" "$@"; printf "\n"; } >>"$CALL_LOG"' \
   'if [[ -n "${STUB_JOIN_TIMEOUT:-}" && " $* " == *" connection up uuid "*" ifname "* ]]; then exit "$STUB_JOIN_TIMEOUT"; fi' \
-  'if [[ -n "${STUB_TIMEOUT_RC:-}" && ( " $* " == *" connection up uuid "*" ifname "* ||' \
-  '   ( " $* " == *" connection delete uuid "* && "$2" == 2 ) ) ]]; then exit "$STUB_TIMEOUT_RC"; fi' \
+  'if [[ -n "${STUB_TIMEOUT_RC:-}" && " $* " == *" connection delete uuid "* ]]; then' \
+  '  echo "delete timeout ${!#}" >>"$CALL_LOG"; exit "$STUB_TIMEOUT_RC"; fi' \
   'if [[ "${STUB_SOCKET_TIMEOUT:-}" == 1 && "$*" == *" start ceralive-portal.socket" ]]; then' \
   '  : >"$FIXTURE_JOBS/timed-out-command"; exit 137; fi' \
   'while [ "${1#-}" != "$1" ]; do shift; done' \
-  'shift; exec "$@"'
+  'export STUB_BOUNDED=1; shift; exec "$@"'
 
 make_stub logger 'printf "%s\n" "$*" >>"${STUB_LOG_FILE:-/dev/null}"; exit 0'
 make_stub sleep \
@@ -155,6 +156,11 @@ source "${HERE}/lib/provision-units.sh" || exit 1
 source "${HERE}/lib/provision-recovery.sh" || exit 1
 stub_recovery_radios
 stub_provision_jobs
+if [[ "${1:-}" == --private-manager ]]; then
+  # shellcheck source=tests/lib/provision-manager.sh
+  source "${HERE}/lib/provision-manager.sh"
+  exit 0
+fi
 
 # ===========================================================================
 echo "== Scenario A: portal bring-up (port-80 handoff START side) =="
@@ -223,6 +229,13 @@ OUT="$(STUB_QUEUE_RC=1 recovery_post)"
 [[ "${OUT}" == *'Could not start'* && "$(<"${handoff}")" == "${SUBMISSION} $(<"${FIXTURE_NM}/ap-uuid")" &&
    ! -e "${FIXTURE_NM}/69303e4c-1f04-4bfb-9355-fc3817aad90c" ]] &&
   pass "queue rejection preserves first submission" || fail "queue rejection preserves first submission"
+! grep -rqF 'hunter2pass' "${STATE}" "${RUN}" && pass "first submission keeps credentials out of setup files" || fail "first submission privacy"
+run_queued_worker >/dev/null && control_plane_on &&
+  [[ "$(<"${FIXTURE_NM}/station-wlP2p33s0")" == "${SUBMISSION}" &&
+     "$(<"${FIXTURE_NM}/${SUBMISSION}")" == $'HomeNet\n*\nyes\nyes' ]] &&
+  pass "first submission remains joinable after refusal" || fail "first submission after refusal"
+reset_state
+setup_recovery_ap || exit 1
 grep -qiF 'Connecting' <<<"${POST_OUT}"          && pass "browser gets a connecting page" || fail "browser gets a connecting page"
 grep -qF '<b>ceralive2.local</b>' <<<"${POST_OUT}" && pass "connecting page uses the committed collision name" || fail "connecting page uses the committed collision name"
 ! grep -qF 'selected deterministic address' <<<"${POST_OUT}" && pass "committed collision name does not fall back to deterministic guidance" || fail "committed collision name does not fall back to deterministic guidance"
@@ -322,6 +335,9 @@ for outcome in success failure lost timeout absent different switched; do
   STUB_LOG_FILE="${NM_LOG}" bash "${PROVISION}" start >>"${NM_LOG}" 2>&1
   check_private_state "portal start (${outcome})" "${CERALIVE_PROVISION_ACTIVE_FLAG}"
   ap_uuid="$(<"${FIXTURE_NM}/ap-uuid")"
+  if [[ "${outcome}" == @(absent|different|switched) ]]; then
+    printf 'ssid=Previous\nreason=auth_or_timeout\n' >"$(state_file last-error)"
+  fi
   OUT="$(printf 'POST / HTTP/1.1\r\nContent-Length: %s\r\n\r\n%s' "${#form}" "${form}" |
     env SHELLOPTS=xtrace CERALIVE_USER_CON_NAME="${ssid}" STUB_LOG_FILE="${NM_LOG}" bash "${PORTAL}" serve 2>>"${NM_LOG}")"
   up_rc=0 expected=0
@@ -342,9 +358,16 @@ for outcome in success failure lost timeout absent different switched; do
       [[ "${rc}" == 1 ]] && called 'connection.uuid,connection.autoconnect,802-11-wireless.ssid' &&
       pass "worker rejects unconfirmed save (${outcome})" || fail "worker rejects unconfirmed save (${outcome})"
     if [[ "${outcome}" == absent ]]; then
-      [[ -e "${STATE}/force-portal" && -f "${CERALIVE_PROVISION_ACTIVE_FLAG%/*}/last-error" ]] && portal_on wlP2p33s0 || fail "absent submission retries"
+      [[ -e "${STATE}/force-portal" && ! -e "${FIXTURE_NM}/${SUBMISSION}" &&
+         "$(<"$(state_file last-error)")" == $'ssid=\nreason=auth_or_timeout' ]] && portal_on wlP2p33s0 &&
+        pass "absent profile keeps force and reason" || fail "absent submission retries"
     else
-      [[ -f "${FIXTURE_NM}/${SUBMISSION}" ]] && control_plane_on || fail "disk profile preserved (${outcome})"
+      saved_name="${ssid}"; station="${SUBMISSION}"
+      if [[ "${outcome}" == different ]]; then saved_name=OtherNetwork; else station="${SAME_NAME_STATION}"; fi
+      [[ "$(<"${FIXTURE_NM}/${SUBMISSION}")" == "${saved_name}"$'\n*\nyes\nyes' &&
+         "$(<"${FIXTURE_NM}/station-wlP2p33s0")" == "${station}" &&
+         ! -e "${STATE}/force-portal" && ! -e "$(state_file last-error)" ]] && control_plane_on &&
+        pass "parent preserves disk profile and clears force and error (${outcome})" || fail "disk profile preserved (${outcome})"
     fi
   elif [[ "${outcome}" == @(lost|timeout) ]]; then
     [[ ! -e "${STATE}/force-portal" && ! -e "$(state_file last-error)" &&
@@ -553,7 +576,7 @@ legacy_case "two matching profiles are both left alone" kept
 
 for suite in check_gate_regressions check_session_lifecycle check_cleanup_convergence check_uncertain_queries \
     check_connection_ownership check_station_connectivity check_provision_recovery check_review_recovery \
-    check_initial_handoff check_disabled_autoconnect check_manager_schedules check_recovery_boundaries; do
+    check_initial_handoff check_disabled_autoconnect check_manager_schedules check_recovery_boundaries check_handoff_states check_withdrawal; do
   "$suite" || fail "incomplete suite: $suite"
 done
 [[ ! -s "${INVALID_JOB_LOG}" ]] || { cat "${INVALID_JOB_LOG}"; fail "unclassified calls"; }

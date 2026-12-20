@@ -146,7 +146,10 @@ check_provision_unit_contracts() {
   local name
   for name in ceralive-provision{,-connect}.service; do
     awk -F= '/^StartLimitInterval(Sec)?=/ {limit=$2} END {exit !(limit=="0")}' \
-      "${root}/etc/systemd/system/${name}" || status=1
+      "${root}/etc/systemd/system/${name}" || {
+        printf 'Unexpected start limit: %s\n' "$name" >&2
+        status=1
+      }
   done
   for kind in installed {enable-only,full}.{links,observed}; do
     diff -u --label "expected ${kind}" --label "effective ${kind}" \

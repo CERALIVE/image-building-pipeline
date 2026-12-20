@@ -627,11 +627,24 @@ submission_saved() {
   [[ -n "$2" && "${profile}" == "$1"$'\nyes\n'"$2" ]]
 }
 
+# A failed launch reply can withdraw the pair while connect is running.
+# No pair is a safe no-op only outside setup or with a working AP and page.
+setup_idle() {
+  [[ ! -f "${ACTIVE_FLAG}" ]] || {
+    [[ -f "${SOCKET_DROPIN}" ]] &&
+      bounded 2 "${SYSTEMCTL}" is-active --quiet "${PORTAL_SOCKET}" &&
+      owned_active_radio "$(marker_value ap_uuid)" >/dev/null
+  }
+}
+
 connect_target() {
   local con ap_uuid iface phy index mac attempt_ssid storage
-  [[ -f "${ACTIVE_FLAG}" && -f "${SUBMISSION_FILE}" ]] || return 0
+  [[ -f "${ACTIVE_FLAG}" ]] || return 0
+  if [[ ! -f "${SUBMISSION_FILE}" ]]; then setup_idle; return; fi
   # Drain accepted handlers before reading the last complete submission.
-  sleep "${CONNECT_FLUSH_DELAY}" && stop_portal_socket || return 1
+  sleep "${CONNECT_FLUSH_DELAY}" || return 1
+  if [[ ! -f "${SUBMISSION_FILE}" ]]; then setup_idle; return; fi
+  stop_portal_socket || return 1
   read_submission && storage="$(profile_storage "${con}")" || return 1
   [[ "${storage}" != saved ]] || return 0
   [[ "${storage}" == temporary ]] || return 1
@@ -672,7 +685,7 @@ case "${1:-start}" in
     "${SYSTEMCTL}" stop ceralive-provision.service && [[ ! -e "${ACTIVE_FLAG}" ]] ;;
   connect) connect_target ;;
   connect-done)
-    if [[ -f "${SUBMISSION_FILE}" ]]; then
+    if [[ -f "${SUBMISSION_FILE}" ]] || ! setup_idle; then
       "${SYSTEMCTL}" --no-block --job-mode=fail restart ceralive-provision.service
     fi ;;
   *) die "use systemctl for setup, or ceralive-provision stop | teardown" ;;
