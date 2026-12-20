@@ -9,6 +9,7 @@ import tempfile
 from typing import Iterator
 
 ROOT = Path(__file__).resolve().parents[1]
+MANIFEST = ROOT / "manifests" / "boards" / "rock-5b-plus.yaml"
 
 
 @contextmanager
@@ -48,7 +49,7 @@ def test_parity_accepts_stored_executables_when_noexec_denies_x_ok() -> None:
         assert control.returncode == 1
         assert "X_OK" in trace.read_text() and "INJECTED" in trace.read_text()
         assert sudo.stat().st_mode & 0o111 and service.stat().st_mode & 0o111
-        result = subprocess.run([*command, "bash", str(ROOT / "lib/parity-check.sh"), str(root)],
+        result = subprocess.run([*command, "bash", str(ROOT / "lib/parity-check.sh"), str(root), str(MANIFEST)],
                                 env=env, capture_output=True, text=True, timeout=30)
         assert result.returncode == 0, result.stdout + result.stderr
         assert "sudo binary present" in result.stdout + result.stderr
@@ -63,7 +64,7 @@ def test_parity_still_requires_execute_bits_for_each_required_binary() -> None:
         ):
             file = root / relative
             file.chmod(0o644)
-            result = subprocess.run(["bash", str(ROOT / "lib/parity-check.sh"), str(root)],
+            result = subprocess.run(["bash", str(ROOT / "lib/parity-check.sh"), str(root), str(MANIFEST)],
                                     env=env, capture_output=True, text=True, timeout=30)
             assert result.returncode != 0 and expected in result.stdout + result.stderr
             file.chmod(0o755)
@@ -74,7 +75,7 @@ def test_parity_rejects_a_directory_instead_of_an_executable_file() -> None:
         file = root / "opt/ceralive/ceralive"
         file.unlink()
         file.mkdir(mode=0o755)
-        result = subprocess.run(["bash", str(ROOT / "lib/parity-check.sh"), str(root)],
+        result = subprocess.run(["bash", str(ROOT / "lib/parity-check.sh"), str(root), str(MANIFEST)],
                                 env=env, capture_output=True, text=True, timeout=30)
         assert result.returncode != 0
         assert "ExecStart target missing/not executable" in result.stdout + result.stderr

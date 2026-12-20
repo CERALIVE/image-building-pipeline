@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
-  "checked_at": "2026-12-16T01:23:55.917041+00:00",
+  "checked_at": "2026-12-18T23:20:44.084077+00:00",
   "releases": [
     {
       "component": "CeraUI",
-      "tag": "v2026.12.0",
-      "published_at": "2026-12-16T01:15:47Z",
+      "tag": "v2026.12.2",
+      "published_at": "2026-12-18T22:59:26Z",
       "packages": {
-        "ceralive-device[arm64]": "2026.12.0-20261216T011108.9f892b2",
-        "ceralive-device[amd64]": "2026.12.0-20261216T011218.9f892b2"
+        "ceralive-device[arm64]": "2026.12.2-20261218T225431.1881ba7",
+        "ceralive-device[amd64]": "2026.12.2-20261218T225550.1881ba7"
       }
     },
     {

@@ -1,0 +1,16 @@
+[Unit]
+Description=CeraLive Wi-Fi setup
+# A late submission cannot start setup again after a stop.
+Requisite=ceralive-provision.service
+After=ceralive-provision.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/ceralive-provision connect
+ExecStopPost=/usr/local/sbin/ceralive-provision connect-done
+# Repeat a failed handoff even if the join already saved the network.
+Restart=on-failure
+RestartSec=2
+TimeoutStartSec=120
+TimeoutStopSec=10

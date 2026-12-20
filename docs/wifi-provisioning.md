@@ -4,9 +4,9 @@ How a headless, never-configured CeraLive device is handed WiFi credentials with
 screen or keyboard. This is the end-to-end reference for Task 17 (and for anyone
 debugging the portal on hardware).
 
-- **Trigger + AP bring-up** — Task 11 (`ceralive-provision.sh` part 1)
-- **Captive page + credential handoff + teardown** — Task 14 (`ceralive-provision.sh`
-  part 2 + `ceralive-portal.sh`)
+The provisioning unit owns the hotspot. A separate on-demand unit tries the
+submitted network. Both use systemd jobs rather than persistent setup requests.
+
 - Subsystem summary: [`docs/agents/add-on-subsystem.md`](agents/add-on-subsystem.md) → *First-boot WiFi provisioning portal*
 
 ## Artifacts
@@ -14,49 +14,79 @@ debugging the portal on hardware).
 | File (committed under `mkosi/runtime/`) | Installed to | Role |
 |--------------------------------------------|--------------|------|
 | `ceralive-provision.sh` | `/usr/local/sbin/ceralive-provision` | Trigger, AP bring-up, portal lifecycle, `connect` handoff worker, teardown |
-| `ceralive-provision.service` | `/etc/systemd/system/` | Runs `ceralive-provision start` once at boot |
+| `ceralive-provision.service` | `/etc/systemd/system/` | Boot decision, retry, stop and post-stop cleanup |
+| `ceralive-provision-connect.service` | `/etc/systemd/system/` | On-demand join and restart request |
 | `ceralive-portal.sh` | `/usr/local/sbin/ceralive-portal` | inetd-style bash HTTP handler (the captive page) |
 | `ceralive-portal.socket` | `/etc/systemd/system/` | Socket-activated listener on `192.168.42.1:80` (`Accept=yes`) |
 | `ceralive-portal@.service` | `/etc/systemd/system/` | Per-connection handler instance |
 | `brand/ceralive-mark-small-dark.svg` | `/usr/share/ceralive/brand/ceralive-mark-small-dark.svg` | Vendored CeraLive mark for the dark Ground Control page |
 
-All six are installed by `customize/postinst-lib.sh::setup_provisioning` (single
-source of truth — no inline twin in `mkosi.postinst.chroot`). Only
-`ceralive-provision.service` is enabled at boot; the portal socket + template are
-started/stopped imperatively by `ceralive-provision`.
+`ceralive-wifi-select.sh` is installed beside them as `/usr/local/sbin/ceralive-wifi-select`.
+`setup_provisioning` in `mkosi/customize/postinst.d/networking.sh` installs these
+files and enables only `ceralive-provision.service`.
 
-## State on `/data` (survives reboots and A/B OTA slot swaps)
+## State and ownership
 
-All under `/data/ceralive/provision/`:
+Only `/data/ceralive/provision/force-portal` persists as a setup control across
+boots and A/B slot changes. Start retires older markers, scan and error files,
+receipts and request records, including `teardown-requested`, without acting on
+them. An older slot may still honor an old file if rolled back before cleanup.
+
+Both provisioning directories are private (`0700`). The files below belong to
+this boot only, under `/run/ceralive/provision/` (`0600`):
 
 | File | Meaning |
 |------|---------|
-| `force-portal` | Factory-reset re-trigger flag — start the portal even when profiles exist |
-| `portal-active` | Written while the AP is up; `key=value` (`ssid`, `gateway`, `iface`, `con`, `user_con`) |
-| `teardown-requested` | Out-of-band teardown request honored at next service start |
-| `scan.txt` | Cached visible SSIDs (one per line), scanned **before** the AP came up |
-| `last-error` | After a failed join: `ssid=<name>` + `reason=auth_or_timeout` — shown by the portal |
+| `portal-active` | Attempt identity, written **before** AP creation: boot, interface, PHY, ifindex, permanent MAC, gateway and AP UUID. Not proof of service. Hostname selection excludes only this boot's exact interface/address pair. |
+| `scan.txt` | Network names scanned before activation. Manual entry works with an empty list. |
+| `submission` | Submitted UUID and AP UUID, not credentials. |
+| `last-error` | Failed network and retry reason, shown on the form. |
 
-The WiFi credentials themselves are **never** written here — they go only into
-NetworkManager's own `system-connections` store (`/etc/NetworkManager/system-connections`,
-bind-mounted from `/data/nm/system-connections`, mode `0700`).
+The scripts never write WiFi passwords here. NetworkManager holds the submission
+in memory until the join works, then saves it in its own `system-connections` store
+(`/etc/NetworkManager/system-connections`, bind-mounted from
+`/data/nm/system-connections`, mode `0700`).
 
 ## Trigger (does the portal start this boot?)
 
 Evaluated at runtime by `ceralive-provision start` (the unit cannot express it as a
 static `Condition`):
 
-1. `force-portal` flag present → **start** (factory-reset hook).
-2. Else if there is **any** stored non-AP NM WiFi profile on `/data` → **do not start**
-   (the device can rejoin an uplink). This is the **EC4 OTA-safe** property: a RAUC
-   update that preserves `/data` keeps the profiles, so the portal stays down.
-3. Else wait a **60–90 s grace window** (default 75 s): if NM reports connectivity
-   (`full`/`limited`/`portal`) or a default route appears, an uplink exists → **do not
-   start**. Otherwise → **start**.
+1. `force-portal` bypasses network admission, not startup cleanup, inventory
+   or radio occupancy checks.
+2. Else a saved WiFi profile normally keeps setup down after an OTA. The exception
+   is an infrastructure WPA3-Personal (`sae`) profile pinned to `wlan0` when a
+   successful physical-radio inventory and sysfs both show that `wlan0` is absent.
+   The profile is left intact. Other saved stations and uplinks still count.
+   A saved station normally suppresses setup even
+   out of range or with autoconnect disabled. An AP named `ceralive-ap` does
+   not count as a station. A station of that name does.
+3. Otherwise allow 75 seconds of polling for a default route or NetworkManager
+   `full`, `limited` or `portal` connectivity. Probe time adds to the wait.
+   A retry banner skips the delay. Recheck both connectivity and profiles
+   before opening. A failed final read means failure, not a successful skip.
 
-The device's own `ceralive-ap` profile is excluded from the stored-profile count.
+The inventory uses NetworkManager's `FILENAME`, not autoconnect. Profiles with
+no filename or a runtime path are not saved. Start removes temporary leftovers
+with setup's two names, checking AP mode for `ceralive-ap`. This includes a
+form interrupted after adding a profile but before scheduling a join. This rule
+assumes other applications do not reuse these names for temporary profiles.
+
+Before this check, `start` repairs one older profile. Images before the naming change
+saved the setup network tied to `wlan0`. A profile matches when it is named `ceralive-wifi`,
+is an infrastructure open or `wpa-psk` network whose SSID differs from that name, is pinned
+to `wlan0`, and has no MAC pin or BSSID restriction. When exactly one profile matches, its
+interface pin is cleared. Nothing else is modified. A network whose SSID is literally
+`ceralive-wifi` is left alone: it cannot be told apart from one CeraUI saved.
 
 ## Bring-up (`bring_up_ap`)
+
+Each attempt starts at the beginning of the selector's eligible list. A wrong
+password does not prefer another adapter. Check occupancy before scanning and
+again before activation, including for forced setup. Try the next candidate
+after a radio or bind failure only after removing the old attempt. An uncertain
+socket stop or pending bind prevents reuse. These checks do not reserve a radio
+or cancel work NetworkManager has already accepted.
 
 1. **Scan + cache** visible SSIDs to `scan.txt`. A single radio cannot scan while in AP
    mode, so this must happen *before* the AP is up.
@@ -66,8 +96,19 @@ The device's own `ceralive-ap` profile is excluded from the stored-profile count
    pops its captive-portal sign-in.
 3. **AP up**: NM-native AP (`802-11-wireless.mode ap` + `ipv4.method shared`), SSID
    `CeraLive-Setup-<short-id>`, passphrase `ceralive-setup`, gateway `192.168.42.1/24`.
-4. **Port-80 handoff**: `systemctl stop ceralive.service` (frees `0.0.0.0:80`) →
-   `systemctl start ceralive-portal.socket` (binds `192.168.42.1:80`).
+4. **Port 80**: after activation check for a default route unless forced. The
+   AP's own shared-mode connectivity is not evidence of another uplink. Load
+   `/run/systemd/system/ceralive-portal.socket.d/10-bind.conf` with the selected
+   `BindToDevice`, reload systemd, stop CeraUI, start the socket, then check
+   socket activity and the AP UUID on the radio. The socket condition checks
+   for the binding file, not its validity. This is not an HTTP readiness check.
+
+`start` succeeds only for an active listener and AP, a blocking saved network,
+or connectivity. An offline device with no usable radio fails and retries.
+`Restart=on-failure` starts with a 5-second delay, increases over five steps
+and caps the delay at 5 minutes. There is no start-rate cutoff. A start attempt
+has a 180-second limit. These are not bounds on when a phone will see the page.
+The AP uses `save no`. DNS capture is slot-local and removed on close and start.
 
 ## The captive page (`ceralive-portal.sh`)
 
@@ -101,86 +142,122 @@ release; source tests do not qualify a built or booted image.
   `<datalist>` populated from `scan.txt`, so the operator can pick a scanned network or
   type a hidden/new one. If `last-error` exists, an error banner is shown.
 - **`POST /`** → validate `ssid` (1–32 chars) and `psk` (empty for open, else 8–63 for
-  WPA2); write the profile; answer with a "connecting…" page; trigger the handoff.
+  WPA2). A rejected submission returns the retry form, not a progress message.
 
 ## Credential handoff (the captive-portal handoff problem)
 
-Joining the target network means switching `wlan0` from AP to client mode, which drops
+Joining the target network means switching the radio from AP to client mode, which drops
 the operator's connection to the portal. So the join must be **detached** from the HTTP
 request:
 
-1. The `POST` handler writes the user's profile: `nmcli connection add … con-name
-   ceralive-wifi … wifi-sec.psk <psk>` (credentials → NM storage only). The PSK is passed
-   as quoted argv, never via a shell string or a file. The handler discards both
+1. The `POST` handler adds an in-memory, non-autoconnecting profile with a fresh
+   UUID and `ifname '*'`. `ceralive-wifi` is only its display name. The scripts
+   do not replace an existing profile with the same name. The PSK is passed in
+   quoted argv to NetworkManager, never to the worker or to a file.
+   The handler discards both
    output streams from `nmcli` so the HTTP status line comes first and raw
    diagnostics stay out of the journal. If saving fails, the portal logs the
    operation and exit code, shows the retry form and starts no handoff.
-2. It answers the browser, then fires a detached worker in its own transient unit:
-   `systemd-run --no-block --collect --unit=ceralive-provision-connect
-   --property=RuntimeMaxSec=120 ceralive-provision connect ceralive-wifi`. The transient
-   unit outlives the per-connection portal service (which dies when the AP is torn down).
-3. The worker (`ceralive-provision connect <con>`):
-   - sleeps briefly so the HTTP response flushes,
-   - stops the portal socket and brings the AP connection down (freeing the radio — it
-     does **not** `device disconnect`, which would block the client activation),
-   - joins with a bounded `timeout <hard> nmcli --wait <soft> connection up <con>` and
-     verifies connectivity,
-   - **success** → run the four-condition teardown keeping the new client link,
-   - **failure / timeout** → delete the bad profile, write `last-error`, and re-arm the
-     AP (`bring_up_ap`) so the operator reconnects and retries.
+2. The handler publishes the UUID pair by rename before asking systemd to start
+   the fixed join unit. Only form writers share a short directory lock.
+   For completed forms the last complete pair before drain is used. Publication
+   precedes acknowledgment. A competing interrupted writer can require
+   resubmission. On launch failure the handler tries to restore the prior pair
+   and discard the temporary profile. Connecting is not proof of a join.
+3. `connect` lets the response flush, rechecks the pair, stops the page, reads
+   the submission, verifies the AP and switches only that UUID down. It checks
+   the selected radio again before joining. NetworkManager gets 45 seconds
+   with a 60-second outer guard. The unit has 120 seconds. A usable address,
+   connectivity and the submitted UUID must belong to that radio before save.
+   The saved profile has no interface pin. After a lost save reply, one live
+   readback checks UUID, autoconnect, SSID and the active join. A failed check
+   fails the worker. Live confirmation is not proof of durable storage.
+4. `connect-done` requests a restart if a submission remains or the marked
+   session is not serving. It cannot replace a pending stop.
+   A failed join unit retries after two seconds. `Requisite=` and `After=` tie it
+   to an active provisioning unit. It cannot reopen setup after an explicit stop.
+5. Closing attempts to resolve the submission. Start must finish this before
+   admission. NetworkManager reporting the submitted UUID on disk clears force
+   and the error, including if the worker died after saving. Otherwise cleanup
+   records the error and removes the temporary submission. A power cut between
+   save and flag removal can cause one more forced setup after reboot.
 
-## Teardown — MAC6 end-state (all four)
+The browser shows the network name on the connecting page and retry banner.
+The portal and worker log the operation and outcome without network names,
+profile names, connection UUIDs or passwords. Both disable shell tracing before
+handling credentials and keep trace settings out of child processes.
+They discard raw `nmcli` output from profile
+changes and activation because it can repeat those values. The SSID and password
+remain visible as `nmcli` arguments. Addressing that exposure is a separate PR
+after board tests. These checks do not cover process listings or the whole journal.
 
-| # | Condition | How |
-|---|-----------|-----|
-| a | AP mode disabled | `nmcli connection down` + `delete ceralive-ap` |
-| b | Device joined target | `nmcli connection up <con>` activated + connectivity verified |
-| c | Portal no longer reachable | `systemctl stop ceralive-portal.socket` → port 80 freed |
-| d | CeraUI reachable on new IP | `systemctl start ceralive.service` → re-binds port 80 |
+The captive form still supports open and WPA2 networks only. A preserved WPA3
+network is not repaired by submitting its credentials through this form.
 
-Two teardown entry points:
+### Recovery at job boundaries
 
-- **`connect` success** → `teardown_ap` with **keep-link** (does *not* `device disconnect
-  wlan0`; it is carrying the freshly-joined client connection).
-- **`ceralive-provision teardown`** (verb) or a `teardown-requested` flag → `teardown_ap`
-  also releases `wlan0` (no client connection in this path) and clears the
-  portal-active + force flags.
+This table applies to a setup attempt with a boot-local marker. AP means the
+owned hotspot on its recorded radio. Page means an active socket with its
+binding present, not a successful HTTP probe. Pair means a submission file.
+Either UI state uses the same rule: a running UI does not prove setup closed.
 
-The unit remains active after a successful start, even if boot skipped the
-portal. At stop it runs `ExecStop=/usr/local/sbin/ceralive-provision service-stop`.
-Both paths attempt to remove the portal DNS snippet and deactivate
-`ceralive-ap` without deleting the AP profile or clearing provisioning flags.
+| AP | Page | Pair | Join job | CeraUI | Action |
+|---|---|---|---|---|---|
+| Either | Either | Either | None | Either | On a fresh start, close the previous attempt and resolve any submission before checking admission. Open, skip for a blocking saved network or connectivity, or fail for retry. |
+| Either | Either | Yes | Running | Either | After flush, drain handlers and read the pair again. Join only with verified ownership. If the pair remains, request a parent restart on exit. |
+| Up | Active | No | Running | Either | Keep the working page. Do not join or restart. |
+| Up | Inactive | No | Running | Either | Fail the worker and request a parent restart. |
+| Down | Either | No | Running | Either | Fail the worker and request a parent restart. |
 
-* **Manual unit stop:** queues the listener and handler stops, attempts DNS
-  and AP cleanup, then queues CeraUI startup without waiting. The portal
-  stops replace any reversible pending portal starts. Systemd runs the
-  accepted stop jobs before CeraUI starts, even after `ExecStop` returns.
-  If the manager rejects a job, `ExecStop` reports the failure and still
-  attempts the remaining jobs unless shutdown intervenes. A stop command
-  returning does not mean CeraUI is ready yet. The explicit
-  `ceralive-provision stop` still waits for portal stops before requesting CeraUI.
-* **Shutdown cleanup:** only the manager output `stopping` selects this path.
-  It requests both portal stops without waiting for the jobs to complete and
-  never requests a CeraUI start. Failure to queue a stop does not prevent the
-  remaining cleanup attempts.
+An unknown radio or socket result cannot confirm a working page. A failed
+restart request fails the join unit so systemd can retry. A stop takes priority
+in every row: cancel the join, close setup, and do not schedule a new opening.
+Without a marker and pair the worker has no session to change. A plain start
+of an already active unit does not run a new decision. This is not a monitor.
 
-## Port-80 / 443 coexistence
+A lost launch reply can make the handler withdraw a pair after the worker
+has seen it. The worker checks again before stopping the page. If withdrawal
+happens during drain, the post-stop hook checks the page and AP even though
+the pair is gone. A retry cannot declare an unserved hotspot idle.
 
-Three actors want HTTP ports in production:
+## Stopping and restoring CeraUI
 
-- **CeraUI backend** (`ceralive.service`) binds `[80, 8080, 81]`, trying 80 first.
-- **nginx TLS front** (Task 15) binds **443** and reverse-proxies to the backend on
-  `127.0.0.1:80`.
-- **The captive portal** needs `192.168.42.1:80` for captive UX.
+- `systemctl start ceralive-provision.service` does nothing if already active,
+  even after a skipped start. Use `systemctl restart ceralive-provision.service`
+  for a fresh decision. Do not run its internal hooks by hand.
+- `ceralive-provision stop` delegates to `systemctl stop ceralive-provision.service`.
+  It cancels retries and preserves force unless resolving a saved submission.
+  `ceralive-provision teardown` clears force **before** asking for that stop, even if refused. Both
+  commands require the marker to be gone before reporting success. Neither
+  disconnects a whole device. Manual `shutdown` and `settle` are gone.
+- Systemd propagates the stop to the listener even if both cleanup commands die.
+  `service-stop` runs at stop and again after stop, including after an interrupted
+  start that skipped the first hook. A clean skipped start has nothing to close.
+  The hook queues listener and handler stops, removes the binding and DNS capture,
+  and checks the temporary AP's UUID and mode before deletion. An ambiguous
+  operation or refused request leaves the marker for another pass.
+- Manager output `stopping`, even with nonzero status, suppresses the CeraUI
+  request. Otherwise, including an empty or failed read, the hook clears the
+  restart limit with `reset-failed`, then queues a restart if the binding was
+  present or a start otherwise. `OnFailure` provides a fallback without replacing
+  a pending shutdown. Restoration can replace an ordinary queued UI stop, not
+  a pending provisioning stop. If both cleanup commands die while CeraUI is
+  rate-limited, the fallback alone cannot clear the limit. No later verifier
+  confirms UI startup. The 10-second stop timeout applies to each command, not
+  to the whole shutdown. A timeout can interrupt cleanup.
 
-`0.0.0.0:80` (the backend) conflicts with `192.168.42.1:80` (the portal), so provisioning
-stops the backend for the AP window and restarts it on teardown — `Restart=always` does
-**not** re-fire on an explicit `systemctl stop`, so the backend stays down until teardown.
-nginx on 443 is unaffected; while there is no uplink there is no 443 client, and its
-`127.0.0.1:80` upstream simply returns 502 until the backend restarts. After teardown the
-backend re-binds 80, nginx's upstream recovers, and the device is reachable at
-its selected mDNS hostname on the new network (`https://ceralive.local`,
-`https://ceralive2.local`, and so on).
+**Outside shutdown, cleanup requests CeraUI even if the AP stays up.** If CeraUI
+starts, anyone nearby with the documented setup password may reach it while
+the AP remains active. Reboot and verify closure.
+
+The socket and handlers are ordered before CeraUI. If port 80 is still occupied,
+CeraUI can exit instead of falling back to 8080. An accepted job is not proof of
+an HTTP response. The nginx front on 443 can return 502 until its upstream on
+`127.0.0.1:80` returns, including over a forced or late uplink. A cable connected
+after the page opens does not automatically close it. Finish setup or stop it.
+A radio unplug, NetworkManager crash or listener loss after successful startup
+is not monitored. Restart provisioning or reboot. If CeraUI itself fails after
+job acceptance, inspect its journal and confirm port 80 is free before restarting.
 
 ## Hardware qualification (`[PARTIAL]` overall)
 
@@ -205,21 +282,11 @@ its routed summary is in [`docs/agents/add-on-subsystem.md`](agents/add-on-subsy
 
 ## Verification
 
-`tests/provision-portal.test.sh` runs offline with no radio or live systemd
-manager. It stubs `nmcli` / `ip` / `systemctl` / `systemd-run` / `timeout` and drives the
-real scripts through bring-up, the `GET`/`POST` page, the credential handoff, all four
-MAC6 conditions, the wrong-passphrase retry, the hard-timeout return-to-AP, and the
-out-of-band teardown verb. It also drives the unit's configured `ExecStop` after
-a simulated uplink start that skips the portal, with an AP deactivation timeout,
-with a rejected asynchronous portal stop request, and for manual stops. In the
-rejected request and manual cases it checks scoped DNS removal and preservation
-of the markers. In every stop scenario, the complete stub ledger permits only
-one bounded AP deactivation request and no other NetworkManager calls. After
-rejection, it forbids any start and any blocking stop.
-In the manual case it observes DNS removal and the AP request before the
-CeraUI start request. A fake manager holds a handler past the effective
-unit deadline and checks that CeraUI becomes active after the drain; native
-unit verification checks the ordering edges separately.
+`tests/provision-portal.test.sh` drives the real scripts with simulated jobs,
+NetworkManager, radios, timeouts and routes. It checks GET, POST, form errors,
+boot-local permissions, private worker output and manager metadata, stop ordering,
+manager uncertainty, rejected requests and a handler held until both stop
+commands return. A FIFO blocks the hung join under a real timeout.
 It is gated in `tests/postinst-wiring.bats`
 (*"provision portal: offline harness proves the 4-condition teardown + handoff"*).
 Its GET scenarios also compare the embedded mark's SHA-256 to the vendored file,
@@ -228,9 +295,15 @@ reject the retired page colors, and prove the form still serves without artwork.
 the lock, notice and installer wiring, including tamper, orphan and missing-notice
 non-vacuity probes.
 
+The recovery cases cover changed boot IDs, interrupted joins, wrong passwords,
+reselection, ownership, lost save replies and a refused restart. Injected failures
+and kills check the surviving cleanup steps against unrelated station data.
+The fixture drives unit commands and models the queue. It cannot certify real
+manager timing, NetworkManager persistence or a phone's connection.
+
 The unit check uses native `systemctl --root` and `systemd-analyze verify` in
 scratch roots with generators disabled. It compares the installed and preset
-links, dependency edges on the three guarded units and three boot and shutdown
+links, dependency edges on the four guarded units and three boot and shutdown
 targets, ordered commands, selected lifecycle settings, conditions, assertions,
 and selected execution context against a separate expected fixture. The
 execution context projection includes environment directives, `ExecSearchPath`,
@@ -246,25 +319,24 @@ does not load package units or presets, run image or host generators, evaluate
 conditions on a device, or verify values from live environment files. The
 native debug dump is not a stable API. Command comparisons cover the ordered
 argv that the dump exposes, not execution flags it omits. Only edges reported
-for the staged graph are compared. No real jobs are submitted.
+for the staged graph are compared. The default suite submits no real jobs.
 
-On hardware, after submitting credentials, confirm: the `CeraLive-Setup-*` hotspot
-disappears, `journalctl -t ceralive-provision -t ceralive-portal` shows the join +
-teardown, and CeraUI answers on the device's new IP or selected `.local`
-hostname (`ceralive.local`, `ceralive2.local`, and so on).
+For a separate, opt-in loopback check on a host with a user systemd manager,
+`curl` and delegated scopes, run `tests/provision-portal.test.sh --private-manager`
+with `entry`, `flush` or `drain` as the next argument. A FIFO holds the worker
+at that boundary until a real HTTP POST receives the failed-launch response.
+After jobs finish, check that the withdrawn network was not joined and either
+GET returns the form or the AP is gone and the UI stand-in is active. The
+radio and NetworkManager are still simulated.
 
-### Shutdown cleanup
+Before release build an image and check Rock onboard, M.2 and USB and Orange
+M.2 and USB with a phone. Test the first candidate failing, a late radio, a bad
+then good password, stop during join, shutdown, reboot during setup and upgrade
+and rollback. Confirm all four results after a successful join:
 
-`service-stop` dispatches on the output of `systemctl is-system-running`,
-regardless of its exit status. `stopping` selects shutdown cleanup even on a
-nonzero exit. Any other output, including empty output from a failed query,
-selects manual cleanup. The explicit `stop` and `teardown` commands also request
-CeraUI startup; neither checks the manager state.
-
-Both unit paths attempt AP deactivation with `timeout --kill-after=1 5` and
-`nmcli --wait 3`. The manual unit path rechecks the manager after cleanup and
-won't replace a conflicting shutdown job when queuing restoration.
-The portal requests still require manager communication: `--no-block`
-does not wait for job completion but does not remove all waits.
-`TimeoutStopSec=10` sets the deadline for entering timeout handling. It is not
-evidence of successful cleanup, a clean board shutdown, or a bound on reboot time.
+1. The hotspot and owned AP profile disappear.
+2. The submitted UUID is active on the selected radio. Check the saved filename
+   and reconnect after reboot, not only a successful live readback.
+3. The portal socket is inactive. Check `ss -ltn` and the unit journals.
+4. Verify CeraUI locally with `curl -f http://127.0.0.1/` and on the phone via
+   the new IP or selected `.local` name. A queued or active unit is not enough.

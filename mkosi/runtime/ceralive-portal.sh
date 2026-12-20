@@ -16,18 +16,19 @@
 #                      from the pre-AP scan cache (single radio can't scan in AP mode)
 #                      and free-text entry is always allowed. A prior failed attempt is
 #                      shown as an error banner (read from the last-error marker).
-#   POST /           → validate ssid/passphrase, write the NM profile via nmcli
-#                      (credentials go ONLY into NM's /data-backed store — never a file),
-#                      answer with a "connecting…" page, then trigger the DETACHED
-#                      handoff worker `ceralive-provision connect <con>` via systemd-run
-#                      (it must outlive THIS per-connection service, which dies when the
-#                      AP — and thus this socket — is torn down).
+#   POST /           → validate ssid/passphrase, add an in-memory NM profile via nmcli
+#                      (the scripts never write credentials to a file),
+#                      publish the submission, then request the fixed join unit.
+#                      The worker drains handlers before switching radio modes.
 #
 # Credentials are passed to nmcli as quoted argv (no shell string), so there is no
 # injection path; nmcli treats the SSID/PSK literally.
 #
 # shellcheck shell=bash
 
+# Keep traces off the socket and journal. Unsetting BASH_XTRACEFD can close stdout.
+{ set +x; } >/dev/null 2>&1
+export -n SHELLOPTS BASH_XTRACEFD PS4
 set -uo pipefail
 
 PROG="ceralive-portal"
@@ -35,15 +36,16 @@ log() { logger -t "${PROG}" -- "$*" 2>/dev/null || true; }
 
 # --- config / test seams (overridable for the offline proof harness) ----------
 NMCLI="${NMCLI:-nmcli}"
-SYSTEMD_RUN="${SYSTEMD_RUN:-systemd-run}"
-AP_IFACE="${CERALIVE_AP_IFACE:-wlan0}"
-PROVISION_BIN="${CERALIVE_PROVISION_BIN:-/usr/local/sbin/ceralive-provision}"
+SYSTEMCTL="${SYSTEMCTL:-systemctl}"
 USER_CON_NAME="${CERALIVE_USER_CON_NAME:-ceralive-wifi}"
+UUID_FILE="${CERALIVE_UUID_FILE:-/proc/sys/kernel/random/uuid}"
 
-STATE_DIR="${CERALIVE_PROVISION_STATE_DIR:-/data/ceralive/provision}"
-ACTIVE_FLAG="${CERALIVE_PROVISION_ACTIVE_FLAG:-${STATE_DIR}/portal-active}"
-SCAN_CACHE="${CERALIVE_PROVISION_SCAN_CACHE:-${STATE_DIR}/scan.txt}"
-ERROR_MARKER="${CERALIVE_PROVISION_ERROR_MARKER:-${STATE_DIR}/last-error}"
+ACTIVE_FLAG="${CERALIVE_PROVISION_ACTIVE_FLAG:-/run/ceralive/provision/portal-active}"
+RUN_DIR="${ACTIVE_FLAG%/*}"
+SUBMISSION_FILE="${RUN_DIR}/submission"
+SCAN_CACHE="${CERALIVE_PROVISION_SCAN_CACHE:-${RUN_DIR}/scan.txt}"
+ERROR_MARKER="${CERALIVE_PROVISION_ERROR_MARKER:-${RUN_DIR}/last-error}"
+SOCKET_DROPIN="${CERALIVE_PORTAL_SOCKET_DROPIN:-/run/systemd/system/ceralive-portal.socket.d/10-bind.conf}"
 HOSTNAME_FILE="${CERALIVE_HOSTNAME_FILE:-/etc/hostname}"
 HOST_INDEX_FILE="${CERALIVE_HOSTNAME_INDEX_FILE:-/etc/ceralive/host_index}"
 HOSTNAME_BIN="${CERALIVE_HOSTNAME_BIN:-hostname}"
@@ -52,7 +54,6 @@ TIMEOUT="${CERALIVE_TIMEOUT:-timeout}"
 
 READ_TIMEOUT="${CERALIVE_PORTAL_READ_TIMEOUT:-5}"     # bound a slow/hung client
 MAX_BODY="${CERALIVE_PORTAL_MAX_BODY:-4096}"          # cap the POST body read
-CONNECT_RUNTIME_MAX="${CERALIVE_CONNECT_RUNTIME_MAX:-120}"  # hard cap on the detached worker
 PORTAL_MARK_SVG="${CERALIVE_PORTAL_MARK_SVG:-/usr/share/ceralive/brand/ceralive-mark-small-dark.svg}"
 PORTAL_MARK_MAX_BYTES=65536
 
@@ -238,8 +239,8 @@ HTML
            placeholder="Leave empty for an open network">
     <button type="submit">Connect</button>
   </form>
-  <p class="muted">The device will leave this setup hotspot and join your network.
-     If the password is wrong, this page reappears so you can retry.</p>
+  <p class="muted">The setup hotspot may disappear while the device tries to join.
+     If it returns, reconnect to it and check your network details.</p>
 </div></body></html>
 HTML
   }
@@ -257,9 +258,8 @@ render_connecting() {
   { page_head "Connecting…"
     printf '  <h1>Connecting to %s…</h1>\n' "${ssid}"
     cat <<'HTML'
-  <p class="muted">The CeraLive device is leaving the setup hotspot and joining your
-     network now. This hotspot will disappear. If it comes back, the password was
-     wrong — reconnect to it and try again. Otherwise the device is online; reach
+  <p class="muted">The device will try to join your network. If the setup hotspot
+     returns, reconnect to it and try again. Once connected, look for
 HTML
     printf '     CeraUI on your network %s.</p>\n' "${destination}"
     cat <<'HTML'
@@ -293,31 +293,38 @@ HTML
 }
 
 # --- credential handoff -------------------------------------------------------
-# Persist the user's network as a NM profile (credentials land ONLY in NM storage).
-# Fixed con-name → retries overwrite cleanly; counted by the provision trigger so the
-# portal stays down on the next boot once a profile exists (EC4).
+# The display name is not ownership. Add a fresh, in-memory NM profile and hand
+# its UUID and the serving AP identity to the worker.
 # stdout is the client socket. Discard stderr too: diagnostics can echo form values.
 write_user_profile() {
-  local ssid="$1" psk="$2"
-  local -a add=(connection add type wifi con-name "${USER_CON_NAME}" ifname "${AP_IFACE}"
-                ssid "${ssid}" autoconnect yes)
-  [ -n "${psk}" ] && add+=(wifi-sec.key-mgmt wpa-psk wifi-sec.psk "${psk}")
-  "${NMCLI}" connection delete "${USER_CON_NAME}" >/dev/null 2>&1 || true
-  "${NMCLI}" "${add[@]}" >/dev/null 2>&1
+  local uuid="$1" ssid="$2" psk="$3"
+  local -a security=()
+  [[ -z "${psk}" ]] || security=(wifi-sec.key-mgmt wpa-psk wifi-sec.psk "${psk}")
+  "${NMCLI}" connection add type wifi con-name "${USER_CON_NAME}" ifname '*' \
+    ssid "${ssid}" save no autoconnect no connection.uuid "${uuid}" "${security[@]}" >/dev/null 2>&1
 }
 
-# Fire the detached handoff worker in its own transient unit so it survives this
-# per-connection service (and the AP) being torn down. RuntimeMaxSec is the hard
-# timeout that guarantees a return to AP mode rather than a headless-dead device.
-trigger_connect() {
-  "${SYSTEMD_RUN}" --no-block --collect \
-    --unit=ceralive-provision-connect \
-    --property=RuntimeMaxSec="${CONNECT_RUNTIME_MAX}" \
-    "${PROVISION_BIN}" connect "${USER_CON_NAME}" >/dev/null 2>&1
-}
+# Publish a complete pair before asking the manager. Serialize only competing
+# form writes, never a lifecycle job. A refused second POST leaves the first
+# accepted submission in place. The worker drains handlers before reading.
+trigger_connect() (
+  local temp previous='' fd
+  exec {fd}<"${RUN_DIR}" && flock -w 2 "${fd}" || return 1
+  [[ -f "${SOCKET_DROPIN}" && "$(sed -n 's/^ap_uuid=//p' "${ACTIVE_FLAG}")" == "$2" ]] || return 1
+  if [[ -f "${SUBMISSION_FILE}" ]]; then previous="$(<"${SUBMISSION_FILE}")"; fi
+  temp="$(mktemp "${SUBMISSION_FILE}.XXXXXX")" || return 1
+  if ! printf '%s %s\n' "$1" "$2" >"${temp}" || ! mv -fT -- "${temp}" "${SUBMISSION_FILE}"; then
+    rm -f -- "${temp}"
+    return 1
+  fi
+  "${SYSTEMCTL}" --no-block --job-mode=fail start ceralive-provision-connect.service >/dev/null 2>&1 && return 0
+  if [[ -n "${previous}" ]]; then printf '%s\n' "${previous}" >"${SUBMISSION_FILE}"
+  else rm -f -- "${SUBMISSION_FILE}"; fi
+  return 1
+)
 
 handle_post() {
-  local body="$1" ssid psk
+  local body="$1" ssid psk uuid profiles ap_uuid response
   ssid="$(urldecode "$(form_field "${body}" ssid)")"
   psk="$(urldecode "$(form_field "${body}" psk)")"
 
@@ -330,16 +337,42 @@ handle_post() {
     return 0
   fi
 
-  write_user_profile "${ssid}" "${psk}" || {
+  # A stopped or ending setup session takes no more credentials.
+  if [[ ! -f "${ACTIVE_FLAG}" || ! -f "${SOCKET_DROPIN}" ]]; then
+    send_response "200 OK" "$(render_invalid "Setup is closing on this device, so the network was not saved.")"
+    return 0
+  fi
+  ap_uuid="$(sed -n 's/^ap_uuid=//p' "${ACTIVE_FLAG}" 2>/dev/null)"
+  if [[ ! "${ap_uuid}" =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]] ||
+    ! IFS= read -r uuid <"${UUID_FILE}" ||
+    [[ ! "${uuid}" =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]] ||
+    ! profiles="$("${NMCLI}" -g UUID connection show 2>/dev/null)" ||
+    grep -qxF -- "${uuid}" <<<"${profiles}"; then
+    send_response "200 OK" "$(render_invalid "Could not save the network profile. Please try again.")"
+    return 0
+  fi
+  write_user_profile "${uuid}" "${ssid}" "${psk}" || {
     log "nmcli connection add failed (rc=$?)"
+    # An error can arrive after NM accepted the add. This UUID was absent
+    # before the request; only remove it if the profile is now visible.
+    if profiles="$("${NMCLI}" -g UUID connection show 2>/dev/null)" &&
+      grep -qxF -- "${uuid}" <<<"${profiles}"; then
+      "${NMCLI}" connection delete uuid "${uuid}" >/dev/null 2>&1 ||
+        log "could not remove the failed setup profile"
+    fi
     send_response "200 OK" "$(render_invalid "Could not save the network profile. Please try again.")"
     return 0
   }
 
-  log "stored NM profile '${USER_CON_NAME}'; triggering handoff"
-  send_response "200 OK" "$(render_connecting "${ssid}")"
-  # Answer first, hand off second — the worker drops the AP that is carrying this socket.
-  trigger_connect
+  response="$(render_connecting "${ssid}")"
+  if trigger_connect "${uuid}" "${ap_uuid}"; then
+    send_response "200 OK" "${response}"
+  else
+    "${NMCLI}" connection delete uuid "${uuid}" >/dev/null 2>&1 ||
+      log "could not remove the unscheduled setup profile"
+    log "could not queue setup handoff"
+    send_response "200 OK" "$(render_invalid "Could not start the connection. Please try again.")"
+  fi
 }
 
 # --- request loop (single request per connection) -----------------------------

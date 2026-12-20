@@ -18,11 +18,13 @@
 #                    .tar → archive listing (tar -t); dir → tree present
 #       * materializes the rootfs (extract .tar / loop-mount .img / use dir),
 #         then runs lib/parity-check.sh against it (packages / ceralive user +
-#         groups / services / SRTLA routing / udev / apt — the task-16 checklist)
+#         groups / services / retired SRTLA routing absent / udev / apt — the
+#         task-16 checklist)
 #       * first-party binaries staged in the rootfs (/usr/bin/cerastream,
 #         srtla_send) when the first-party layer is present
 #       * board-quirk artifacts present in the rootfs (HDMI-capture udev rule,
-#         modem source-routing) as resolved from the board manifest
+#         ModemManager SIM-detection rows, and USB power rule) as specified by
+#         the board manifest
 #
 #   LIVE mode (hardware REQUIRED) — SSH-based assertions against a booted board.
 #     Drive with BOARD_IP=<ip> (SSH_USER/SSH_PORT optional). Asserts:
@@ -42,7 +44,8 @@
 #
 # If neither BOARD_IP nor IMAGE_PATH is set, STATIC mode auto-discovers the most
 # recent artifact under images/<BOARD>/ and falls back to the mkosi build tree
-# (build/runtime, else build/platform) so it is always runnable in CI.
+# (build/runtime, else build/platform). Every selected tree must pass parity;
+# discovery failure or a partial tree is a hard failure.
 #
 # DESIGN (inherited from common.sh + task-16 parity-check.sh):
 #   * strict mode from common.sh; ERR trap dropped — this script COLLECTS
@@ -67,6 +70,8 @@ PIPELINE_DIR="$(cd "${HERE}/.." && pwd)"
 
 # shellcheck source=../lib/common.sh
 source "${PIPELINE_DIR}/lib/common.sh"
+# shellcheck source=lib/shared/parity-inputs.sh
+source "${PIPELINE_DIR}/lib/shared/parity-inputs.sh"
 
 # common.sh installs an ERR trap that exits 1; like parity-check.sh we collect
 # failures and report a summary, so drop the trap and own the exit code.
@@ -114,13 +119,13 @@ cleanup() {
     if mountpoint -q "${m}" 2>/dev/null; then sudo umount "${m}" 2>/dev/null || umount "${m}" 2>/dev/null || true; fi
   done
   for d in "${CLEANUP_DIRS[@]:-}"; do
-    [[ -n "${d}" && -d "${d}" ]] && rm -rf "${d}"
+    if [[ -n "${d}" && -d "${d}" ]]; then rm -rf "${d}"; fi
   done
 }
 trap cleanup EXIT
 
 # ---------------------------------------------------------------------------
-# resolve_manifest — locate the board manifest (yaml/yml) for ${BOARD}.
+# resolve_manifest — locate the board manifest for ${BOARD}.
 # ---------------------------------------------------------------------------
 resolve_manifest() {
   local ext f
@@ -132,25 +137,35 @@ resolve_manifest() {
 }
 
 # ---------------------------------------------------------------------------
-# load_quirks <manifest> — read the `quirks:` block and export QUIRK_<key>=value.
-# Manifest-driven: NO board name or quirk list is hardcoded here; whatever the
-# YAML declares becomes a QUIRK_* var the assertions consult.
+# load_quirks <manifest> — validate the selected board before exporting its quirks.
+# Quirks are manifest-driven; the selected board's ID is not.
 # ---------------------------------------------------------------------------
 load_quirks() {
-  local manifest="$1" line key val
+  local manifest="$1" line key val output resolver
+  resolver="$(realpath -e "${PIPELINE_DIR}/lib/resolve.py")" || return 1
+  output="$(python3 - "${manifest}" "${resolver%/*}" "${BOARD}" <<'PY'
+import sys
+
+sys.dont_write_bytecode = True
+manifest, resolver_dir, selected = sys.argv[1:]
+sys.path.insert(0, resolver_dir)
+from resolve import load_json, load_yaml, validate
+
+board = load_yaml(manifest)
+validate(board, load_json(f"{resolver_dir}/../manifests/schema/board.schema.json"), manifest)
+# The manifest stem is the board ID except for Orange's stable Armbian ID.
+expected = "orangepi5-plus" if selected == "orange-pi-5-plus" else selected
+if board["board_id"] != expected:
+    sys.exit(f"board manifest identity mismatch: {selected} expects {expected}, got {board['board_id']}")
+for key, value in board.get("quirks", {}).items():
+    print(f"{key}={value}")
+PY
+  )" || return 1
   while IFS= read -r line; do
     key="${line%%=*}"; val="${line#*=}"
     [[ -n "${key}" ]] || continue
     export "QUIRK_${key}=${val}"
-  done < <(
-    python3 - "$manifest" <<'PY'
-import sys, yaml
-with open(sys.argv[1]) as f:
-    doc = yaml.safe_load(f) or {}
-for k, v in (doc.get("quirks") or {}).items():
-    print(f"{k}={v}")
-PY
-  )
+  done <<<"${output}"
 }
 
 quirk() {                                   # quirk <key> → value (or empty)
@@ -239,7 +254,9 @@ static_structure_check() {
   esac
 
   if [[ -d "${img}" ]]; then
-    if [[ -d "${img}/usr" && -d "${img}/etc" ]]; then
+    local PARITY_PROBES=$'/usr\n/etc'
+    if parity_prepare_inputs "${img}" &&
+        [[ -d "${PARITY_INPUT[/usr]:-}" && -d "${PARITY_INPUT[/etc]:-}" ]]; then
       pass "rootfs directory has the expected top-level layout (usr/ etc/)"
     else
       fail "rootfs directory ${img} missing usr/ or etc/"
@@ -278,9 +295,16 @@ static_structure_check() {
 # static_rootfs_assertions <rootfs> — content checks beyond parity-check.sh:
 # first-party binaries + manifest-quirk artifacts.
 static_rootfs_assertions() {
-  local root="$1" b
+  local root="$1" b rules hardware
+  # Resolve smoke's extra reads using the same root-relative rules as parity.
+  local PARITY_PROBES
+  printf -v PARITY_PROBES '%s\n' "${EXPECTED_BINARIES[@]}" "${PARITY_UDEV}" "${PARITY_HARDWARE_RULE}"
+  if ! parity_prepare_inputs "${root}"; then
+    fail "STATIC smoke: could not resolve rootfs inputs"
+    return
+  fi
   for b in "${EXPECTED_BINARIES[@]}"; do
-    if [[ -e "${root}${b}" ]]; then
+    if [[ -n "${PARITY_INPUT[${b}]:-}" ]]; then
       pass "binary staged in rootfs: ${b}"
     else
       warn "binary ${b} absent in rootfs (first-party .debs need R2/gh creds — CI mode)"
@@ -289,23 +313,25 @@ static_rootfs_assertions() {
 
   # Manifest-quirk artifacts at the filesystem level (the LIVE-mode hardware
   # assertions check the running result of these same quirks).
+  rules="${PARITY_INPUT[${PARITY_UDEV}]:-}"
+  hardware="${PARITY_INPUT[${PARITY_HARDWARE_RULE}]:-}"
   if [[ -n "$(quirk hdmi_input_emi_shield)" ]]; then
-    if grep -rqsE 'video4linux|rk_hdmirx' "${root}/etc/udev/rules.d/" 2>/dev/null; then
+    if { [[ -f "${hardware}" ]] && grep -qsE 'video4linux|rk_hdmirx' "${hardware}"; } ||
+        { [[ -d "${rules}" ]] && grep -rqsE 'video4linux|rk_hdmirx' "${rules}"; }; then
       pass "quirk hdmi_input_emi_shield: HDMI-capture udev rule present in rootfs"
     else
       fail "quirk hdmi_input_emi_shield: no HDMI/video4linux udev rule in rootfs"
     fi
   fi
   if [[ "$(quirk m2_modem_sim_workaround)" == "required" ]]; then
-    if grep -qsF 'QUIRK m2_modem_sim_workaround' \
-         "${root}/etc/udev/rules.d/99-ceralive-hardware.rules" 2>/dev/null; then
+    if [[ -f "${hardware}" ]] && grep -qsF 'QUIRK m2_modem_sim_workaround' "${hardware}"; then
       pass "quirk m2_modem_sim_workaround: ModemManager SIM-detection udev rows present in rootfs"
     else
       fail "quirk m2_modem_sim_workaround: ModemManager SIM-detection udev rows absent in rootfs"
     fi
   fi
   if [[ -n "$(quirk usb_power_optimization)" ]]; then
-    if [[ -f "${root}/etc/udev/rules.d/99-ceralive-hardware.rules" ]]; then
+    if [[ -f "${hardware}" ]]; then
       pass "quirk usb_power_optimization: CeraLive udev hardware rule present in rootfs"
     else
       fail "quirk usb_power_optimization: CeraLive udev hardware rule absent in rootfs"
@@ -326,10 +352,10 @@ discover_artifact() {
 }
 
 run_static_mode() {
-  local img="${IMAGE_PATH}"
+  local manifest="$1" img="${IMAGE_PATH}"
   if [[ -z "${img}" ]]; then
     if ! img="$(discover_artifact)"; then
-      warn "STATIC mode: no IMAGE_PATH and no artifact under ${IMAGES_DIR}/${BOARD}/ or ${MKOSI_BUILD_DIR}/ — nothing to validate"
+      fail "STATIC mode: no IMAGE_PATH and no artifact under ${IMAGES_DIR}/${BOARD}/ or ${MKOSI_BUILD_DIR}/ — nothing to validate"
       return
     fi
     log_info "STATIC mode: auto-discovered artifact ${img}"
@@ -342,19 +368,15 @@ run_static_mode() {
   local root=""
   if materialize_rootfs "${img}" root && [[ -n "${root}" ]]; then
     log_info "materialized rootfs at ${root}"
-    if [[ -f "${root}/var/lib/dpkg/status" ]]; then
-      log_info "--- running lib/parity-check.sh against the materialized rootfs ---"
-      if "${PARITY_CHECK_SH}" "${root}"; then
-        pass "parity-check.sh PASSED against the artifact rootfs"
-      else
-        fail "parity-check.sh FAILED against the artifact rootfs"
-      fi
+    log_info "--- running lib/parity-check.sh against the materialized rootfs ---"
+    if "${PARITY_CHECK_SH}" "${root}" "${manifest}"; then
+      pass "parity-check.sh PASSED against the artifact rootfs"
     else
-      warn "materialized tree has no dpkg status (${root}/var/lib/dpkg/status) — partial rootfs (e.g. platform layer, not runtime); skipping parity-check.sh"
+      fail "parity-check.sh FAILED against the artifact rootfs"
     fi
     static_rootfs_assertions "${root}"
   else
-    warn "could not materialize a readable rootfs from ${img} — ran structure checks only (mount needs root/guestfish)"
+    fail "could not materialize a readable rootfs from ${img} — parity-check.sh did not run"
   fi
 }
 
@@ -449,36 +471,39 @@ live_quirk_checks() {
 # the SAME lib/parity-check.sh against it. This is how the full task-16 parity
 # gate runs as part of LIVE mode (the harness's authoritative parity proof).
 live_full_parity() {
+  local manifest="$1"
   if ! command -v rsync >/dev/null 2>&1; then
     fail "rsync not on the host — LIVE full parity-check.sh is required"
     return
   fi
-  local root; root="$(mktemp -d)"; CLEANUP_DIRS+=("${root}")
-  # Only the paths parity-check.sh reads — keep the transfer minimal.
-  local paths=(
-    /etc/passwd /etc/group
-    /etc/systemd/system /usr/lib/systemd/system
-    /etc/iproute2/rt_tables
-    /etc/dhcp/dhclient-exit-hooks.d
-    /etc/NetworkManager/dispatcher.d
-    /etc/udev/rules.d
-    /etc/apt/sources.list.d
-    /var/lib/dpkg/status
-  )
+  local work root inputs PARITY_PROBES
+  work="$(mktemp -d)" || { fail "LIVE parity: could not create collection directory"; return; }
+  CLEANUP_DIRS+=("${work}")
+  root="${work}/rootfs"
+  inputs="${work}/inputs"
+  mkdir -- "${root}" || { fail "LIVE parity: could not create rootfs directory"; return; }
+  if ! PARITY_PROBES="$(parity_probe_list)"; then
+    fail "LIVE parity: modem ownership ledger unreadable: ${PARITY_MODEM_LEDGER}"
+    return
+  fi
+  # Build the list at the source: the destination cannot tell a genuinely
+  # dangling link from a link whose backing node was never requested.
   log_info "--- LIVE full parity: rsyncing parity subtree off the board ---"
-  if rsync -aR -e "ssh ${SSH_BASE_OPTS[*]} -p ${SSH_PORT}" \
-        "${SSH_USER}@${BOARD_IP}:$(IFS=' '; echo "${paths[*]}")" "${root}/" >/dev/null 2>&1; then
-    if [[ -f "${root}/var/lib/dpkg/status" ]]; then
-      if "${PARITY_CHECK_SH}" "${root}"; then
-        pass "LIVE parity-check.sh PASSED against the running board's filesystem"
-      else
-        fail "LIVE parity-check.sh FAILED against the running board's filesystem"
-      fi
-    else
-      fail "LIVE parity: dpkg status not pulled — cannot run required parity-check.sh"
-    fi
-  else
+  if ! parity_remote_plan | ssh_run 'bash -s' >"${inputs}"; then
+    fail "LIVE parity: could not resolve parity inputs on the board"
+    return
+  fi
+  # --files-from does not imply recursion with -a: the shared inventory lists
+  # each physical entry explicitly, so directory targets cannot pull siblings.
+  if ! rsync -aR --from0 --files-from="${inputs}" -e "ssh ${SSH_BASE_OPTS[*]} -p ${SSH_PORT}" \
+      "${SSH_USER}@${BOARD_IP}:/" "${root}/"; then
     fail "LIVE parity: rsync of the parity subtree failed — required parity-check.sh did not run"
+    return
+  fi
+  if "${PARITY_CHECK_SH}" "${root}" "${manifest}"; then
+    pass "LIVE parity-check.sh PASSED against the running board's filesystem"
+  else
+    fail "LIVE parity: parity-check.sh FAILED against the running board's filesystem"
   fi
 }
 
@@ -493,7 +518,7 @@ run_live_mode() {
   live_user_check
   live_binary_check
   live_quirk_checks
-  live_full_parity
+  live_full_parity "$1"
 }
 
 # ===========================================================================
@@ -501,13 +526,14 @@ run_live_mode() {
 # ===========================================================================
 main() {
   require_cmd python3
+  [[ "${BOARD}" =~ ^[a-z0-9][a-z0-9-]*$ ]] || die "board name is not a manifest stem: '${BOARD}'"
 
   local manifest
-  if manifest="$(resolve_manifest)"; then
+  if manifest="$(resolve_manifest)" && parity_has_board_manifest "${manifest}"; then
     log_info "board manifest: ${manifest}"
-    load_quirks "${manifest}"
+    load_quirks "${manifest}" || die "cannot admit board manifest for '${BOARD}': ${manifest}"
   else
-    warn "no manifest for board '${BOARD}' under ${BOARDS_DIR}/ — quirk-driven assertions disabled"
+    die "board manifest missing or unreadable for '${BOARD}' under ${BOARDS_DIR}/"
   fi
 
   [[ -x "${PARITY_CHECK_SH}" ]] || die "parity-check.sh not found/executable at ${PARITY_CHECK_SH}"
@@ -515,14 +541,14 @@ main() {
   local ran=0
   if [[ -n "${BOARD_IP}" ]]; then
     require_cmd ssh
-    run_live_mode; ran=1
+    run_live_mode "${manifest}"; ran=1
   fi
   if [[ -n "${IMAGE_PATH}" ]]; then
-    run_static_mode; ran=1
+    run_static_mode "${manifest}"; ran=1
   fi
   if (( ran == 0 )); then
     log_info "neither BOARD_IP nor IMAGE_PATH set — defaulting to STATIC mode (auto-discover)"
-    run_static_mode
+    run_static_mode "${manifest}"
   fi
 
   log_info "=== smoke summary: ${PASS} pass / ${WARN} warn / ${FAIL} fail ==="
@@ -531,7 +557,7 @@ main() {
     return 1
   fi
   if (( WARN > 0 )); then
-    log_warn "smoke OK with ${WARN} warning(s) (CI-gated gaps: first-party debs, no-root mount, or no modem fitted)"
+    log_warn "smoke OK with ${WARN} warning(s); see WARN lines above"
   fi
   log_success "SMOKE OK — Stage-1 parity gate satisfied for board '${BOARD}'"
   return 0

@@ -349,13 +349,10 @@ only the bootloader stage above it differs:
 3. Kernel boots from the selected slot (`linux-image-amd64`, generic Debian kernel —
    no Armbian BSP, no device tree; hardware is enumerated via ACPI). Console output
    goes to `ttyS0,115200` (family manifest `serial_console`) and/or HDMI/DP.
-4. The same one-shot first-boot services run as on RK3588 — see
-   [`../../docs/DEVICE-BRINGUP.md` §5](../../docs/DEVICE-BRINGUP.md#5-first-boot)
-   for the full service list and ordering
-   (`ceralive-hostname.service` → `ceralive-ssh-firstboot.service` →
-   `ceralive-tls-firstboot.service` → `ceralive-provision.service` if no WiFi
-   profile → `ceralive.service` → `nginx.service` → `ceralive-healthcheck.service`).
-   This runbook does not repeat that description; it is bootloader-agnostic.
+4. See [first boot](DEVICE-BRINGUP.md#5-first-boot) for the shared services.
+   The provisioning unit runs even when it decides to skip setup. It retries
+   failed starts and requests CeraUI when closing the page. This is not a
+   fixed startup sequence. See [Wi-Fi setup](wifi-provisioning.md).
 
 ### Verify the services are running (once the device is on the network)
 

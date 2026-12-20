@@ -698,13 +698,11 @@ Expected first-boot sequence:
      replaces it if deterministic collision recovery changes the hostname.
      Runs `Before=nginx.service`.
      Source: `mkosi/runtime/ceralive-tls-firstboot.sh`.
-   - `ceralive-provision.service` — evaluates whether to start the WiFi
-     provisioning portal. On a device with no stored WiFi profiles and no
-     wired uplink, waits 75 s then brings up the `CeraLive-Setup-<short-id>`
-     WPA2 hotspot. Source: `mkosi/runtime/ceralive-provision.sh`.
-3. `ceralive.service` starts and binds port 80 (HTTP). If the provisioning
-   portal is active, `ceralive.service` is stopped first so the portal can
-   use port 80; it restarts automatically after provisioning completes.
+   - `ceralive-provision.service` evaluates setup. Without saved Wi-Fi or an
+     uplink, it normally polls for 75 seconds before trying the setup hotspot.
+     Failed starts retry with delays up to five minutes. See [Wi-Fi setup](wifi-provisioning.md).
+3. `ceralive.service` serves port 80 except while setup owns it. Closing
+   setup requests CeraUI again. Check HTTP readiness separately.
 4. `nginx.service` starts and binds port 443 (HTTPS), reverse-proxying to
    the CeraUI backend on `127.0.0.1:80`.
 5. The health gate (`ceralive-healthcheck.service`) runs after

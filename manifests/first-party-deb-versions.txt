@@ -1,8 +1,8 @@
 libsrt1.5-ceralive=1.5.7+ceralive.2
 cerastream=2026.12.0
 gstreamer1.0-libuvcsrc=2026.9.0
-ceralive-device[amd64]=2026.12.0-20261216T011218.9f892b2
-ceralive-device[arm64]=2026.12.0-20261216T011108.9f892b2
+ceralive-device[amd64]=2026.12.2-20261218T225550.1881ba7
+ceralive-device[arm64]=2026.12.2-20261218T225431.1881ba7
 srtla=4.3.0
 modemmanager=1.24.2-2~ceralive.3
 libmm-glib0=1.24.2-2~ceralive.3

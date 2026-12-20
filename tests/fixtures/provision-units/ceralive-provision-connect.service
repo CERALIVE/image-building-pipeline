@@ -1,0 +1,13 @@
+[Unit]
+StartLimitIntervalSec=0
+After=ceralive-provision.service
+Requisite=ceralive-provision.service
+
+[Service]
+Type=oneshot
+TimeoutStartSec=120
+TimeoutStopSec=10
+RestartSec=2
+Restart=on-failure
+ExecStart=/usr/local/sbin/ceralive-provision connect
+ExecStopPost=/usr/local/sbin/ceralive-provision connect-done
