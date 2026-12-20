@@ -25,6 +25,11 @@ stub_provision_jobs() {
     '  esac' \
     '  if [[ -z "$verb" ]]; then verb="$arg"; else targets+=("$arg"); fi' \
     'done' \
+    'if [[ "${STUB_PAUSE_LOCK:-}" == "$verb:${targets[0]:-}" ]] &&
+        mkdir "$FIXTURE_JOBS/paused-$STUB_RESUME_FD" 2>/dev/null; then' \
+    '  printf "ready\n" >&"$STUB_READY_FD"' \
+    '  read -r -t 15 -u "$STUB_RESUME_FD" _ || exit 1' \
+    'fi' \
     'case "$verb" in' \
     '  is-system-running)' \
     '    if [[ "${STUB_SHUTDOWN_DURING_STOP:-0}" == 1 ]] && grep -q "^argv nmcli " "$CALL_LOG"; then' \

@@ -165,16 +165,14 @@ WORK_UNTIL=
 # Revocation is written before waiting for the lock. The marker/receipt are
 # cleanup authority, not permission for a detached worker to retry.
 REVOKED="${ACTIVE_FLAG}.revoked"
+GENERATION="${STATE_DIR}/intent-generation"
+CLOSED="${REVOKED}.closed"
 PENDING="${ACTIVE_FLAG}.pending"
 SETTLE_SERVICE=ceralive-provision-settle.service
 
 session_wanted() { [[ ! -e "${REVOKED}" ]]; }
 
-# Revocations are written and cleared under a short lock never held while
-# waiting for the session lock. Each carries a fresh token. A superseded
-# request returns 2 without changing the record. An endpoint start holds
-# it for its bounded submission (5 s at most), so no
-# shutdown is recorded between its check and its job.
+# Never hold the intent lock while waiting for the session lock.
 with_intent() {
   local fd rc=1
   mkdir -p -- "$(dirname -- "${REVOKED}")" && exec {fd}>"${REVOKED}.lock" || return 1
@@ -183,35 +181,41 @@ with_intent() {
   return "${rc}"
 }
 
-# Keep the new record for a possible upgrade from service stop to shutdown.
-# Only an initial stop request can claim a cleared or weaker record.
-revoke() {
-  local -n observed="$2"
-  local token next
-  IFS= read -r token </proc/sys/kernel/random/uuid || return 1
-  next="$1"$'\n'"${token}"
-  with_intent swap_revocation "${next}" "${observed}" "${3:-}" || return "$?"
-  observed="${next}"
-}
-
-intent_allows() {
-  local current=''
+# Called only under with_intent. Even an open session has a generation.
+# A conditional operation must match both the record and the issued counter.
+intent_op() {
+  local op="$1" n=0 current
+  if [[ -e "${GENERATION}" ]]; then n="$(<"${GENERATION}")" || return 1; fi
+  [[ "${n}" =~ ^(0|[1-9][0-9]{0,17})$ ]] || return 1
+  current=open$'\n'"${n}"
   if [[ -e "${REVOKED}" ]]; then current="$(<"${REVOKED}")" || return 1; fi
-  [[ "${current}" == "$1" ]] && return 0
-  # A restart can clear the previous record between entry and publication.
-  # Decide against the live record in the same lock hold as the write.
-  case "${2:-}:${current%%$'\n'*}" in
-    shutdown:shutdown|stop:stop|stop:shutdown) return 2 ;;
-    unit-stop:unit-stop|unit-stop:stop|unit-stop:shutdown) return 2 ;;
-    stop:*|shutdown:*|unit-stop:*) return 0 ;;
-    *) return 2 ;; # Clears, teardown, recovery and delayed upgrades require an exact match.
+  # A verified join still owes teardown if a newer stop defers it.
+  if [[ "${op}" == teardown ]]; then request_teardown || return 1; fi
+  if (( $# > 1 )); then
+    [[ "${current}" == "$2" && "${2#*$'\n'}" == "${n}" ]] || return 2
+  fi
+  case "${op}" in
+    snapshot) printf '%s\n' "${current}"; return ;;
+    check) return 0 ;;
+    clear) rm -f -- "${REVOKED}"; return ;;
+    delete-ap) recovery_call 4 "${NMCLI}" connection delete uuid "$3"; return ;;
+    complete)
+      case "$3" in
+        retry) rm -f -- "${AP_RECEIPT}"; return ;;
+        serving) rm -f -- "${PENDING}"; return ;;
+        teardown) rm -f -- "${ACTIVE_FLAG}" "${AP_RECEIPT}" "${PENDING}" "${FORCE_FLAG}" "${TEARDOWN_FLAG}" "${ERROR_MARKER}" ;;
+        recover) rm -f -- "${ACTIVE_FLAG}" "${AP_RECEIPT}" "${PENDING}" ;;
+        *) rm -f -- "${PENDING}" ;;
+      esac && atomic_write "${CLOSED}" "${current}"; return ;;
+    upgrade) [[ "${current%%$'\n'*}" == @(unit-stop|recover) ]] || return 2; op=shutdown ;;
+    stop|unit-stop|shutdown|teardown|recover)
+      [[ "${n}" != 999999999999999999 ]] || return 1
+      (( ++n ))
+      atomic_write "${GENERATION}" "${n}" || return 1 ;;
+    *) return 1 ;;
   esac
-}
-
-# Called under with_intent for both publication and clearing.
-swap_revocation() {
-  intent_allows "$2" "${3:-}" || return "$?"
-  if [[ -z "$1" ]]; then rm -f -- "${REVOKED}"; else atomic_write "${REVOKED}" "$1"; fi
+  current="${op}"$'\n'"${n}"
+  atomic_write "${REVOKED}" "${current}" && printf '%s\n' "${current}"
 }
 
 revoked_mode() {
@@ -690,16 +694,9 @@ delete_ap() {
   uuid_absent "$1" "${inventory}" && return 0
   mode="$(ap_mode "$1")" || return 1
   [[ "${mode}" == ap ]] || return 0
-  with_intent unless_intent 'stop|unit-stop|shutdown' recovery_call 4 "${NMCLI}" connection delete uuid "$1" >/dev/null 2>&1 &&
+  with_intent intent_op delete-ap "$2" "$1" >/dev/null 2>&1 &&
     inventory="$(recovery_call 1 "${NMCLI}" -t -f UUID connection show 2>/dev/null)" &&
     uuid_absent "$1" "${inventory}"
-}
-
-# Run under with_intent. A newer request owns the flags even when it arrived
-# during the last CeraUI check. Return 2 for that handoff, not a cleanup error.
-clear_teardown_state() {
-  intent_allows "$1" || return "$?"
-  rm -f -- "${ACTIVE_FLAG}" "${AP_RECEIPT}" "${PENDING}" "${FORCE_FLAG}" "${TEARDOWN_FLAG}" "${ERROR_MARKER}"
 }
 
 # The one closing routine. Its steps are idempotent and ordered so a hotspot is
@@ -709,10 +706,10 @@ clear_teardown_state() {
 # the mode's end state is confirmed. The stop modes keep the AP profile and
 # the records for the next start; retry keeps the marker as a radio hint.
 close_setup() {
-  local mode="$1" uuid owed=0 rc=0
+  local mode="$1" intent="${2:-${session_intent}}" uuid owed=0 rc=0
   uuid="$(owned_ap_uuid)" || { [[ ! -e "${AP_RECEIPT}" ]] || return 1; }
   if [[ -n "${uuid}" ]]; then
-    if [[ "${mode}" == @(retry|recover|teardown) ]] && ! delete_ap "${uuid}"; then owed=1; fi
+    if [[ "${mode}" == @(retry|recover|teardown) ]] && ! delete_ap "${uuid}" "${intent}"; then owed=1; fi
     if ! ap_down "${uuid}"; then
       # While the AP may be up its page must be too: reopen one a handoff
       # drained, unless shutting down.
@@ -740,17 +737,7 @@ close_setup() {
   if [[ "${mode}" != @(shutdown|retry) ]]; then restore_ceraui "${mode}" || owed=1; fi
   (( owed == 0 )) || return 1
 
-  case "${mode}" in
-    retry) rm -f -- "${AP_RECEIPT}" ;;
-    recover) rm -f -- "${ACTIVE_FLAG}" "${AP_RECEIPT}" "${PENDING}" ;;
-    teardown)
-      if with_intent clear_teardown_state "$2"; then
-        log "provisioning mode cleared; CeraUI restoration requested"
-      else
-        [[ "$?" == 2 ]]
-      fi ;;
-    *) rm -f -- "${PENDING}" ;;
-  esac
+  with_intent intent_op complete "${intent}" "${mode}" || [[ "$?" == 2 ]]
 }
 
 # 0 (radio printed): our AP is up on its recorded radio and the listener is
@@ -785,16 +772,18 @@ sweep_handoffs() (
 # pending transition has lost its process. Unlike ExecStop this may wait, so it
 # finishes a manual stop in blocking mode.
 settle_session() {
-  local pending='' rc=0 mode owed_teardown='' intent=''
+  local pending='' rc=0 mode intent
   # Derive the mode and the final comparison from the same atomic record.
-  if [[ -e "${REVOKED}" ]]; then intent="$(<"${REVOKED}")" || return 1; fi
+  intent="$(with_intent intent_op snapshot)" || return 1
   mode="${intent%%$'\n'*}"
-  mode="${mode:-recover}"
-  if [[ -e "${TEARDOWN_FLAG}" && "${mode}" == @(recover|teardown) ]]; then mode=teardown owed_teardown=1; fi
+  if [[ "${mode}" == open ]]; then mode=recover; fi
+  if [[ -e "${TEARDOWN_FLAG}" && "${mode}" == recover ]]; then mode=teardown; fi
   if [[ "${mode}" == unit-stop ]]; then mode=stop; fi
   if [[ -f "${PENDING}" ]]; then pending="$(<"${PENDING}")"; fi
   if [[ "${pending}" == worker:* ]]; then discard_submission "${pending#worker:}" || true; fi
-  if [[ ! -e "${ACTIVE_FLAG}" && ! -e "${AP_RECEIPT}" && ! -e "${PENDING}" && -z "${owed_teardown}" ]]; then
+  # A completed teardown no longer owns a subsequently armed force flag.
+  if [[ ! -e "${TEARDOWN_FLAG}" && ! -e "${ACTIVE_FLAG}" && ! -e "${AP_RECEIPT}" && ! -e "${PENDING}" &&
+        ( "${intent}" == open$'\n'* || ( -f "${CLOSED}" && "$(<"${CLOSED}")" == "${intent}" ) ) ]]; then
     remove_dns_capture
     return
   fi
@@ -824,9 +813,7 @@ request_teardown() {
 # Ends setup by teardown, which stays owed on /data until it completes. A
 # recorded stop or shutdown is newer than the caller and rules this close.
 finish_teardown() {
-  local intent=''
-  request_teardown || return 1
-  revoke teardown intent || [[ "$?" == 2 ]] || return 1
+  with_intent intent_op teardown "${session_intent}" >/dev/null || [[ "$?" == 2 ]] || return 1
   settle_session
 }
 
@@ -874,7 +861,7 @@ bring_up_ap() {
         attempted_phys["${phy}"]=1
       fi
       if activate_ap "${row:-${fallback}}" "${phy}" "${protect_uplink}"; then
-        session_wanted && rm -f -- "${PENDING}" && return 0
+        with_intent intent_op complete "${session_intent}" serving && return 0
         rc=1
       else
         rc=$?
@@ -957,27 +944,19 @@ activate_ap() {
 # Teardown (MAC6 end-state) also deletes the setup profile and clears the flags.
 stop_ap() {
   local mode="$1" intent="$2"
-  if [[ "${mode}" == teardown ]]; then request_teardown || return 1; fi
-  revoke "${mode}" intent "${mode}" || { [[ "$?" == 2 ]]; return; }
   # A stop while the manager is shutting down never restores CeraUI.
   if [[ "${mode}" == @(unit-stop|recover) &&
         "$(recovery_call 1 "${SYSTEMCTL}" is-system-running 2>/dev/null)" == stopping ]]; then
     mode=shutdown
-    revoke "${mode}" intent || { [[ "$?" == 2 ]]; return; }
+    intent="$(with_intent intent_op upgrade "${intent}")" || { [[ "$?" == 2 ]]; return; }
   fi
   # A command run from a shell has no unit to retry it.
   if [[ "${mode}" == @(stop|teardown) ]]; then queue_settle; fi
   lock_session || return 1
-  # A start can also consume our published record while we wait for the
-  # session. Reassert a direct stop at most once, never a delayed upgrade.
-  intent_allows "${intent}" || {
-    [[ "$?" == 2 ]] || return 1
-    [[ "${mode}" == "$1" && "${mode}" == @(stop|shutdown|unit-stop) ]] || return 0
-    revoke "${mode}" intent "${mode}" || { [[ "$?" == 2 ]]; return; }
-  }
+  with_intent intent_op check "${intent}" || { [[ "$?" == 2 ]]; return; }
   log "stopping provisioning AP (mode=${mode})"
   if [[ "${mode}" == teardown ]]; then settle_session; return; fi
-  close_setup "${mode}" || { log "WARN: setup cleanup is incomplete; ownership retained"; return 1; }
+  close_setup "${mode}" "${intent}" || { log "WARN: setup cleanup is incomplete; ownership retained"; return 1; }
 }
 
 # --- credential-handoff worker (detached; runs in its own transient unit) ------
@@ -1139,12 +1118,17 @@ connect_target() {
 }
 
 main() {
-  local cmd="${1:-start}" receipt submission ap_uuid initial_revocation='' started
-  # Snapshot before state repair, receipt cleanup or publishing teardown debt.
-  if [[ "${cmd}" == @(start|stop|service-stop|shutdown|teardown) ]]; then
-    if [[ -e "${REVOKED}" ]]; then initial_revocation="$(<"${REVOKED}")" || exit 1; fi
-  fi
-  if [[ "${cmd}" == start ]]; then started="$(uptime_seconds)"; fi
+  local cmd="${1:-start}" receipt submission ap_uuid session_intent started completed=''
+  if [[ "${cmd}" == service-stop ]]; then cmd=unit-stop; fi
+  case "${cmd}" in
+    start|connect|recover-start)
+      if [[ -f "${CLOSED}" ]]; then completed="$(<"${CLOSED}")" || exit 1; fi
+      session_intent="$(with_intent intent_op snapshot)" || exit 1
+      if [[ "${cmd}" == start ]]; then started="$(uptime_seconds)"; fi ;;
+    stop|shutdown|unit-stop|teardown)
+      [[ ! -L "${STATE_DIR}" ]] && (umask 077; mkdir -p -- "${STATE_DIR}") || exit 1
+      session_intent="$(with_intent intent_op "${cmd}")" || exit 1 ;;
+  esac
   secure_portal_state || die "could not secure setup state"
   if [[ "${cmd}" == @(start|settle) ]]; then sweep_handoffs; fi
   # ExecStopPost needs the same receipt even if connect dies before taking
@@ -1158,13 +1142,14 @@ main() {
       die "connect requires distinct submission and AP UUIDs"
   fi
   case "${cmd}" in
-    service-stop) stop_ap unit-stop "${initial_revocation}"; exit "$?" ;;
-    shutdown|stop|teardown) stop_ap "${cmd}" "${initial_revocation}"; exit "$?" ;;
+    shutdown|stop|unit-stop|teardown) stop_ap "${cmd}" "${session_intent}"; exit "$?" ;;
     # Post-stop hook of ceralive-provision.service: the unit is down, so its
     # session is not wanted. What it cannot settle goes to the settle service.
     recover-start)
       if [[ -e "${REVOKED}" ]]; then lock_session && settle_session && exit 0
-      else stop_ap recover '' && exit 0; fi
+      elif session_intent="$(with_intent intent_op recover "${session_intent}")"; then
+        stop_ap recover "${session_intent}" && exit 0
+      fi
       queue_settle; exit "$?" ;;
     # Post-stop hook of the credential worker. Even a worker that never took
     # the lock leaves no unsaved submission behind.
@@ -1182,13 +1167,16 @@ main() {
   lock_session "${CONNECT_RUNTIME_MAX}" || exit 1
 
   if [[ -e "${REVOKED}" || -e "${PENDING}" ]]; then settle_session || exit 1; fi
-  # A stop that arrived after this start began wins.
-  with_intent swap_revocation '' "${initial_revocation}" || exit 0
+  # An unfinished request at entry is a closure to finish, not permission
+  # to restart. A later explicit start may consume its completed generation.
+  if [[ "${session_intent}" != open$'\n'* && "${completed}" != "${session_intent}" ]]; then exit 0; fi
+  with_intent intent_op clear "${session_intent}" || { [[ "$?" == 2 ]] && exit 0; exit 1; }
+  session_intent=open$'\n'"${session_intent#*$'\n'}"
   # Teardown still owed, even from before a reboot, ends the last session. If it
   # fails, the owned session is closed once more, serving or not, as the released
   # portal would; its flags go only then. A second failure is left to recovery.
   if [[ -e "${TEARDOWN_FLAG}" ]] && ! settle_session; then
-    close_setup teardown '' || exit 1
+    close_setup teardown "${session_intent}" || exit 1
     session_wanted || exit 0
   fi
 

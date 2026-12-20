@@ -34,6 +34,7 @@ All under `/data/ceralive/provision/`:
 |------|---------|
 | `force-portal` | Factory-reset re-trigger flag — start the portal even when profiles exist |
 | `teardown-requested` | Teardown still owed (teardown verb, verified join or another uplink); finished by the settle service or the next start |
+| `intent-generation` | Monotonic request number. Restarting setup or clearing a completed request does not reset it. |
 | `scan.txt` | Cached visible SSIDs (one per line), scanned **before** the AP came up |
 | `last-error` | After a failed join: `ssid=<name>` + `reason=auth_or_timeout` — shown by the portal |
 
@@ -191,7 +192,7 @@ request:
    `start` and `settle` remove orphan receipts older than the worker runtime
    limit. They defer cleanup while the unit is loaded, a launch holds the
    directory lock, or the manager cannot confirm the unit is absent. A start
-   reads the existing stop token before state repair or receipt cleanup so
+   reads the current generation before state repair or receipt cleanup so
    a stop or shutdown recorded during either step still wins. The transient
    unit outlives the per-connection portal service (which dies when the AP is torn down).
    An overlapping submission may get a progress page even if the fixed worker
@@ -233,17 +234,19 @@ single failed query or command, or a killed process, the device ends in one of
 two states on its own: AP and setup page both serving, or both gone and CeraUI
 running.
 
-- Stop, shutdown, teardown and a verified join first record a revocation. A
-  queued or running handoff cannot reopen a revoked session, and the portal
-  refuses credentials once it exists. Each revocation carries a fresh token.
-  A restart can clear only the token it observed at entry. If it clears that
-  token while a stop or shutdown is pending, the command records its request
-  under the same lock unless an equal or stronger stop has replaced it.
-  A delayed shutdown upgrade still requires its own service-stop token.
-  If a stop or shutdown completes
-  after a direct teardown marks cleanup owed but before it gets the intent
-  lock, the older teardown leaves the flags and AP profile alone. An explicit
-  teardown started after that stop can still finish cleanup.
+- Stop, shutdown and explicit teardown take the next generation under the
+  intent lock and publish the verb and generation in `portal-active.revoked`
+  before waiting for the session lock. The highest issued generation wins.
+  An explicit teardown after a stop can finish cleanup. A delayed manager
+  reply can upgrade its own stop to shutdown without taking a new number,
+  but cannot change a newer request. The portal refuses submissions while
+  the boot-local revocation exists.
+- A command that times out waiting for the session leaves its request
+  published. Settlement or the next start finishes closing setup. Successful
+  cleanup records the same verb and generation in `portal-active.revoked.closed`.
+  A start can clear only a request already completed when that start began,
+  and only if no newer generation has been issued. Neither record survives
+  reboot. A shutdown does not start CeraUI or stop an already running CeraUI.
 - If the final save returns an error or times out, the worker reads the profile
   back once within its remaining time limit. NetworkManager must report the
   submitted UUID and network name with autoconnect enabled. The worker also
@@ -256,7 +259,8 @@ running.
 - A teardown (the verb, a verified join, or another uplink taking over) also
   writes `teardown-requested` on `/data`. It stays owed until the teardown
   completes. Before clearing `force-portal` and `teardown-requested`, cleanup
-  checks the original revocation token under the intent lock. A newer stop or
+  checks the original verb and generation and the persisted counter under
+  the intent lock. A newer stop or
   shutdown, even during the final CeraUI status check, leaves both flags intact
   for the next start. A stop cannot restore an AP profile already deleted.
   A start finishes owed teardown first, even one left from before a reboot,

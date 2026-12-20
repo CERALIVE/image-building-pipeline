@@ -124,12 +124,14 @@ make_stub logger 'printf "%s\n" "$*" >>"${STUB_LOG_FILE:-/dev/null}"; exit 0'
 make_stub flock \
   'if [[ -n "${STUB_PAUSE_LOCK:-}" && "$(readlink "/proc/$$/fd/${!#}")" == */"$STUB_PAUSE_LOCK" ]] &&
       mkdir "$FIXTURE_JOBS/paused-$STUB_RESUME_FD" 2>/dev/null; then' \
+  '  if [[ "${STUB_HOLD_LOCK:-}" == yes ]]; then /usr/bin/flock "$@" || exit 1; fi' \
   '  printf "ready\n" >&"$STUB_READY_FD"' \
   '  read -r -t 15 -u "$STUB_RESUME_FD" _ || exit 1' \
+  '  if [[ "${STUB_HOLD_LOCK:-}" == yes ]]; then exit 0; fi' \
   'fi' \
-  'if [[ -n "${STUB_STOP_BEFORE_INTENT:-}" && -f "$CERALIVE_PROVISION_STATE_DIR/teardown-requested" &&
-        "$(readlink "/proc/$$/fd/${!#}")" == */portal-active.revoked.lock && ! -e "$FIXTURE_JOBS/early-stop" ]]; then' \
-  '  verb="$STUB_STOP_BEFORE_INTENT"; unset STUB_STOP_BEFORE_INTENT' \
+  'if [[ -n "${STUB_STOP_BEFORE_SESSION:-}" && -f "$CERALIVE_PROVISION_STATE_DIR/teardown-requested" &&
+        "$(readlink "/proc/$$/fd/${!#}")" == */portal-active.lock && ! -e "$FIXTURE_JOBS/early-stop" ]]; then' \
+  '  verb="$STUB_STOP_BEFORE_SESSION"; unset STUB_STOP_BEFORE_SESSION' \
   '  bash "$CERALIVE_PROVISION_BIN" "$verb" >/dev/null || exit 1' \
   '  cp "$CERALIVE_PROVISION_ACTIVE_FLAG.revoked" "$FIXTURE_JOBS/early-stop" || exit 1' \
   '  cp "$CALL_LOG" "$FIXTURE_JOBS/after-stop" || exit 1' \
@@ -427,11 +429,12 @@ export CERALIVE_PROVISION_ACTIVE_FLAG="${STATE}/portal-active"
 
 echo "== Direct teardown: a newer stop owns the session =="
 check_restart_orderings
+check_intent_pairs
 for verb in stop shutdown; do
   reset_state
   setup_recovery_ap
   : >"${CALL_LOG}"
-  STUB_STOP_BEFORE_INTENT="${verb}" bash "${PROVISION}" teardown >/dev/null &&
+  STUB_STOP_BEFORE_SESSION="${verb}" bash "${PROVISION}" teardown >/dev/null &&
     [[ "$(head -n1 "${FIXTURE_JOBS}/early-stop")" == "${verb}" &&
        -e "${STATE}/force-portal" && -e "${STATE}/teardown-requested" &&
        -f "${FIXTURE_NM}/ap-profile" && ! -e "${FIXTURE_NM}/ap-active" &&

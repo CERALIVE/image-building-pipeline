@@ -794,8 +794,130 @@ check_session_requests() {
   check_session_intent
 }
 
-# Pause each real command at its first lock, after the entry snapshot.
-# A separate FIFO for each participant lets the test choose the winner.
+# Separate FIFOs choose the order without replacing either real lock.
+open_gates() {
+  mkfifo "${FIXTURE_JOBS}/ready" && exec {ready}<>"${FIXTURE_JOBS}/ready" || return 1
+}
+
+pause_request() {
+  local gate
+  mkfifo "${FIXTURE_JOBS}/$1.go" && exec {gate}<>"${FIXTURE_JOBS}/$1.go" || return 1
+  gates[$1]="${gate}"
+  STUB_PAUSE_LOCK="${3:-portal-active.lock}" STUB_HOLD_LOCK="${4:-no}" \
+    STUB_READY_FD="${ready}" STUB_RESUME_FD="${gate}" \
+    bash "${PROVISION}" "$2" >/dev/null &
+  pids[$1]=$!
+  read -r -t 10 -u "${ready}" _
+}
+
+resume_request() {
+  printf 'go\n' >&"${gates[$1]}"
+  wait "${pids[$1]}"
+}
+
+intent_pair() (
+  local first="$1" second="$2" point="$3" ready winner='' hold=no verb winning_record=''
+  local barrier=portal-active.lock
+  local -A pids=() gates=()
+  reset_state
+  setup_recovery_ap && open_gates || return 1
+  [[ "${point}" != held ]] || hold=yes
+  if [[ "${point}" == final ]]; then
+    case "${first}" in
+      start|settle) barrier=is-active:ceralive-portal.socket ;;
+      shutdown) barrier=stop:ceralive-portal.socket ;;
+      stop|teardown) barrier=is-active:ceralive.service ;;
+    esac
+  fi
+  pause_request a "${first}" "${barrier}" "${hold}" || return 1
+  if [[ "${point}" == intervening ]]; then bash "${PROVISION}" stop >/dev/null || return 1; fi
+  pause_request b "${second}" || return 1
+  if [[ -e "${STATE}/portal-active.revoked" ]]; then winning_record="$(<"${STATE}/portal-active.revoked")"; fi
+  if [[ "${point}" == reverse ]]; then
+    resume_request b && resume_request a || return 1
+  else
+    resume_request a && resume_request b || return 1
+  fi
+  run_settle_service || return 1
+  for verb in "${first}" "${second}"; do
+    if [[ "${verb}" == @(stop|shutdown|teardown) ]]; then winner="${verb}"; fi
+  done
+  if [[ -z "${winner}" ]]; then portal_on wlP2p33s0; return; fi
+  [[ -f "${STATE}/portal-active.revoked" && "${winning_record%%$'\n'*}" == "${winner}" &&
+     "$(<"${STATE}/portal-active.revoked")" == "${winning_record}" &&
+     ! -e "${FIXTURE_NM}/ap-active" && ! -e "${FIXTURE_JOBS}/ceralive-portal.socket" &&
+     ! -e "${DROPIN}" && ! -e "${DNSDIR}/ceralive-portal.conf" ]] || return 1
+  if [[ "${winner}" == teardown ]]; then
+    control_plane_on && [[ ! -e "${STATE}/force-portal" && ! -e "${STATE}/teardown-requested" ]]
+  else
+    [[ -e "${STATE}/force-portal" ]] || return 1
+    # A late stop cannot bring back an already deleted AP profile.
+    if [[ "${barrier}" == is-active:ceralive.service && "${first}" == teardown ]]; then
+      [[ ! -e "${FIXTURE_NM}/ap-profile" ]] || return 1
+    else [[ -e "${FIXTURE_NM}/ap-profile" ]] || return 1; fi
+    if [[ "${first}" == teardown ]]; then [[ -e "${STATE}/teardown-requested" ]] || return 1
+    else [[ ! -e "${STATE}/teardown-requested" ]] || return 1; fi
+    # Shutdown never requests a restore, nor stops an already restored UI.
+    if [[ "${winner}" == stop || "${barrier}" == is-active:ceralive.service ]]; then setup_closed
+    else [[ ! -e "${FIXTURE_JOBS}/ceralive.service" ]]; fi
+  fi
+)
+
+intent_timeout() (
+  local ready verb="$1" status=0 start_status=0
+  local -A pids=() gates=()
+  reset_state
+  setup_recovery_ap && open_gates || return 1
+  if [[ "$2" == activation ]]; then
+    bash "${PROVISION}" stop >/dev/null && pause_request restart start stop:ceralive.service &&
+      pause_request writer "${verb}" || return 1
+  else
+    pause_request writer "${verb}" && pause_request restart start portal-active.lock yes || return 1
+  fi
+  resume_request writer || status=$?
+  [[ "${status}" == 1 ]] && ! bash "${PROVISION}" settle >/dev/null || return 1
+  resume_request restart || start_status=$?
+  [[ "${start_status}" == 0 || ( "$2" == activation && "${start_status}" == 1 ) ]] &&
+    run_settle_service &&
+    [[ -f "${STATE}/portal-active.revoked" && "$(head -n1 "${STATE}/portal-active.revoked")" == "${verb}" &&
+       -e "${STATE}/force-portal" && ! -e "${FIXTURE_NM}/ap-active" &&
+       ! -e "${FIXTURE_JOBS}/ceralive-portal.socket" && ! -e "${DROPIN}" &&
+       ! -e "${DNSDIR}/ceralive-portal.conf" ]] || return 1
+  if [[ "${verb}" == stop ]]; then setup_closed
+  else [[ ! -e "${FIXTURE_JOBS}/ceralive.service" ]]; fi
+)
+
+check_intent_pairs() {
+  local first second point verb
+  local -a actions=(stop shutdown teardown start settle)
+  for first in "${actions[@]}"; do
+    for second in "${actions[@]}"; do
+      for point in waiting reverse held final; do
+        intent_pair "${first}" "${second}" "${point}" &&
+          pass "intent pair ${first}/${second} ${point}" || fail "intent pair ${first}/${second} ${point}"
+      done
+    done
+  done
+  for verb in stop shutdown; do
+    intent_pair "${verb}" teardown intervening &&
+      pass "teardown after intervening stop/${verb}" || fail "teardown after intervening stop/${verb}"
+    for point in before-clear activation; do
+      intent_timeout "${verb}" "${point}" &&
+        pass "restart respects timed-out ${verb} ${point}" || fail "restart respects timed-out ${verb} ${point}"
+    done
+  done
+
+  reset_state
+  setup_recovery_ap && STUB_SYSTEM_STATE=stopping bash "${PROVISION}" service-stop >/dev/null &&
+    [[ "$(<"${STATE}/portal-active.revoked")" == $'shutdown\n1' && "$(<"${STATE}/intent-generation")" == 1 ]] &&
+    bash "${PROVISION}" teardown >/dev/null && control_plane_on &&
+    [[ "$(<"${STATE}/portal-active.revoked")" == $'teardown\n2' ]] &&
+    bash "${PROVISION}" start >/dev/null && bash "${PROVISION}" stop >/dev/null &&
+    [[ "$(<"${STATE}/portal-active.revoked")" == $'stop\n3' && "$(<"${STATE}/intent-generation")" == 3 ]] &&
+    pass "shutdown upgrade shares a generation; later teardown and stop advance it across clear" ||
+    fail "shutdown upgrade shares a generation; later teardown and stop advance it across clear"
+}
+
 restart_ordering() (
   local order="$1" verb="$2" ready old current expected="$2"
   if [[ "${3:-}" == shutdown ]]; then expected=shutdown; fi
@@ -803,33 +925,24 @@ restart_ordering() (
   reset_state
   setup_recovery_ap && bash "${PROVISION}" stop >/dev/null || return 1
   old="$(<"${CERALIVE_PROVISION_ACTIVE_FLAG}.revoked")"
-  mkfifo "${FIXTURE_JOBS}/ready" && exec {ready}<>"${FIXTURE_JOBS}/ready" || return 1
-
-  pause_request() {
-    local gate lock=portal-active.revoked.lock
-    if [[ "$2" == start || "${order}" == published ]]; then lock=portal-active.lock; fi
-    mkfifo "${FIXTURE_JOBS}/$1.go" && exec {gate}<>"${FIXTURE_JOBS}/$1.go" || return 1
-    gates[$1]="${gate}"
-    STUB_PAUSE_LOCK="${lock}" STUB_READY_FD="${ready}" STUB_RESUME_FD="${gate}" \
-      bash "${PROVISION}" "$2" >/dev/null &
-    pids[$1]=$!
-    read -r -t 10 -u "${ready}" _
-  }
-  resume_request() {
-    printf 'go\n' >&"${gates[$1]}"
-    wait "${pids[$1]}"
-  }
+  open_gates || return 1
 
   if [[ "${order}" == published ]]; then
-    # Start consumed the fresh stop while it was waiting for the session.
+    # A start that observed unfinished closure must not reopen even briefly.
+    : >"${CALL_LOG}"
     pause_request later "${verb}" && bash "${PROVISION}" start >/dev/null &&
-      portal_on wlP2p33s0 && resume_request later || return 1
+      ! called 'start ceralive-portal.socket' && ! portal_on wlP2p33s0 && resume_request later || return 1
   elif [[ "${order}" == clear-first ]]; then
-    pause_request restart start && pause_request later "${verb}" || return 1
-    if [[ -n "${3:-}" ]]; then pause_request peer "$3" || return 1; fi
+    pause_request restart start && pause_request later "${verb}" portal-active.revoked.lock || return 1
+    if [[ -n "${3:-}" ]]; then pause_request peer "$3" portal-active.revoked.lock || return 1; fi
     resume_request restart && portal_on wlP2p33s0 || return 1
-    if [[ -n "${3:-}" ]]; then resume_request peer || return 1; fi
-    resume_request later || return 1
+    # Issuance, not the time either process first tried flock, orders peers.
+    if [[ "${3:-}" == shutdown ]]; then
+      resume_request later && resume_request peer || return 1
+    else
+      if [[ -n "${3:-}" ]]; then resume_request peer || return 1; fi
+      resume_request later || return 1
+    fi
   else
     pause_request restart start && bash "${PROVISION}" "${verb}" >/dev/null &&
       resume_request restart || return 1
