@@ -794,6 +794,72 @@ check_session_requests() {
   check_session_intent
 }
 
+# Pause each real command at its first lock, after the entry snapshot.
+# A separate FIFO for each participant lets the test choose the winner.
+restart_ordering() (
+  local order="$1" verb="$2" ready old current expected="$2"
+  if [[ "${3:-}" == shutdown ]]; then expected=shutdown; fi
+  local -A pids=() gates=()
+  reset_state
+  setup_recovery_ap && bash "${PROVISION}" stop >/dev/null || return 1
+  old="$(<"${CERALIVE_PROVISION_ACTIVE_FLAG}.revoked")"
+  mkfifo "${FIXTURE_JOBS}/ready" && exec {ready}<>"${FIXTURE_JOBS}/ready" || return 1
+
+  pause_request() {
+    local gate lock=portal-active.revoked.lock
+    if [[ "$2" == start || "${order}" == published ]]; then lock=portal-active.lock; fi
+    mkfifo "${FIXTURE_JOBS}/$1.go" && exec {gate}<>"${FIXTURE_JOBS}/$1.go" || return 1
+    gates[$1]="${gate}"
+    STUB_PAUSE_LOCK="${lock}" STUB_READY_FD="${ready}" STUB_RESUME_FD="${gate}" \
+      bash "${PROVISION}" "$2" >/dev/null &
+    pids[$1]=$!
+    read -r -t 10 -u "${ready}" _
+  }
+  resume_request() {
+    printf 'go\n' >&"${gates[$1]}"
+    wait "${pids[$1]}"
+  }
+
+  if [[ "${order}" == published ]]; then
+    # Start consumed the fresh stop while it was waiting for the session.
+    pause_request later "${verb}" && bash "${PROVISION}" start >/dev/null &&
+      portal_on wlP2p33s0 && resume_request later || return 1
+  elif [[ "${order}" == clear-first ]]; then
+    pause_request restart start && pause_request later "${verb}" || return 1
+    if [[ -n "${3:-}" ]]; then pause_request peer "$3" || return 1; fi
+    resume_request restart && portal_on wlP2p33s0 || return 1
+    if [[ -n "${3:-}" ]]; then resume_request peer || return 1; fi
+    resume_request later || return 1
+  else
+    pause_request restart start && bash "${PROVISION}" "${verb}" >/dev/null &&
+      resume_request restart || return 1
+  fi
+  run_settle_service || return 1
+  [[ -f "${CERALIVE_PROVISION_ACTIVE_FLAG}.revoked" ]] || return 1
+  current="$(<"${CERALIVE_PROVISION_ACTIVE_FLAG}.revoked")"
+  [[ "${current}" != "${old}" && "${current%%$'\n'*}" == "${expected}" &&
+     -e "${STATE}/force-portal" && ! -e "${FIXTURE_NM}/ap-active" &&
+     ! -e "${FIXTURE_JOBS}/ceralive-portal.socket" && ! -e "${DROPIN}" &&
+     ! -e "${DNSDIR}/ceralive-portal.conf" ]] || return 1
+  [[ "${expected}" == shutdown || -e "${FIXTURE_JOBS}/ceralive.service" ]]
+)
+
+check_restart_orderings() {
+  local verb order
+  for verb in stop shutdown; do
+    for order in clear-first stop-first published; do
+      restart_ordering "${order}" "${verb}" &&
+        pass "restart vs ${verb} (${order})" || fail "restart vs ${verb} (${order})"
+    done
+  done
+  restart_ordering clear-first stop stop &&
+    pass "two stops across restart" || fail "two stops across restart"
+  restart_ordering clear-first stop shutdown &&
+    pass "stop respects concurrent shutdown" || fail "stop respects concurrent shutdown"
+  restart_ordering clear-first shutdown stop &&
+    pass "shutdown replaces weaker concurrent stop" || fail "shutdown replaces weaker concurrent stop"
+}
+
 check_disabled_autoconnect() {
   local reply format rc
   for reply in lost timeout; do

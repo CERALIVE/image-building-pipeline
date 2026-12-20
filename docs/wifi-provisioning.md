@@ -235,8 +235,12 @@ running.
 
 - Stop, shutdown, teardown and a verified join first record a revocation. A
   queued or running handoff cannot reopen a revoked session, and the portal
-  refuses credentials once it exists. Each revocation carries a fresh token. An
-  actor replaces only the record it observed. If a stop or shutdown completes
+  refuses credentials once it exists. Each revocation carries a fresh token.
+  A restart can clear only the token it observed at entry. If it clears that
+  token while a stop or shutdown is pending, the command records its request
+  under the same lock unless an equal or stronger stop has replaced it.
+  A delayed shutdown upgrade still requires its own service-stop token.
+  If a stop or shutdown completes
   after a direct teardown marks cleanup owed but before it gets the intent
   lock, the older teardown leaves the flags and AP profile alone. An explicit
   teardown started after that stop can still finish cleanup.

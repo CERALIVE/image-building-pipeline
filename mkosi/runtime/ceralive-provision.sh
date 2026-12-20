@@ -171,9 +171,9 @@ SETTLE_SERVICE=ceralive-provision-settle.service
 session_wanted() { [[ ! -e "${REVOKED}" ]]; }
 
 # Revocations are written and cleared under a short lock never held while
-# waiting for the session lock. Each carries a fresh token; an actor that began
-# earlier passes the one it last saw and never replaces a newer one (2). An
-# endpoint start holds it for its bounded submission (5 s at most), so no
+# waiting for the session lock. Each carries a fresh token. A superseded
+# request returns 2 without changing the record. An endpoint start holds
+# it for its bounded submission (5 s at most), so no
 # shutdown is recorded between its check and its job.
 with_intent() {
   local fd rc=1
@@ -183,26 +183,34 @@ with_intent() {
   return "${rc}"
 }
 
-# Replace only the caller's observed record. Keep the new record for a
-# possible upgrade from a service stop to shutdown.
+# Keep the new record for a possible upgrade from service stop to shutdown.
+# Only an initial stop request can claim a cleared or weaker record.
 revoke() {
   local -n observed="$2"
   local token next
   IFS= read -r token </proc/sys/kernel/random/uuid || return 1
   next="$1"$'\n'"${token}"
-  with_intent swap_revocation "${next}" "${observed}" || return "$?"
+  with_intent swap_revocation "${next}" "${observed}" "${3:-}" || return "$?"
   observed="${next}"
 }
 
-intent_matches() {
+intent_allows() {
   local current=''
   if [[ -e "${REVOKED}" ]]; then current="$(<"${REVOKED}")" || return 1; fi
-  [[ "${current}" == "$1" ]] || return 2
+  [[ "${current}" == "$1" ]] && return 0
+  # A restart can clear the previous record between entry and publication.
+  # Decide against the live record in the same lock hold as the write.
+  case "${2:-}:${current%%$'\n'*}" in
+    shutdown:shutdown|stop:stop|stop:shutdown) return 2 ;;
+    unit-stop:unit-stop|unit-stop:stop|unit-stop:shutdown) return 2 ;;
+    stop:*|shutdown:*|unit-stop:*) return 0 ;;
+    *) return 2 ;; # Clears, teardown, recovery and delayed upgrades require an exact match.
+  esac
 }
 
 # Called under with_intent for both publication and clearing.
 swap_revocation() {
-  intent_matches "$2" || return "$?"
+  intent_allows "$2" "${3:-}" || return "$?"
   if [[ -z "$1" ]]; then rm -f -- "${REVOKED}"; else atomic_write "${REVOKED}" "$1"; fi
 }
 
@@ -690,7 +698,7 @@ delete_ap() {
 # Run under with_intent. A newer request owns the flags even when it arrived
 # during the last CeraUI check. Return 2 for that handoff, not a cleanup error.
 clear_teardown_state() {
-  intent_matches "$1" || return "$?"
+  intent_allows "$1" || return "$?"
   rm -f -- "${ACTIVE_FLAG}" "${AP_RECEIPT}" "${PENDING}" "${FORCE_FLAG}" "${TEARDOWN_FLAG}" "${ERROR_MARKER}"
 }
 
@@ -950,7 +958,7 @@ activate_ap() {
 stop_ap() {
   local mode="$1" intent="$2"
   if [[ "${mode}" == teardown ]]; then request_teardown || return 1; fi
-  revoke "${mode}" intent || { [[ "$?" == 2 ]]; return; }
+  revoke "${mode}" intent "${mode}" || { [[ "$?" == 2 ]]; return; }
   # A stop while the manager is shutting down never restores CeraUI.
   if [[ "${mode}" == @(unit-stop|recover) &&
         "$(recovery_call 1 "${SYSTEMCTL}" is-system-running 2>/dev/null)" == stopping ]]; then
@@ -960,7 +968,13 @@ stop_ap() {
   # A command run from a shell has no unit to retry it.
   if [[ "${mode}" == @(stop|teardown) ]]; then queue_settle; fi
   lock_session || return 1
-  intent_matches "${intent}" || { [[ "$?" == 2 ]]; return; }
+  # A start can also consume our published record while we wait for the
+  # session. Reassert a direct stop at most once, never a delayed upgrade.
+  intent_allows "${intent}" || {
+    [[ "$?" == 2 ]] || return 1
+    [[ "${mode}" == "$1" && "${mode}" == @(stop|shutdown|unit-stop) ]] || return 0
+    revoke "${mode}" intent "${mode}" || { [[ "$?" == 2 ]]; return; }
+  }
   log "stopping provisioning AP (mode=${mode})"
   if [[ "${mode}" == teardown ]]; then settle_session; return; fi
   close_setup "${mode}" || { log "WARN: setup cleanup is incomplete; ownership retained"; return 1; }

@@ -122,6 +122,11 @@ make_stub timeout \
 make_stub logger 'printf "%s\n" "$*" >>"${STUB_LOG_FILE:-/dev/null}"; exit 0'
 # Passes through; STUB_FLOCK_SIGNAL announces a wait for the session lock.
 make_stub flock \
+  'if [[ -n "${STUB_PAUSE_LOCK:-}" && "$(readlink "/proc/$$/fd/${!#}")" == */"$STUB_PAUSE_LOCK" ]] &&
+      mkdir "$FIXTURE_JOBS/paused-$STUB_RESUME_FD" 2>/dev/null; then' \
+  '  printf "ready\n" >&"$STUB_READY_FD"' \
+  '  read -r -t 15 -u "$STUB_RESUME_FD" _ || exit 1' \
+  'fi' \
   'if [[ -n "${STUB_STOP_BEFORE_INTENT:-}" && -f "$CERALIVE_PROVISION_STATE_DIR/teardown-requested" &&
         "$(readlink "/proc/$$/fd/${!#}")" == */portal-active.revoked.lock && ! -e "$FIXTURE_JOBS/early-stop" ]]; then' \
   '  verb="$STUB_STOP_BEFORE_INTENT"; unset STUB_STOP_BEFORE_INTENT' \
@@ -421,6 +426,7 @@ done
 export CERALIVE_PROVISION_ACTIVE_FLAG="${STATE}/portal-active"
 
 echo "== Direct teardown: a newer stop owns the session =="
+check_restart_orderings
 for verb in stop shutdown; do
   reset_state
   setup_recovery_ap
