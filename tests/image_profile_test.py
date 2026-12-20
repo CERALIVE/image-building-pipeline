@@ -63,10 +63,14 @@ STARTUP_STATES = {
        for sig in (*vm.STOP_SIGNALS, signal.SIGCHLD, signal.SIGALRM, signal.SIGPIPE,
                    signal.SIGQUIT, signal.SIGUSR1, signal.SIGUSR2, signal.SIGVTALRM,
                    signal.SIGPROF, signal.SIGXFSZ)},
-    "alarm": "signal.alarm(1)",
-    "itimer-real": "signal.setitimer(signal.ITIMER_REAL, 0.8, 0.1)",
-    "itimer-virtual": "signal.setitimer(signal.ITIMER_VIRTUAL, 0.8, 0.1)",
-    "itimer-prof": "signal.setitimer(signal.ITIMER_PROF, 0.8, 0.1)",
+    # A timer that expires during exec or imports must reach startup as a pending signal.
+    "alarm": "signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGALRM}); signal.alarm(1)",
+    "itimer-real": "signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGALRM}); "
+                   "signal.setitimer(signal.ITIMER_REAL, 0.8, 0.1)",
+    "itimer-virtual": "signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGVTALRM}); "
+                      "signal.setitimer(signal.ITIMER_VIRTUAL, 0.8, 0.1)",
+    "itimer-prof": "signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGPROF}); "
+                   "signal.setitimer(signal.ITIMER_PROF, 0.8, 0.1)",
     "pending-alarm": "signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGALRM}); "
                      "os.kill(os.getpid(), signal.SIGALRM)",
     **{f"closed-{fds}": f"for fd in {tuple(map(int, fds))!r}: os.close(fd)"
@@ -968,7 +972,11 @@ def term(_signum, _frame):
             sys.exit(37)
     elif mode != "ignore":
         sys.exit(0)
-if mode != "slow":
+startup_term = mode in ("startup:resistant", "startup:cancel")
+if startup_term:
+    # Keep TERM pending even if it arrives between readiness and entering the wait.
+    signal.pthread_sigmask(signal.SIG_BLOCK, {{signal.SIGTERM}})
+elif mode != "slow":
     signal.signal(signal.SIGTERM, term)
 fds = ({{1, 2}} if mode.startswith("pair:") else {{1}}) | {{int(arg.split("/proc/self/fd/")[1].split(",")[0])
                    for arg in sys.argv if "/proc/self/fd/" in arg}}
@@ -1031,6 +1039,10 @@ if mode in {PHASED_MODES!r}:
     readiness = b"R" + os.urandom(16)
     (root / "readiness-challenge").write_bytes(readiness)
     assert os.write(1, readiness) == len(readiness)
+if startup_term:
+    received = signal.sigtimedwait({{signal.SIGTERM}}, {FIXTURE_PHASE_SECONDS})
+    assert received is not None and received.si_signo == signal.SIGTERM
+    term(received.si_signo, None)
 while True:
     signal.pause()
 """)
