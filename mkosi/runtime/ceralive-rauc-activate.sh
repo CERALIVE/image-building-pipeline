@@ -71,7 +71,7 @@ fi
 # The pinned RAUC 1.15.2 reports per-slot install/activation timestamps in the detailed
 # shell status. Never source that output: slot metadata may contain bundle text.
 status="$(rauc status --detailed --output-format=shell)" || die 'RAUC status unavailable'
-declare -A bootnames=() states=() installed=() activated=()
+declare -A bootnames=() states=() installed=() activated=() counts=()
 primary='' booted='' slot_names='' slot_indexes=''
 while IFS= read -r line; do
   key="${line%%=*}"
@@ -79,7 +79,7 @@ while IFS= read -r line; do
   case "$key" in
     RAUC_BOOT_PRIMARY|RAUC_SYSTEM_BOOTED_BOOTNAME|RAUC_SYSTEM_SLOTS|RAUC_SLOTS|\
     RAUC_SLOT_BOOTNAME_*|RAUC_SLOT_STATE_*|\
-    RAUC_SLOT_STATUS_INSTALLED_TIMESTAMP_*|RAUC_SLOT_STATUS_ACTIVATED_TIMESTAMP_*) ;;
+    RAUC_SLOT_STATUS_INSTALLED_TIMESTAMP_*|RAUC_SLOT_STATUS_INSTALLED_COUNT_*|RAUC_SLOT_STATUS_ACTIVATED_TIMESTAMP_*) ;;
     *) continue ;;
   esac
   [[ "$value" == "'"*"'" && ${#value} -ge 2 ]] || die "invalid RAUC shell value for $key"
@@ -93,6 +93,7 @@ while IFS= read -r line; do
     RAUC_SLOT_BOOTNAME_*) bootnames["${key##*_}"]="$value" ;;
     RAUC_SLOT_STATE_*) states["${key##*_}"]="$value" ;;
     RAUC_SLOT_STATUS_INSTALLED_TIMESTAMP_*) installed["${key##*_}"]="$value" ;;
+    RAUC_SLOT_STATUS_INSTALLED_COUNT_*) counts["${key##*_}"]="$value" ;;
     RAUC_SLOT_STATUS_ACTIVATED_TIMESTAMP_*) activated["${key##*_}"]="$value" ;;
   esac
 done <<<"$status"
@@ -110,6 +111,7 @@ for position in "${!names[@]}"; do
   rootfs_count=$((rootfs_count + 1))
   if [[ "${bootnames[$idx]}" == "$booted" ]]; then
     booted_name="${names[$position]}"
+    booted_idx="$idx"
   else
     other="${names[$position]}"
     other_idx="$idx"
@@ -128,11 +130,29 @@ case "${KERNEL_STATE}" in
   staging|activating|activated) die 'kernel transaction is not ready for activation' ;;
 esac
 other_overlay="${STATE_DIR}/slot-overlay-${bootnames[$other_idx]}.json"
-if [[ "${kernel_pending}" == 0 && ( -e "${other_overlay}" || -L "${other_overlay}" ) ]]; then
-  die 'other slot has no staged kernel identity'
-fi
-
 if [[ "${kernel_pending}" == 0 ]]; then
+selector="${BOOT_STATE_BIN:-ceralive-boot-state}"
+if command -v "$selector" >/dev/null; then
+  order="$("$selector" get-order)" || die 'cannot read OS selection'
+  target="${bootnames[$other_idx]}"
+  if [[ "${order%% *}" == "$target" ]] ||
+    os_selection_seen "$STATE_DIR" "$target" "${installed[$other_idx]:-}" "${counts[$other_idx]:-}" check; then
+    remove_marker || die 'cannot retire OS activation'
+    [[ "$action" != --arm ]] || die 'OS installation already selected'
+    exit 0
+  fi
+  # A second OS switch can change the order without an intervening mirror.
+  if [[ -n "${installed[$booted_idx]:-}" && -n "${counts[$booted_idx]:-}" ]] &&
+    ! kernel_install_activated "${installed[$booted_idx]}" "${activated[$booted_idx]:-}"; then
+    os_selection_seen "$STATE_DIR" "$booted" "${installed[$booted_idx]}" "${counts[$booted_idx]}" save ||
+      die 'cannot persist running OS selection'
+  fi
+  if [[ -s "$ARMED" && "$(<"$ARMED")" == "\"$booted\"" && "${order%% *}" == "$booted" ]]; then
+    remove_marker || die 'cannot retire running OS activation'
+    [[ "$action" == --arm ]] || exit 0
+  fi
+fi
+[[ ! -e "$other_overlay" && ! -L "$other_overlay" ]] || die 'other slot has no staged kernel identity'
 stamp="${installed[$other_idx]:-}"
 previous="${activated[$other_idx]:-}"
 if [[ -z "$stamp" ]]; then

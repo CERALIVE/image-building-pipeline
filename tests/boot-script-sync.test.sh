@@ -68,6 +68,14 @@ run_sync; rc=$?
   || bad "replace case (rc=${rc}): $(cat "${D}/out")"
 
 fixture
+printf '#!/bin/bash\n[[ "$*" != "-- $CERALIVE_BOOT_DIR/boot.scr" ]] || exit 1\nexec /usr/bin/sync "$@"\n' >"${D}/sync"
+chmod +x "${D}/sync"
+run_sync PATH="${D}:${PATH}"; rc=$?
+[[ $rc == 1 ]] && grep -qF 'cannot flush storage' "${D}/out" && cmp -s "${D}/old.scr" "${D}/boot/boot.scr.prev" \
+  && ok "failed storage flush after replacement reports failure and keeps the previous copy" \
+  || bad "selector flush failure (rc=${rc}): $(cat "${D}/out")"
+
+fixture
 compile_selector "$(selector new 2)" "${D}/boot/boot.scr" 'Different image name'
 ! cmp -s "${D}/src/boot.scr" "${D}/boot/boot.scr" || exit 1
 cp "${D}/boot/boot.scr" "${D}/before.scr"

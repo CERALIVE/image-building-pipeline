@@ -112,6 +112,7 @@ if ! cmp -s -- "${SRC}" "${NEW}"; then
 fi
 "${MV_BIN}" -f -- "${NEW}" "${DST}" || { rm -f -- "${NEW}"; fail "cannot rename ${NEW} over ${DST}"; }
 sync -f -- "${DST}" 2>/dev/null || sync
+sync -- "${DST}" || fail "cannot flush storage for ${DST}"
 
 if ! cmp -s -- "${SRC}" "${DST}"; then
   if cp -f -- "${PREV}" "${NEW}" && "${MV_BIN}" -f -- "${NEW}" "${DST}" && sync \

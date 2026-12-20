@@ -51,6 +51,21 @@ kernel_install_activated() {
     (( installed <= activated ))
 }
 
+# RAUC unlists an OS install before writing. Only selection puts it first,
+# and it stays first even after fallback. Keep that evidence across later
+# changes of order, for this installation only. Never grant boot attempts.
+os_selection_seen() {
+  local dir="$1" slot="$2" stamp="$3" count="$4" order file record
+  kernel_slot_valid "$slot" && kernel_utc_timestamp_valid "$stamp" &&
+    [[ "$count" =~ ^[1-9][0-9]{0,14}$ ]] || return 1
+  file="$dir/os-selected-$slot.json"
+  record="{\"installed\":\"$stamp\",\"count\":$count}"
+  kernel_snapshot_matches "$file" "$record"$'\n' && return 0
+  order="$("${BOOT_STATE_BIN:-ceralive-boot-state}" get-order)" &&
+    [[ "${order%% *}" == "$slot" ]] || return 1
+  [[ "$5" == check ]] || kernel_atomic_write "$file" "$record"
+}
+
 # Schema 1. Use the same predicates for command input, RAUC observations,
 # persisted records and the identities read back after a write.
 kernel_states='staging staged armed activating activated succeeded rolled_back failed'
@@ -340,7 +355,8 @@ kernel_reconcile_arm() {
   if [[ "${KERNEL_QUARANTINE}" == *"$(kernel_quarantine_entry)"* ]]; then
     kernel_transition failed kernel_boot_failed
   elif [[ "$(kernel_json_member "${KERNEL_OVERLAY_RECORD}" reason)" == '"disarmed"' ]]; then
-    kernel_transition staged && rm -f -- "${KERNEL_STATE_FILE%/*}/activation-armed"
+    kernel_transition staged && rm -f -- "${KERNEL_STATE_FILE%/*}/activation-armed" &&
+      "${SYNC_BIN:-sync}" "${KERNEL_STATE_FILE%/*}"
   fi
 }
 

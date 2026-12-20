@@ -1732,3 +1732,129 @@ SH
   [ "$mirror/$stage" = 0/0 ]
   assert_state staged
 }
+
+os_selection() {
+  source "$ROOT/tests/lib/update-cuts.sh"
+  cut_fixture
+  cut_install
+  bash "$ACTIVATE_SCRIPT" --arm
+  run env CUT_SELECTION="$1" bash "$ACTIVATE_SCRIPT" --now
+  [ "$status" = "$((137 * $1))" ]
+  [ "$(real_selector get-order)" = "B A" ]
+}
+
+@test "handoff matrix: OS selection before status save cannot restart an exhausted trial" {
+  os_selection 1
+  for _ in 1 2 3; do cut_boot B; done
+  cut_boot A
+  cut_health
+  stage_recover
+  [ "$(real_selector get-left B)" = 0 ]
+  bash "$ACTIVATE_SCRIPT"
+  echo "CELL OS/fallback next=$(real_selector get-primary) B=$(real_selector get-left B)"
+  [ "$(real_selector get-left B)" = 0 ]
+  cut_boot A
+}
+
+os_round_trip() {
+  local mirror=0 stage=0
+  os_selection "$1"
+  cut_boot B
+  cut_health
+  stage_recover
+  cut_mirror
+  stage_run
+  bash "$ACTIVATE_SCRIPT" --arm
+  bash "$ACTIVATE_SCRIPT" --now
+  cut_boot A
+  cut_health
+  stage_recover
+  cut_mirror || mirror=$?
+  TEST_ATTEMPT=cccccccc-cccc-4ccc-8ccc-cccccccccccc stage_run || stage=$?
+  echo "CELL OS/return-$1 mirror=$mirror stage=$stage"
+  [ "$mirror/$stage" = 0/0 ]
+  assert_state staged
+}
+
+@test "handoff matrix: OS selection before status save permits updates after returning to A" { os_round_trip 1; }
+@test "handoff matrix: recorded OS selection permits updates after returning to A" { os_round_trip 0; }
+
+@test "a waiting OS install stays protected after a previous selection on the same slot" {
+  os_selection 1
+  run cut_mirror
+  [ "$status" = 75 ]
+  for _ in 1 2 3; do cut_boot B; done
+  cut_boot A
+  cut_health
+  cut_mirror
+  cut_install
+  jq -c '.slots[1]["rootfs.1"].slot_status.installed.count+=1' "$FIXTURE/rauc.json" >"$FIXTURE/new"
+  mv "$FIXTURE/new" "$FIXTURE/rauc.json"
+  run cut_mirror
+  [ "$status" = 75 ]
+  [[ "$output" == *other-slot-pending-activation* ]]
+  run stage_run
+  [ "$status" = 75 ]
+  [[ "$output" == *other-slot-pending-activation* ]]
+  bash "$ACTIVATE_SCRIPT" --arm
+  bash "$ACTIVATE_SCRIPT" --now
+  cut_boot B
+}
+
+@test "reconciling an interrupted kernel disarm flushes the empty marker removal" {
+  bash "$ACTIVATE_SCRIPT" --arm
+  cp "$FIXTURE/state/kernel-state.json" "$FIXTURE/armed"
+  bash "$ACTIVATE_SCRIPT" --disarm
+  cp "$FIXTURE/armed" "$FIXTURE/state/kernel-state.json"
+  : >"$FIXTURE/state/activation-armed"
+  track_flushes
+  cp "$FIXTURE/state/activation-armed" "$FIXTURE/saved-arm"
+  bash "$ACTIVATE_SCRIPT"
+  assert_state staged
+  [ ! -e "$FIXTURE/saved-arm" ]
+}
+
+@test "power cuts at OS and kernel write boundaries preserve complete slots and spent permissions" {
+  source "$ROOT/tests/lib/update-cuts.sh"
+  local CUT_TOTAL=0 CUT_CASES=0 original=$FIXTURE original_path=$PATH story action
+  for story in first os mirror kernel rollback refusal; do
+    FIXTURE=$original PATH=$original_path
+    cut_fixture "$story"
+    cut_watch
+    case $story in
+      first|mirror) cut_step "$story"; continue ;;
+      os) cut_step install ;;
+      kernel) cut_step stage ;;
+      *) CUT_LOG="$FIXTURE/setup" stage_run
+         bash "$ACTIVATE_SCRIPT" --arm
+         bash "$ACTIVATE_SCRIPT" --now
+         cut_boot B
+         if [[ $story == refusal ]]; then
+           cut_step refusal B
+         else
+           cut_boot B; cut_boot B; cut_boot A
+           cut_step health
+         fi
+         continue ;;
+    esac
+    cut_step arm
+    cp -a "$FIXTURE/state" "$FIXTURE/armed"
+    cp "$CERALIVE_BOOT_STATE_FILE" "$FIXTURE/initial"
+    cp "$FIXTURE/rauc.json" "$FIXTURE/status"
+    for action in disarm shutdown now; do
+      /usr/bin/rsync -a --delete "$FIXTURE/armed/" "$FIXTURE/state/"
+      cp "$FIXTURE/initial" "$CERALIVE_BOOT_STATE_FILE"
+      cp "$FIXTURE/status" "$FIXTURE/rauc.json"
+      cut_step "$action"
+    done
+    cut_boot B
+    cut_step health B
+    cut_step mirror B
+    if [[ $story == kernel ]]; then
+      cut_step recover B
+      TEST_ATTEMPT=cccccccc-cccc-4ccc-8ccc-cccccccccccc cut_step restage B
+    fi
+  done
+  echo "CUT total $CUT_CASES/$CUT_TOTAL"
+  [ "$CUT_CASES/$CUT_TOTAL" = 20/119 ]
+}

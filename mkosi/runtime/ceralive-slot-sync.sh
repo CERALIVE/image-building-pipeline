@@ -396,13 +396,24 @@ gate_rauc_idle() {
 
 gate_other_slot_pending() {
   resolve_other_rootfs_slot || return 1
-  other_slot_clear || return 1
+  other_slot_clear save || return 1
+  # Before a later switch moves the running OS out of first place, remember
+  # its install if RAUC never saved the activation time.
+  local source details
+  REFUSE_REASON=kernel_identity_mismatch
+  source="$(booted_rootfs_slot_object)" || return 1
+  if ! native_grub_backend && json_has_object "$source" slot_status; then
+    details="$(kernel_json_object "$source" slot_status)" || return 1
+    if json_has_object "$details" installed; then
+      os_install_clear "$details" "$(json_field "$source" bootname)" save || return 1
+    fi
+  fi
   # Only locked writers retire an OS marker, after ruling out a waiting install.
   [[ ! -e "$ARMED" ]] || { rm -f -- "$ARMED" && "${SYNC_BIN}" "${ARMED%/*}"; }
 }
 
 other_slot_clear() {
-  local details="$OTHER_SLOT_OBJECT" installed activated
+  local details="$OTHER_SLOT_OBJECT"
   REFUSE_REASON="other-slot-pending-activation"
   local target=""
   [[ ! -L "$ARMED" ]] || return 1
@@ -418,9 +429,21 @@ other_slot_clear() {
       [[ -z "$target" || "${target%$'\n'}" == "\"$(json_field "$(booted_rootfs_slot_object)" bootname)\"" ]]
     return $?
   fi
-  installed="$(kernel_json_object "$details" installed)" &&
-    activated="$(kernel_json_object "$details" activated)" &&
-    kernel_install_activated "$(kernel_json_string "$installed" timestamp)" "$(kernel_json_string "$activated" timestamp)"
+  os_install_clear "$details" "$(json_field "$OTHER_SLOT_OBJECT" bootname)" "${1:-check}" other
+}
+
+os_install_clear() {
+  local installed activated stamp primary
+  installed="$(kernel_json_object "$1" installed)" && stamp="$(kernel_json_string "$installed" timestamp)" || return 1
+  if activated="$(kernel_json_object "$1" activated)"; then
+    kernel_install_activated "$stamp" "$(kernel_json_string "$activated" timestamp)" && return 0
+  fi
+  native_grub_backend && return 1
+  # A selected but still viable OTHER must get its trial before any copy.
+  if [[ "${4:-}" == other ]]; then
+    primary="$("$BOOT_STATE_BIN" get-primary)" && [[ "$primary" != "$2" ]] || return 1
+  fi
+  os_selection_seen "$UPDATE_STATE_DIR" "$2" "$stamp" "$(kernel_json_member "$installed" count)" "$3"
 }
 
 gate_hawkbit_idle() {

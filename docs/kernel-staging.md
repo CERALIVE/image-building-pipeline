@@ -95,9 +95,13 @@ healthcheck), and the persistence failures `overlay_invalidation_failed`,
 settle a predecessor refuses with `kernel_interrupted`; the stage CLI is unchanged.
 
 With a finished journal, `--recover` and normal staging remove a leftover empty
-`activation-armed` file before flushing the directory. They keep a marker that
-names an OS slot. An empty marker alone, without a journal or pending overlay,
-still blocks staging.
+`activation-armed` file before flushing the directory. `--recover` keeps a marker
+that names an OS slot. Normal staging and mirroring retire it only after ruling
+out a waiting install. If OS selection preceded RAUC's activation timestamp,
+the first slot in the RK3588 boot order identifies the selection even after
+fallback. The writers save the installation time and count before changing
+that order so a later return to the other slot does not block the next update.
+An empty marker alone, without a journal or pending overlay, still blocks staging.
 
 Recovery checks the running overlay first. From a trial or an incomplete copy
 it refuses without revoking the fallback. Before a new write, both staging and
@@ -149,8 +153,10 @@ minimum is unset and the feature is OFF until a release that does is pinned.
 
 If power is lost at any point during an update, the device starts a complete slot
 and returns to the last confirmed one if the new one fails. A slot is never
-started while it is being written. A cancelled or refused update does not start
-again. This assumes storage that keeps data once it reports it as flushed.
+started while it is being written. A refused or cancelled update is not started
+by the scripts after a power cut, provided the storage keeps what it reports
+as flushed. This does not prevent a new arm request. CeraUI can automatically
+re-arm a cancelled kernel because it is still staged.
 
 Not promised: if faulty storage or a manual restore puts back an older valid
 file, the device may act on it. If the boot record itself is damaged, automatic

@@ -28,7 +28,7 @@ armed. For OS installs, both `--now` and the shutdown hook require that marker, 
 `/run/ceralive/streaming`, a two-slot system still booted from its current primary,
 and an other-slot installation newer than its last activation. Only then do they
 run **`rauc status mark-active other`** and remove the marker on success. An OS
-marker names the target boot slot. Arming flushes the file before renaming it
+marker names the target boot slot. OS arming flushes the file before renaming it
 and then flushes the directory. Both `--disarm` and successful selection
 flush the directory after removing the marker. If interrupted after selection, the next
 locked stage or mirror can retire it after ruling out a pending installation.
@@ -37,6 +37,15 @@ fails, the marker remains for another attempt; if streaming is present, shutdown
 skips activation and `--now` refuses. `--now` changes only the next boot target;
 it does **not** request a reboot. The seven-day timer and notification policy
 belong to CeraUI, not this image helper.
+
+On RK3588, RAUC unlists the destination before installation. Selection puts
+it first in the boot order before RAUC saves its activation time. If interrupted
+there, that slot stays first even when its attempts run out and the previous
+slot starts. The helper does not select it again. Before a later write changes
+the order, the locked helpers record the selected installation time and count
+in `os-selected-A.json` or `os-selected-B.json` in the update state directory
+if RAUC still shows it as waiting. This record cannot grant attempts. A new
+installation with a different time or count still needs activation.
 
 An install by the dormant hawkBit updater or the manual `ceralive-update` script
 does not create CeraUI's `os-staged.json` receipt or enter its `os-staged` phase.
@@ -124,7 +133,7 @@ timestamps. The streaming sentinel still prevents selection; no helper requests
 a reboot.
 
 Staging leaves the kernel target unlisted. Only activation lists it.
-`--arm` durably writes `armed` before creating the shared activation marker.
+`--arm` durably writes `armed` before creating the empty kernel activation marker.
 For a kernel, that journal state suffices even if marker creation was interrupted.
 `--disarm` records `disarmed` in the pending overlay's existing reason field,
 returns the kernel to `staged` and removes the marker. Only explicit rearm
@@ -232,8 +241,10 @@ its own GPT label. Cert-only installs do not retire rootfs overlays.
 
 If power is lost at any point during an update, the device starts a complete slot
 and returns to the last confirmed one if the new one fails. A slot is never
-started while it is being written. A cancelled or refused update does not start
-again. This assumes storage that keeps data once it reports it as flushed.
+started while it is being written. A refused or cancelled update is not started
+by the scripts after a power cut, provided the storage keeps what it reports
+as flushed. This does not prevent a new arm request. CeraUI can automatically
+re-arm a cancelled kernel because it is still staged.
 
 Not promised: if faulty storage or a manual restore puts back an older valid
 file, the device may act on it. If the boot record itself is damaged, automatic
@@ -244,9 +255,10 @@ keeps a refused kernel unlisted and protects the first OS install even when
 RAUC has no previous status file to flush.
 
 No image ships before the separate v3 selector work (ADR-0019). With v2,
-if the trial uses all three attempts
-and the old system uses its remaining attempts before health, the device can
-stay on the failed trial.
+if the trial uses all three attempts and the old system uses its remaining
+attempts before health, the device can stay on the failed trial. A combined
+Linux state record is separate work and cannot protect the boot record before
+Linux starts. Neither change is implemented or qualified here.
 
 These limits remain after v3:
 
@@ -291,9 +303,14 @@ update-path conformance run; the host producer contract is not that receipt.
 `tests/kernel-state-machine.bats` drives the real activation and healthcheck
 CLIs against real state files and the real selector core, with only device
 command boundaries stubbed. Named SIGKILL checkpoints cover selection,
-mark-good and terminal-side-effect interruption. The 41 handoff cases include
+mark-good and terminal-side-effect interruption. The 44 handoff cases include
 older arms after disarm and rollback, an older switch on a confirmed OS,
 interrupted OS selection, and inconsistent journal and quarantine recovery.
+The OS cases interrupt selection before RAUC saves status and follow both
+fallback and a healthy return to the original slot. The write-boundary search
+checks 119 modeled states across 20 cases for incomplete destinations,
+cancelled activations and refused kernel trials. It does not simulate hardware
+damage or every possible sequence of commands.
 The slot-sync and post-install
 tests cover overlay replacement and retirement. These host tests do not replace
 the two-board kernel drill or privileged loop/chroot acceptance.
