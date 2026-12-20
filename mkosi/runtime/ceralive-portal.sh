@@ -348,7 +348,7 @@ handle_post() {
   fi
 
   # A stopped or ending setup session takes no more credentials.
-  if [[ -e "${ACTIVE_FLAG}.revoked" ]]; then
+  if ! bash "${PROVISION_BIN}" admit >/dev/null 2>&1; then
     send_response "200 OK" "$(render_invalid "Setup is closing on this device, so the network was not saved.")"
     return 0
   fi

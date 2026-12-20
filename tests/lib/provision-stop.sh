@@ -8,7 +8,7 @@ stub_provision_jobs() {
     'if [[ "$*" == "list-units --all --plain --no-legend ceralive-provision-connect.service" ]]; then' \
     '  if [[ -n "${STUB_STOP_IN_SWEEP:-}" ]]; then' \
     '    bash "$CERALIVE_PROVISION_BIN" "$STUB_STOP_IN_SWEEP" >/dev/null || exit 1' \
-    '    cp "${CERALIVE_PROVISION_ACTIVE_FLAG}.revoked" "$FIXTURE_JOBS/sweep-stop" || exit 1' \
+    '    cp "$INTENT_RECORD" "$FIXTURE_JOBS/sweep-stop" || exit 1' \
     '  fi' \
     '  [[ "${STUB_UNIT_UNKNOWN:-}" != 1 ]] || exit 1' \
     '  if [[ -s "$FIXTURE_JOBS/queued-worker" ]]; then echo "ceralive-provision-connect.service loaded active running worker"; fi' \
@@ -55,7 +55,7 @@ stub_provision_jobs() {
     '    if [[ "${targets[0]}" == ceralive.service && -n "${STUB_STOP_AT_RESTORE:-}" ]]; then' \
     '      # The real command records intent before trying the held session lock.' \
     '      bash "$CERALIVE_PROVISION_BIN" "$STUB_STOP_AT_RESTORE" >/dev/null 2>&1' \
-    '      cp "${CERALIVE_PROVISION_ACTIVE_FLAG}.revoked" "$FIXTURE_JOBS/late-stop" || exit 1' \
+    '      cp "$INTENT_RECORD" "$FIXTURE_JOBS/late-stop" || exit 1' \
     '    fi' \
     '    if [[ "${targets[0]}" == ceralive-portal.socket && "${STUB_SOCKET_ACTIVE_RC:-0}" != 0 ]]; then exit "$STUB_SOCKET_ACTIVE_RC"; fi' \
     '    [[ -f "$FIXTURE_JOBS/${targets[0]}" ]]; exit ;;' \

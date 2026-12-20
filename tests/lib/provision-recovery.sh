@@ -654,7 +654,7 @@ check_session_settlement() {
   setup_recovery_ap
   bash "${PROVISION}" service-stop >/dev/null 2>&1
   STUB_FAULT='run-service-stop|nmcli -t -f UUID connection show*|1|1' bash "${PROVISION}" start >/dev/null 2>&1
-  [[ -e "$(state_file portal-active.revoked)" ]] && setup_closed &&
+  [[ "$(head -n1 "${INTENT_RECORD}")" != open && -s "${INTENT_RECORD}" ]] && setup_closed &&
     pass "settle: a start never consumes a stop issued after it began" ||
     fail "settle: a start never consumes a stop issued after it began"
 
@@ -733,7 +733,7 @@ check_session_requests() {
   recovery_post >/dev/null
   : >"${CALL_LOG}"
   run_queued_worker STUB_FAULT='run-shutdown|nmcli connection modify uuid * connection.autoconnect yes|1|1' >/dev/null 2>&1
-  [[ "$(head -n1 "$(state_file portal-active.revoked)" 2>/dev/null)" == shutdown &&
+  [[ "$(head -n1 "${INTENT_RECORD}" 2>/dev/null)" == shutdown &&
      -e "$(state_file teardown-requested)" && ! -e "${FIXTURE_NM}/ap-active" ]] && ! called 'start ceralive.service' &&
     pass "intent: a join finishing after a shutdown keeps the shutdown and its teardown stays owed" ||
     fail "intent: a join finishing after a shutdown keeps the shutdown and its teardown stays owed"
@@ -832,19 +832,24 @@ intent_pair() (
   pause_request a "${first}" "${barrier}" "${hold}" || return 1
   if [[ "${point}" == intervening ]]; then bash "${PROVISION}" stop >/dev/null || return 1; fi
   pause_request b "${second}" || return 1
-  if [[ -e "${STATE}/portal-active.revoked" ]]; then winning_record="$(<"${STATE}/portal-active.revoked")"; fi
+  winning_record="$(head -n4 "${INTENT_RECORD}")" || return 1
   if [[ "${point}" == reverse ]]; then
     resume_request b && resume_request a || return 1
   else
-    resume_request a && resume_request b || return 1
+    local a_rc=0
+    resume_request a || a_rc=$?
+    resume_request b || return 1
+    if [[ "${first}" == @(start|settle) && "${second}" == @(stop|shutdown|teardown) && "${point}" == final ]]; then
+      [[ "${a_rc}" == 1 ]] || return 1
+    else [[ "${a_rc}" == 0 ]] || return 1; fi
   fi
   run_settle_service || return 1
   for verb in "${first}" "${second}"; do
     if [[ "${verb}" == @(stop|shutdown|teardown) ]]; then winner="${verb}"; fi
   done
   if [[ -z "${winner}" ]]; then portal_on wlP2p33s0; return; fi
-  [[ -f "${STATE}/portal-active.revoked" && "${winning_record%%$'\n'*}" == "${winner}" &&
-     "$(<"${STATE}/portal-active.revoked")" == "${winning_record}" &&
+  [[ -f "${INTENT_RECORD}" && "${winning_record%%$'\n'*}" == "${winner}" &&
+     "$(head -n4 "${INTENT_RECORD}")" == "${winning_record}" && "$(tail -n1 "${INTENT_RECORD}")" == closed:* &&
      ! -e "${FIXTURE_NM}/ap-active" && ! -e "${FIXTURE_JOBS}/ceralive-portal.socket" &&
      ! -e "${DROPIN}" && ! -e "${DNSDIR}/ceralive-portal.conf" ]] || return 1
   if [[ "${winner}" == teardown ]]; then
@@ -879,13 +884,155 @@ intent_timeout() (
   resume_request restart || start_status=$?
   [[ "${start_status}" == 0 || ( "$2" == activation && "${start_status}" == 1 ) ]] &&
     run_settle_service &&
-    [[ -f "${STATE}/portal-active.revoked" && "$(head -n1 "${STATE}/portal-active.revoked")" == "${verb}" &&
+    [[ -f "${INTENT_RECORD}" && "$(head -n1 "${INTENT_RECORD}")" == "${verb}" &&
        -e "${STATE}/force-portal" && ! -e "${FIXTURE_NM}/ap-active" &&
        ! -e "${FIXTURE_JOBS}/ceralive-portal.socket" && ! -e "${DROPIN}" &&
        ! -e "${DNSDIR}/ceralive-portal.conf" ]] || return 1
   if [[ "${verb}" == stop ]]; then setup_closed
   else [[ ! -e "${FIXTURE_JOBS}/ceralive.service" ]]; fi
 )
+
+check_pending_reader() (
+  local reader="$1" writer="$2" ready rc=0 result=0
+  local -A gates=() pids=()
+  reset_state
+  setup_recovery_ap && open_gates &&
+    pause_request reader "${reader}" is-active:ceralive-portal.socket || return 1
+  bash "${PROVISION}" "${writer}" >/dev/null || rc=$?
+  resume_request reader || result=$?
+  printf '  overlap %s/%s writer=%s reader=%s retry=%s\n' "${reader}" "${writer}" "${rc}" "${result}" \
+    "$(if [[ -e "${FIXTURE_JOBS}/ceralive-provision-settle.service" ]]; then echo yes; else echo no; fi)"
+  [[ "${rc}" == 1 && "${result}" == 1 && -e "${FIXTURE_JOBS}/ceralive-provision-settle.service" ]] &&
+    run_settle_service && ! portal_on wlP2p33s0 && [[ ! -e "${FIXTURE_NM}/ap-active" &&
+      ! -e "${FIXTURE_JOBS}/ceralive-portal.socket" && ! -e "${DROPIN}" && ! -e "${DNSDIR}/ceralive-portal.conf" ]] ||
+    return 1
+  case "${writer}" in
+    shutdown) [[ ! -e "${FIXTURE_JOBS}/ceralive.service" && -e "${STATE}/force-portal" ]] ;;
+    stop) setup_closed && [[ -e "${STATE}/force-portal" ]] ;;
+    teardown) control_plane_on && [[ ! -e "${STATE}/force-portal" && ! -e "${STATE}/teardown-requested" ]] ;;
+  esac
+)
+
+lost_counter_overlap() (
+  local ready verb="$1" previous rc=0
+  local -A gates=() pids=()
+  reset_state
+  setup_recovery_ap && bash "${PROVISION}" "${verb}" >/dev/null && open_gates || return 1
+  previous="$(head -n4 "${INTENT_RECORD}")"
+  pause_request stale start && bash "${PROVISION}" start >/dev/null && portal_on wlP2p33s0 || return 1
+  rm "${INTENT_RECORD}"
+  pause_request writer "${verb}" || return 1
+  resume_request stale || rc=$?
+  resume_request writer && run_settle_service &&
+    [[ "${rc}" == 0 && "$(head -n1 "${INTENT_RECORD}")" == "${verb}" &&
+       "$(head -n4 "${INTENT_RECORD}")" != "${previous}" &&
+       "$(tail -n1 "${INTENT_RECORD}")" == closed:* &&
+       ! -e "${FIXTURE_NM}/ap-active" && ! -e "${FIXTURE_JOBS}/ceralive-portal.socket" &&
+       ! -e "${DROPIN}" && ! -e "${DNSDIR}/ceralive-portal.conf" ]] || return 1
+  if [[ "${verb}" == stop ]]; then setup_closed
+  else [[ ! -e "${FIXTURE_JOBS}/ceralive.service" ]]; fi
+)
+
+check_intent_storage() {
+  local verb kind target before rc command attempt old_generation
+  local record="${STATE}/intent/record"
+  for verb in stop shutdown; do
+    lost_counter_overlap "${verb}" &&
+      pass "stale restart cannot consume reissued ${verb}" || fail "stale restart cannot consume reissued ${verb}"
+    reset_state
+    setup_recovery_ap && bash "${PROVISION}" "${verb}" >/dev/null || return 1
+    target="${record}"
+    before="$(<"${target}")"
+    rc=0
+    STUB_FAIL_INTENT_RENAME="${target}" bash "${PROVISION}" teardown >/dev/null 2>&1 || rc=$?
+    [[ "${rc}" == 1 && -e "${FIXTURE_JOBS}/refused" && "$(<"${target}")" == "${before}" &&
+       ! -e "${STATE}/teardown-requested" ]] &&
+      run_settle_service && bash "${PROVISION}" start >/dev/null && portal_on wlP2p33s0 &&
+      pass "failed teardown publication after ${verb} leaves prior state usable" ||
+      fail "failed teardown publication after ${verb} leaves prior state usable"
+  done
+  reset_state
+  : >"${STATE}/force-portal"
+  if STUB_FAIL_INTENT_RENAME="${record}" bash "${PROVISION}" start >/dev/null 2>&1; then
+    fail "failed initialization cannot admit setup"
+  elif [[ -e "${FIXTURE_JOBS}/refused" ]] && run_settle_service && setup_closed &&
+    bash "${PROVISION}" start >/dev/null && portal_on wlP2p33s0; then
+    pass "failed initialization cannot admit setup"
+  else fail "failed initialization cannot admit setup"; fi
+
+  # The split format can leave a newer counter, request or completion.
+  reset_state
+  printf '6\n' >"${STATE}/intent-generation"
+  printf 'shutdown\n9\n' >"${STATE}/portal-active.revoked"
+  printf 'shutdown\n11\n' >"${STATE}/portal-active.revoked.closed"
+  run_settle_service && setup_closed && [[ "$(head -n2 "${record}")" == $'stop\n12' ]] &&
+    pass "split records recover above the highest observed generation" ||
+    fail "split records recover above the highest observed generation"
+
+  reset_state
+  printf '999999999999999999\n' >"${STATE}/intent-generation"
+  run_settle_service && setup_closed && [[ "$(head -n2 "${record}")" == $'stop\n1000000000000000000' ]] &&
+    pass "counter recovery carries past the former limit" || fail "counter recovery carries past the former limit"
+
+  reset_state
+  setup_recovery_ap && bash "${PROVISION}" shutdown >/dev/null &&
+    printf '9f4a8e29-2958-4c31-8659-cf73a551d26e\n' >"${BOOT_ID_FILE}" &&
+    bash "${PROVISION}" start >/dev/null && portal_on wlP2p33s0 &&
+    [[ "$(head -n2 "${record}")" == $'open\n1' ]] &&
+    pass "completed shutdown is boot-local, generation persists" ||
+    fail "completed shutdown is boot-local, generation persists"
+  printf '%s\n' "${BOOT_ID}" >"${BOOT_ID_FILE}"
+  for kind in publish complete clear upgrade; do
+    reset_state
+    setup_recovery_ap || return 1
+    attempt=1 command=stop
+    case "${kind}" in
+      complete) attempt=2 ;;
+      clear) bash "${PROVISION}" stop >/dev/null || return 1; command=start ;;
+      upgrade) attempt=2 command=service-stop ;;
+    esac
+    before="$(<"${record}")"
+    rc=0
+    STUB_SYSTEM_STATE=stopping STUB_FAIL_AT="${attempt}" STUB_FAIL_INTENT_RENAME="${record}" \
+      bash "${PROVISION}" "${command}" >/dev/null 2>&1 || rc=$?
+    if [[ "${attempt}" == 1 ]]; then
+      [[ "$(<"${record}")" == "${before}" ]] || fail "preserved prior state at ${kind}"
+    else
+      [[ "$(tail -n1 "${record}")" == pending:* ]] || fail "still pending at ${kind}"
+    fi
+    [[ "${rc}" != 0 && -e "${FIXTURE_JOBS}/refused" ]] && run_settle_service &&
+      bash "${PROVISION}" start >/dev/null && portal_on wlP2p33s0 &&
+      pass "recovery after failed ${kind} rename" || fail "recovery after failed ${kind} rename"
+  done
+  for kind in missing empty truncated garbage lower stale-completion; do
+    reset_state
+    setup_recovery_ap && bash "${PROVISION}" stop >/dev/null && bash "${PROVISION}" start >/dev/null || return 1
+    old_generation="$(sed -n '2p' "${record}")"
+    case "${kind}" in
+      missing) rm "${record}" ;;
+      empty) : >"${record}" ;;
+      truncated) head -n2 "${record}" >"${SANDBOX}/partial"; cp "${SANDBOX}/partial" "${record}" ;;
+      garbage) printf 'bad\n' >"${record}" ;;
+      lower) sed -i '2s/.*/0/' "${record}" ;;
+      stale-completion) sed -i '$s/.*/closed:0:stale/' "${record}" ;;
+    esac
+    run_settle_service && setup_closed &&
+      [[ "$(head -n1 "${record}")" == stop && "$(sed -n '2p' "${record}")" -gt "${old_generation}" &&
+         "$(tail -n1 "${record}")" == closed:* && -e "${STATE}/force-portal" ]] &&
+      pass "damaged ${kind} state closes setup with a fresh generation" ||
+      fail "damaged ${kind} state closes setup with a fresh generation"
+  done
+}
+
+check_reader_retries() {
+  local reader writer
+  for reader in settle start; do
+    for writer in stop shutdown teardown; do
+      check_pending_reader "${reader}" "${writer}" &&
+        pass "${reader} retries outstanding ${writer}" || fail "${reader} retries outstanding ${writer}"
+    done
+  done
+}
 
 check_intent_pairs() {
   local first second point verb
@@ -909,22 +1056,22 @@ check_intent_pairs() {
 
   reset_state
   setup_recovery_ap && STUB_SYSTEM_STATE=stopping bash "${PROVISION}" service-stop >/dev/null &&
-    [[ "$(<"${STATE}/portal-active.revoked")" == $'shutdown\n1' && "$(<"${STATE}/intent-generation")" == 1 ]] &&
+    [[ "$(head -n2 "${INTENT_RECORD}")" == $'shutdown\n1' && "$(tail -n1 "${INTENT_RECORD}")" == closed:1:* ]] &&
     bash "${PROVISION}" teardown >/dev/null && control_plane_on &&
-    [[ "$(<"${STATE}/portal-active.revoked")" == $'teardown\n2' ]] &&
+    [[ "$(head -n2 "${INTENT_RECORD}")" == $'teardown\n2' ]] &&
     bash "${PROVISION}" start >/dev/null && bash "${PROVISION}" stop >/dev/null &&
-    [[ "$(<"${STATE}/portal-active.revoked")" == $'stop\n3' && "$(<"${STATE}/intent-generation")" == 3 ]] &&
+    [[ "$(head -n2 "${INTENT_RECORD}")" == $'stop\n3' && "$(tail -n1 "${INTENT_RECORD}")" == closed:3:* ]] &&
     pass "shutdown upgrade shares a generation; later teardown and stop advance it across clear" ||
     fail "shutdown upgrade shares a generation; later teardown and stop advance it across clear"
 }
 
 restart_ordering() (
   local order="$1" verb="$2" ready old current expected="$2"
-  if [[ "${3:-}" == shutdown ]]; then expected=shutdown; fi
+  if [[ "${3:-}" == shutdown && "${4:-}" != original ]]; then expected=shutdown; fi
   local -A pids=() gates=()
   reset_state
   setup_recovery_ap && bash "${PROVISION}" stop >/dev/null || return 1
-  old="$(<"${CERALIVE_PROVISION_ACTIVE_FLAG}.revoked")"
+  old="$(head -n4 "${INTENT_RECORD}")"
   open_gates || return 1
 
   if [[ "${order}" == published ]]; then
@@ -937,7 +1084,7 @@ restart_ordering() (
     if [[ -n "${3:-}" ]]; then pause_request peer "$3" portal-active.revoked.lock || return 1; fi
     resume_request restart && portal_on wlP2p33s0 || return 1
     # Issuance, not the time either process first tried flock, orders peers.
-    if [[ "${3:-}" == shutdown ]]; then
+    if [[ "${3:-}" == shutdown && "${4:-}" != original ]]; then
       resume_request later && resume_request peer || return 1
     else
       if [[ -n "${3:-}" ]]; then resume_request peer || return 1; fi
@@ -948,8 +1095,8 @@ restart_ordering() (
       resume_request restart || return 1
   fi
   run_settle_service || return 1
-  [[ -f "${CERALIVE_PROVISION_ACTIVE_FLAG}.revoked" ]] || return 1
-  current="$(<"${CERALIVE_PROVISION_ACTIVE_FLAG}.revoked")"
+  [[ -f "${INTENT_RECORD}" ]] || return 1
+  current="$(head -n4 "${INTENT_RECORD}")"
   [[ "${current}" != "${old}" && "${current%%$'\n'*}" == "${expected}" &&
      -e "${STATE}/force-portal" && ! -e "${FIXTURE_NM}/ap-active" &&
      ! -e "${FIXTURE_JOBS}/ceralive-portal.socket" && ! -e "${DROPIN}" &&
@@ -969,6 +1116,9 @@ check_restart_orderings() {
     pass "two stops across restart" || fail "two stops across restart"
   restart_ordering clear-first stop shutdown &&
     pass "stop respects concurrent shutdown" || fail "stop respects concurrent shutdown"
+  # The earlier-invoked stop issues last, so it owns the higher generation.
+  restart_ordering clear-first stop shutdown original &&
+    pass "stop issued after shutdown restores CeraUI" || fail "stop issued after shutdown restores CeraUI"
   restart_ordering clear-first shutdown stop &&
     pass "shutdown replaces weaker concurrent stop" || fail "shutdown replaces weaker concurrent stop"
 }
@@ -995,7 +1145,7 @@ check_disabled_autoconnect() {
 }
 
 check_late_teardown_stop() {
-  local verb action fault revoked="${CERALIVE_PROVISION_ACTIVE_FLAG}.revoked"
+  local verb action fault rc revoked="${INTENT_RECORD}"
   for action in settle teardown start; do
     for verb in stop shutdown; do
       reset_state
@@ -1010,11 +1160,14 @@ check_late_teardown_stop() {
           : >"$(state_file teardown-requested)"
           fault='fail|systemctl is-system-running|1|1' ;;
       esac
-      STUB_STOP_AT_RESTORE="${verb}" STUB_FAULT="${fault}" bash "${PROVISION}" "${action}" >/dev/null 2>&1 &&
+      rc=0
+      STUB_STOP_AT_RESTORE="${verb}" STUB_FAULT="${fault}" bash "${PROVISION}" "${action}" >/dev/null 2>&1 || rc=$?
+      [[ ( "${action}" == teardown && "${rc}" == 0 ) || ( "${action}" != teardown && "${rc}" == 1 ) ]] &&
         [[ "$(head -n1 "${FIXTURE_JOBS}/late-stop")" == "${verb}" &&
            -e "${STATE}/force-portal" && -e "${STATE}/teardown-requested" ]] &&
         run_settle_service && setup_closed &&
-        cmp -s "${FIXTURE_JOBS}/late-stop" "${revoked}" &&
+        [[ "$(head -n4 "${FIXTURE_JOBS}/late-stop")" == "$(head -n4 "${revoked}")" &&
+           "$(tail -n1 "${revoked}")" == closed:* ]] &&
         [[ -e "${STATE}/force-portal" && -e "${STATE}/teardown-requested" ]] &&
         pass "${action}: late ${verb} preserves both teardown flags" ||
         fail "${action}: late ${verb} preserves both teardown flags"
@@ -1025,7 +1178,7 @@ check_late_teardown_stop() {
 # A recorded shutdown and a newer stop keep their behavior, not just their
 # token, and an empty or unrecognised reply proves nothing.
 check_session_intent() {
-  local read revoked="${STATE}/portal-active.revoked" signal="${SANDBOX}/flock-signal" sig lock pid status up ap_uuid
+  local read revoked="${INTENT_RECORD}" signal="${SANDBOX}/flock-signal" sig lock pid status up ap_uuid
   echo "== Settlement: recorded intent keeps its behavior; empty replies prove nothing =="
   check_disabled_autoconnect
   check_late_teardown_stop
@@ -1119,7 +1272,7 @@ check_session_intent() {
   ap_uuid="$(<"${FIXTURE_NM}/ap-uuid")"
   rm "$(state_file force-portal)"
   : >"$(state_file teardown-requested)"
-  rm -f "$(state_file portal-active)" "${revoked}" "$(state_file portal-active.pending)" \
+  rm -f "$(state_file portal-active)" "$(state_file portal-active.pending)" \
     "${FIXTURE_NM}/ap-active" "${FIXTURE_JOBS}/ceralive-portal.socket" "${DROPIN}"
   : >"${FIXTURE_JOBS}/ceralive.service"
   STUB_CONNECTIVITY=none CERALIVE_PROVISION_GRACE=0 bash "${PROVISION}" start >/dev/null 2>&1
@@ -1134,7 +1287,7 @@ check_session_intent() {
 # Startup still ends with a listening page, and newer intent still rules, when
 # the lock wait, a cleanup refusal, a partial reply or a stop gets in the way.
 check_session_resume() {
-  local revoked="${STATE}/portal-active.revoked" signal="${SANDBOX}/flock-signal" sig lock pid status
+  local revoked="${INTENT_RECORD}" signal="${SANDBOX}/flock-signal" sig lock pid status
   local limit ready ap_uuid case_name
   local -a args
   # A previous boot's AP profile and receipt with its teardown still owed.
@@ -1144,7 +1297,7 @@ check_session_resume() {
     ap_uuid="$(<"${FIXTURE_NM}/ap-uuid")"
     rm "$(state_file force-portal)"
     : >"$(state_file teardown-requested)"
-    rm -f "$(state_file portal-active)" "${revoked}" "$(state_file portal-active.pending)" \
+    rm -f "$(state_file portal-active)" "$(state_file portal-active.pending)" \
       "${FIXTURE_NM}/ap-active" "${FIXTURE_JOBS}/ceralive-portal.socket" "${DROPIN}"
     : >"${FIXTURE_JOBS}/ceralive.service"
     : >"${CALL_LOG}"

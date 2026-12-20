@@ -34,7 +34,7 @@ All under `/data/ceralive/provision/`:
 |------|---------|
 | `force-portal` | Factory-reset re-trigger flag — start the portal even when profiles exist |
 | `teardown-requested` | Teardown still owed (teardown verb, verified join or another uplink); finished by the settle service or the next start |
-| `intent-generation` | Monotonic request number. Restarting setup or clearing a completed request does not reset it. |
+| `intent/record` | Single owner-only record of the verb, generation, boot, request ID and completion state. |
 | `scan.txt` | Cached visible SSIDs (one per line), scanned **before** the AP came up |
 | `last-error` | After a failed join: `ssid=<name>` + `reason=auth_or_timeout` — shown by the portal |
 
@@ -234,19 +234,24 @@ single failed query or command, or a killed process, the device ends in one of
 two states on its own: AP and setup page both serving, or both gone and CeraUI
 running.
 
-- Stop, shutdown and explicit teardown take the next generation under the
-  intent lock and publish the verb and generation in `portal-active.revoked`
-  before waiting for the session lock. The highest issued generation wins.
-  An explicit teardown after a stop can finish cleanup. A delayed manager
-  reply can upgrade its own stop to shutdown without taking a new number,
-  but cannot change a newer request. The portal refuses submissions while
-  the boot-local revocation exists.
+- Stop, shutdown and explicit teardown publish one pending record by atomic
+  rename under the intent lock, before waiting for the session or changing
+  the teardown flag. Issuance order decides which command wins, not which
+  process was invoked first. A later-issued stop can restore CeraUI after
+  shutdown. A delayed manager reply can upgrade only its own service stop
+  to shutdown without taking a new generation.
 - A command that times out waiting for the session leaves its request
-  published. Settlement or the next start finishes closing setup. Successful
-  cleanup records the same verb and generation in `portal-active.revoked.closed`.
-  A start can clear only a request already completed when that start began,
-  and only if no newer generation has been issued. Neither record survives
-  reboot. A shutdown does not start CeraUI or stop an already running CeraUI.
+  published and requests the existing settle service. Start and settlement
+  recheck the record before reporting success. An unfinished request makes
+  the service retry, even if the last manager read showed a working portal.
+  A shutdown does not start CeraUI or stop an already running CeraUI.
+- Completion is part of the same record and names the generation and request
+  ID. A start can consume only a completion it saw at entry. A new boot keeps
+  the number but does not carry forward a completed shutdown. A missing or
+  damaged record in an initialized store triggers a new pending stop above
+  surviving generation evidence. With no surviving number, recovery uses a
+  fresh numeric starting point and request ID, not a recycled snapshot.
+  The portal accepts submissions only for a valid open record.
 - If the final save returns an error or times out, the worker reads the profile
   back once within its remaining time limit. NetworkManager must report the
   submitted UUID and network name with autoconnect enabled. The worker also
@@ -259,8 +264,7 @@ running.
 - A teardown (the verb, a verified join, or another uplink taking over) also
   writes `teardown-requested` on `/data`. It stays owed until the teardown
   completes. Before clearing `force-portal` and `teardown-requested`, cleanup
-  checks the original verb and generation and the persisted counter under
-  the intent lock. A newer stop or
+  checks the original request identity under the intent lock. A newer stop or
   shutdown, even during the final CeraUI status check, leaves both flags intact
   for the next start. A stop cannot restore an AP profile already deleted.
   A start finishes owed teardown first, even one left from before a reboot,

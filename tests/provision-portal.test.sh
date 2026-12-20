@@ -120,6 +120,13 @@ make_stub timeout \
   'shift; exec "$@"'
 
 make_stub logger 'printf "%s\n" "$*" >>"${STUB_LOG_FILE:-/dev/null}"; exit 0'
+make_stub mv \
+  'if [[ -n "${STUB_FAIL_INTENT_RENAME:-}" && "${!#}" == "$STUB_FAIL_INTENT_RENAME" ]]; then' \
+  '  count=0; if [[ -f "$FIXTURE_JOBS/renames" ]]; then count="$(<"$FIXTURE_JOBS/renames")"; fi' \
+  '  printf "%s\n" "$((++count))" >"$FIXTURE_JOBS/renames"' \
+  '  if [[ "$count" == "${STUB_FAIL_AT:-1}" ]]; then : >"$FIXTURE_JOBS/refused"; exit 1; fi' \
+  'fi' \
+  'exec /usr/bin/mv "$@"'
 # Passes through; STUB_FLOCK_SIGNAL announces a wait for the session lock.
 make_stub flock \
   'if [[ -n "${STUB_PAUSE_LOCK:-}" && "$(readlink "/proc/$$/fd/${!#}")" == */"$STUB_PAUSE_LOCK" ]] &&
@@ -133,7 +140,7 @@ make_stub flock \
         "$(readlink "/proc/$$/fd/${!#}")" == */portal-active.lock && ! -e "$FIXTURE_JOBS/early-stop" ]]; then' \
   '  verb="$STUB_STOP_BEFORE_SESSION"; unset STUB_STOP_BEFORE_SESSION' \
   '  bash "$CERALIVE_PROVISION_BIN" "$verb" >/dev/null || exit 1' \
-  '  cp "$CERALIVE_PROVISION_ACTIVE_FLAG.revoked" "$FIXTURE_JOBS/early-stop" || exit 1' \
+  '  cp "$INTENT_RECORD" "$FIXTURE_JOBS/early-stop" || exit 1' \
   '  cp "$CALL_LOG" "$FIXTURE_JOBS/after-stop" || exit 1' \
   'fi' \
   'if [[ -n "${STUB_FLOCK_SIGNAL:-}" && "$(readlink "/proc/$$/fd/${!#}")" == */portal-active.lock ]]; then' \
@@ -172,6 +179,7 @@ export SYSTEMD_RUN="${BIN}/systemd-run" TIMEOUT_BIN="${BIN}/timeout"
 export CERALIVE_BUSCTL="${BIN}/busctl" CERALIVE_TIMEOUT="${BIN}/timeout"
 export CERALIVE_MACHINE_ID_FILE="${MACHINE_ID}"
 export CERALIVE_PROVISION_STATE_DIR="${STATE}"
+export INTENT_RECORD="${STATE}/intent/record"
 export CERALIVE_DNSMASQ_SHARED_DIR="${DNSDIR}"
 export CERALIVE_PROVISION_BIN="${PROVISION}"
 export CERALIVE_HOSTNAME_FILE="${HOSTNAME_FILE}"
@@ -429,6 +437,8 @@ export CERALIVE_PROVISION_ACTIVE_FLAG="${STATE}/portal-active"
 
 echo "== Direct teardown: a newer stop owns the session =="
 check_restart_orderings
+check_reader_retries
+check_intent_storage
 check_intent_pairs
 for verb in stop shutdown; do
   reset_state
@@ -439,7 +449,7 @@ for verb in stop shutdown; do
        -e "${STATE}/force-portal" && -e "${STATE}/teardown-requested" &&
        -f "${FIXTURE_NM}/ap-profile" && ! -e "${FIXTURE_NM}/ap-active" &&
        ! -e "${FIXTURE_JOBS}/ceralive-portal.socket" ]] &&
-    cmp -s "${FIXTURE_JOBS}/early-stop" "${CERALIVE_PROVISION_ACTIVE_FLAG}.revoked" &&
+    cmp -s "${FIXTURE_JOBS}/early-stop" "${INTENT_RECORD}" &&
     cmp -s "${FIXTURE_JOBS}/after-stop" "${CALL_LOG}" &&
     pass "completed ${verb} supersedes a pending teardown" ||
     fail "completed ${verb} supersedes a pending teardown"
@@ -457,7 +467,7 @@ reset_state
 setup_recovery_ap &&
   STUB_SYSTEM_STATE=stopping STUB_FAULT='run-stop|systemctl is-system-running|1|1' \
     bash "${PROVISION}" service-stop >/dev/null &&
-  [[ "$(head -n1 "${CERALIVE_PROVISION_ACTIVE_FLAG}.revoked")" == stop &&
+  [[ "$(head -n1 "${INTENT_RECORD}")" == stop &&
      -e "${STATE}/force-portal" && -f "${FIXTURE_NM}/ap-profile" && ! -e "${FIXTURE_NM}/ap-active" ]] &&
   pass "shutdown upgrade preserves a newer stop" || fail "shutdown upgrade preserves a newer stop"
 
@@ -469,7 +479,7 @@ for verb in stop shutdown; do
     bash "${PROVISION}" start >/dev/null &&
     run_settle_service && control_plane_on && ! called 'stop ceralive.service' &&
     [[ "$(head -n1 "${FIXTURE_JOBS}/sweep-stop")" == "${verb}" ]] &&
-    cmp -s "${FIXTURE_JOBS}/sweep-stop" "${CERALIVE_PROVISION_ACTIVE_FLAG}.revoked" &&
+    cmp -s "${FIXTURE_JOBS}/sweep-stop" "${INTENT_RECORD}" &&
     pass "${verb} during receipt sweep keeps setup stopped" ||
     fail "${verb} during receipt sweep keeps setup stopped"
 done
