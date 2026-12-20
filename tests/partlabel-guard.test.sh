@@ -36,6 +36,7 @@ export TEST_DEV="${tmp}/dev" LSBLK_FIXTURE="${tmp}/lsblk.txt"
 export CERALIVE_PARTLABEL_FSTAB="${tmp}/fstab" CERALIVE_PARTLABEL_RAUC_CONF="${tmp}/system.conf"
 export CERALIVE_PARTLABEL_LSBLK="${tmp}/bin/lsblk" CERALIVE_PARTLABEL_FINDMNT="${tmp}/bin/findmnt"
 export CERALIVE_PARTLABEL_FAILURE="${tmp}/partlabel-guard.failed"
+export CERALIVE_ACTIVATION_LOCK="${tmp}/activation.lock"
 export CERALIVE_HEALTHCHECK_BOOT_ID_FILE="${tmp}/boot-id"
 printf '%s\n' '00000000-0000-0000-0000-000000000001' >"${tmp}/boot-id"
 

@@ -364,6 +364,7 @@ printf '847ee4ac-0b00-4043-8d1b-5a5e1eb5b930\n' >"${WORK}/hc-boot-id"
 run_healthcheck() { # <conf> <marker> [cerastream-bin] -> healthcheck exit code
   local rc=0
   CERALIVE_HEALTHCHECK_CONF="$1" CERALIVE_HEALTHCHECK_MARKER="$2" \
+  CERALIVE_ACTIVATION_LOCK="${WORK}/activation.lock" \
   SYSTEMCTL_BIN="${HC_STUBS}/systemctl" RAUC_BIN="${HC_STUBS}/rauc" \
   DPKG_BIN="${HC_STUBS}/dpkg" CERALIVE_DPKG_UPDATES_DIR="${WORK}/dpkg-updates" \
   CERALIVE_DPKG_STATUS_FILE="${WORK}/dpkg-status" \

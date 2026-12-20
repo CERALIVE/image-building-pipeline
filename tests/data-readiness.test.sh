@@ -82,6 +82,7 @@ bash "$helper"
 install -m644 mkosi/runtime/ceralive-{kernel,healthy}-state-lib.sh "$work/"
 sed '/^if \[\[ "${1:-}" == --partlabel-guard \]\]; then/,$d' mkosi/runtime/ceralive-healthcheck.sh >"$work/health"
 (
+  export CERALIVE_ACTIVATION_LOCK="$work/activation.lock"
   source "$work/health"
   partlabel_guard_ok() { return 0; }
   dpkg_integrity_ok() { return 0; }
