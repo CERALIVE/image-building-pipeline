@@ -339,6 +339,10 @@ recover_staging() {
     failed|succeeded|rolled_back)
       # A finished journal never vouches for a slot whose own record says unproven.
       [[ "${overlay}" == absent || "${overlay}" == confirmed ]] || target_excluded || revoke_other || die eligibility_revocation_failed
+      # A finished kernel no longer needs its empty marker. Keep named OS markers.
+      if [[ -f "$ARMED" && ! -L "$ARMED" && ! -s "$ARMED" ]]; then
+        rm -f -- "$ARMED" || die intent_settlement_failed
+      fi
       settle_intent || die intent_settlement_failed; RECOVERY=settled; return ;;
     activating|activated)
       if gate_selector "${BOOTED_NAME}" && kernel_replaced_trial "${BOOTED_NAME}" "${SELECTOR_ORDER}"; then

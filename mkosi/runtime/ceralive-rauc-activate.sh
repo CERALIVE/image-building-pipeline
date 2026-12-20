@@ -8,6 +8,12 @@ STREAMING="${CERALIVE_STREAMING_MARKER:-/run/ceralive/streaming}"
 log() { printf 'ceralive-rauc-activate: %s\n' "$*" >&2; }
 die() { log "ERROR: $*"; exit 1; }
 
+remove_marker() {
+  rm -f -- "$ARMED" || return 1
+  # The marker file was flushed on arm. Persist its removal, including on retry.
+  [[ ! -d "$STATE_DIR" ]] || "${SYNC_BIN:-sync}" "$STATE_DIR"
+}
+
 state_lib="$(dirname "${BASH_SOURCE[0]}")/ceralive-kernel-state-lib.sh"
 [[ -f "${state_lib}" ]] || state_lib=/usr/lib/ceralive/ceralive-kernel-state-lib.sh
 # shellcheck source=mkosi/runtime/ceralive-kernel-state-lib.sh
@@ -50,7 +56,7 @@ if [[ "$action" == --disarm ]]; then
       kernel_transition staged || die 'cannot disarm kernel state'
     fi
   fi
-  rm -f -- "$ARMED" || die 'cannot remove activation marker'
+  remove_marker || die 'cannot persist disarm'
   log 'activation disarmed'
   exit 0
 fi
@@ -185,9 +191,8 @@ if [[ "${kernel_pending}" == 1 ]]; then
 fi
 kernel_grant_matches "${other_overlay}" "${KERNEL_OVERLAY_RECORD:-}" || die 'kernel overlay or journal changed before activation'
 rauc status mark-active other || die 'RAUC mark-active other failed'
-rm -f -- "$ARMED" || die 'marked active but failed to disarm; inspect RAUC state'
+remove_marker || die 'marked active but failed to disarm; inspect RAUC state'
 if [[ "${kernel_pending}" == 1 ]]; then
-  "${SYNC_BIN:-sync}" "$STATE_DIR" || die 'marked active but failed to persist disarm'
   kernel_transition activated || die 'cannot persist activated kernel state'
 fi
 log "activated staged $other ($action); no reboot requested"

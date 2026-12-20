@@ -1642,3 +1642,93 @@ SH
   [ -f "$CERALIVE_HEALTHCHECK_MARKER" ]
   [ -f "$CERALIVE_HEALTHY_STATE_FILE" ]
 }
+
+# Model a cut that loses every unflushed change. FAT writeback alone leaves
+# the record in the device cache. On /data the directory commits the unlink.
+track_flushes() {
+  cp "$CERALIVE_BOOT_STATE_FILE" "$FIXTURE/saved-boot"
+  cat >"$SYNC_BIN" <<'SH'
+#!/bin/bash
+set -e
+"$REAL_SYNC" "$@"
+case "$*" in
+  "-f $CERALIVE_BOOT_STATE_FILE") cp "$CERALIVE_BOOT_STATE_FILE" "$FIXTURE/cache" ;;
+  "$CERALIVE_BOOT_STATE_FILE") cp "$FIXTURE/cache" "$FIXTURE/saved-boot" ;;
+  "$CERALIVE_UPDATE_STATE_DIR")
+    if [[ -f "$FIXTURE/state/activation-armed" ]]; then
+      cp "$FIXTURE/state/activation-armed" "$FIXTURE/saved-arm"
+    else
+      rm -f "$FIXTURE/saved-arm"
+    fi ;;
+esac
+SH
+}
+
+@test "power cut after OS disarm cannot bring the update back at shutdown" {
+  rm "$FIXTURE/state/"{kernel-state,slot-overlay-B}.json
+  sed -i "s/INSTALLED_TIMESTAMP_2='2026-10/INSTALLED_TIMESTAMP_2='2026-11/" "$RAUC_BIN"
+  "$BOOT_STATE_BIN" set-state B bad
+  track_flushes
+  bash "$ACTIVATE_SCRIPT" --arm
+  [ -s "$FIXTURE/saved-arm" ]
+  bash "$ACTIVATE_SCRIPT" --disarm
+  if [[ -e "$FIXTURE/saved-arm" ]]; then cp "$FIXTURE/saved-arm" "$FIXTURE/state/activation-armed"; fi
+  bash "$ACTIVATE_SCRIPT"
+  echo "after cancellation: $("$BOOT_STATE_BIN" get-order)"
+  [ "$("$BOOT_STATE_BIN" get-order)" = A ]
+  bash "$ACTIVATE_SCRIPT" --arm
+  bash "$ACTIVATE_SCRIPT" --now
+  [ ! -e "$FIXTURE/saved-arm" ]
+}
+
+@test "power cut after kernel refusal starts the confirmed slot" {
+  bash "$ACTIVATE_SCRIPT" --arm
+  bash "$ACTIVATE_SCRIPT" --now
+  boot_target
+  track_flushes
+  run env INSTALLED_VERSION=7.2.0-ceralive1 bash "$HEALTH_SCRIPT"
+  [ "$status" = 1 ]
+  [ "$("$BOOT_STATE_BIN" get-order)" = A ]
+  cp "$FIXTURE/saved-boot" "$CERALIVE_BOOT_STATE_FILE"
+  run "$BOOT_STATE_BIN" boot-select
+  echo "after refusal: $output"
+  [ "$status" = 0 ]
+  [ "$output" = "A rootfs_a" ]
+}
+
+@test "power cut during first OS write leaves B unlisted without a status file flush" {
+  local dir="$ROOT/mkosi/platform/boot"
+  mkimage -A arm64 -O linux -T script -C none -n fixture -d "$dir/boot.scr.cmd" "$FIXTURE/boot.scr"
+  [ "$("$BOOT_STATE_BIN" get-order)" = "A B" ]
+  track_flushes
+  CERALIVE_BOOT_DIR="$FIXTURE" CERALIVE_BOOT_SCRIPT_ABI="$dir/boot-script-abi.sh" \
+    CERALIVE_BOOT_STATE_BIN="$BOOT_STATE_BIN" bash "$dir/ceralive-rauc-boot-adapter.sh" set-state B bad
+  cp "$FIXTURE/saved-boot" "$CERALIVE_BOOT_STATE_FILE"
+  echo "during first write: $("$BOOT_STATE_BIN" get-order)"
+  [ "$("$BOOT_STATE_BIN" get-order)" = A ]
+}
+
+@test "finished journal with an older empty marker permits recovery, mirror and direct stage" {
+  bash "$ACTIVATE_SCRIPT" --arm
+  bash "$ACTIVATE_SCRIPT" --now
+  boot_target
+  bash "$HEALTH_SCRIPT"
+  assert_state succeeded
+  local previous="$FIXTURE/state" WORK="$FIXTURE/next" REPO="$ROOT" mirror=0 stage=0
+  PATH="${PATH#"$FIXTURE/bin:"}"
+  source "$ROOT/tests/lib/kernel-stage-fixture.sh"
+  stage_fixture_init
+  stage_fixture_reset
+  stage_fixture_boot_b
+  cp "$previous"/{kernel-state,slot-overlay-B}.json "$FIXTURE/state/"
+  export CERALIVE_ACTIVATION_STATE_DIR="$FIXTURE/state"
+  RSYNC_BIN=/usr/bin/rsync bash "$CERALIVE_SLOT_SYNC_LIB" run
+  : >"$FIXTURE/state/activation-armed"
+  stage_recover
+  RSYNC_BIN=/usr/bin/rsync bash "$CERALIVE_SLOT_SYNC_LIB" run || mirror=$?
+  : >"$FIXTURE/state/activation-armed"
+  stage_run || stage=$?
+  echo "after recovery: mirror=$mirror direct stage=$stage"
+  [ "$mirror/$stage" = 0/0 ]
+  assert_state staged
+}

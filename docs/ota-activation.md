@@ -28,7 +28,9 @@ armed. For OS installs, both `--now` and the shutdown hook require that marker, 
 `/run/ceralive/streaming`, a two-slot system still booted from its current primary,
 and an other-slot installation newer than its last activation. Only then do they
 run **`rauc status mark-active other`** and remove the marker on success. An OS
-marker names the target boot slot. If interrupted after selection, the next
+marker names the target boot slot. Arming flushes the file before renaming it
+and then flushes the directory. Both `--disarm` and successful selection
+flush the directory after removing the marker. If interrupted after selection, the next
 locked stage or mirror can retire it after ruling out a pending installation.
 The read-only mirror check never removes a marker. If RAUC
 fails, the marker remains for another attempt; if streaming is present, shutdown
@@ -226,9 +228,23 @@ its own GPT label. Cert-only installs do not retire rootfs overlays.
 
 ## Limits
 
+### RK3588 power cuts
+
+If power is lost at any point during an update, the device starts a complete slot
+and returns to the last confirmed one if the new one fails. A slot is never
+started while it is being written. A cancelled or refused update does not start
+again. This assumes storage that keeps data once it reports it as flushed.
+
+Not promised: if faulty storage or a manual restore puts back an older valid
+file, the device may act on it. If the boot record itself is damaged, automatic
+boot stops and needs manual recovery.
+
+Linux flushes the storage cache after writing back the FAT boot record. This
+keeps a refused kernel unlisted and protects the first OS install even when
+RAUC has no previous status file to flush.
+
 No image ships before the separate v3 selector work (ADR-0019). With v2,
-a lost or damaged boot record stops automatic boot. Restoring an older valid
-record can list a rejected slot again. If the trial uses all three attempts
+if the trial uses all three attempts
 and the old system uses its remaining attempts before health, the device can
 stay on the failed trial.
 

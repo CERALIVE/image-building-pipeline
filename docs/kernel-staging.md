@@ -94,6 +94,11 @@ healthcheck), and the persistence failures `overlay_invalidation_failed`,
 `state_settlement_failed` and `intent_settlement_failed`. A new attempt that had to
 settle a predecessor refuses with `kernel_interrupted`; the stage CLI is unchanged.
 
+With a finished journal, `--recover` and normal staging remove a leftover empty
+`activation-armed` file before flushing the directory. They keep a marker that
+names an OS slot. An empty marker alone, without a journal or pending overlay,
+still blocks staging.
+
 Recovery checks the running overlay first. From a trial or an incomplete copy
 it refuses without revoking the fallback. Before a new write, both staging and
 slot-sync check the running release and installed version against any confirmed
@@ -140,11 +145,26 @@ CeraUI at or above `KERNEL_STAGE_RECOVER_MIN_CERAUI`. CeraUI refuses the whole
 capability file on an unknown feature, and no released CeraUI knows this one, so the
 minimum is unset and the feature is OFF until a release that does is pinned.
 
-The guarantee depends on the selector: the version-2 `boot.scr` loads no rootfs from a
+### RK3588 power cuts and limits
+
+If power is lost at any point during an update, the device starts a complete slot
+and returns to the last confirmed one if the new one fails. A slot is never
+started while it is being written. A cancelled or refused update does not start
+again. This assumes storage that keeps data once it reports it as flushed.
+
+Not promised: if faulty storage or a manual restore puts back an older valid
+file, the device may act on it. If the boot record itself is damaged, automatic
+boot stops and needs manual recovery.
+
+Linux flushes the storage cache after writing back the FAT boot record, before
+reporting that OTHER is unlisted. The version-2 `boot.scr` loads no rootfs from a
 missing or damaged record, so a cut or a torn FAT write cannot re-admit OTHER before
-Linux runs (see `mkosi/platform/boot/README.md`). It holds on fresh or isolated media
+Linux runs (see `mkosi/platform/boot/README.md`). The guarantee holds on fresh or isolated media
 whose roots both carry version 2; legacy-media migration and rollback into a pre-v2
-root are not covered.
+root are not covered. See [activation limits](ota-activation.md#limits)
+for the exhausted-attempt case and the v3 release gate.
+
+### Staging records and checks
 
 Attempts are UUIDs. State slot fields and overlay filenames use bootnames `A`/`B`. Pending overlays
 retain the actual booted RAUC identity as `base_bundle_identity`:

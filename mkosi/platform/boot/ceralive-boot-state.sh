@@ -177,6 +177,8 @@ store_state() {
     die "cannot persist state file ${STATE_FILE}"
   fi
   sync -f "${STATE_FILE}" || die "cannot flush state file ${STATE_FILE}"
+  # On FAT, follow filesystem writeback with a device cache flush.
+  sync "${STATE_FILE}" || die "cannot flush storage for ${STATE_FILE}"
   # A write that does not decode to exactly what was meant is a failed write.
   load_state
   [[ "${BOOT_ORDER}|${BOOT_A_LEFT}|${BOOT_B_LEFT}" == "${order}|${a_left}|${b_left}" ]] \
