@@ -121,7 +121,8 @@ stub_recovery_radios() {
 # File-backed subset of NM used by recovery. "base" is the fallback for legacy
 # probes not involved in the new paths; mutations update actual fixture state.
 recovery_nm() {
-  local iface uuid ssid pin save auto file field key wpa3 ap_uuid=''
+  local iface uuid ssid pin save auto file field key wpa3 ap_uuid='' stored
+  if [[ "$*" == '--escape no -g '*ssid' connection show uuid '* ]]; then shift 2; fi
   # Simulate raw profile diagnostics on both streams, even on success.
   if [[ -n "${STUB_PROFILE_DIAGNOSTIC:-}" ]]; then
     case "$*" in
@@ -175,6 +176,11 @@ recovery_nm() {
       [[ -f "${FIXTURE_NM}/ap-profile" ]] && cat "${FIXTURE_NM}/ap-uuid"; exit ;;
     'device disconnect '*)
       rm -f "${FIXTURE_NM}/station-${*: -1}"; exit ;;
+    '--escape no -g UUID,FILENAME connection show')
+      for file in "${FIXTURE_NM}"/????????-????-????-????-????????????; do
+        [[ -f "${file}" ]] && printf '%s:%s/saved profile.nmconnection\n' "${file##*/}" "${CERALIVE_NM_CONNECTIONS}"
+      done
+      exit 0 ;;
     '-g UUID connection show'|'-t -f UUID connection show')
       if [[ -f "${FIXTURE_NM}/ap-profile" ]]; then cat "${FIXTURE_NM}/ap-uuid"; fi
       for file in "${FIXTURE_NM}"/????????-????-????-????-????????????; do
@@ -279,8 +285,31 @@ recovery_nm() {
             rm -f "${file}" "${FIXTURE_NM}/station-wlP2p33s0"
             exit 1
           fi
+          if [[ "${STUB_SAVE:-}" == @(memory|ack-memory) ]]; then
+            sed -i '4s/.*/yes/' "${file}" || exit 1
+            [[ "${STUB_SAVE}" == ack-memory ]]; exit
+          fi
           sed -i '3s/.*/yes/;4s/.*/yes/' "${file}" || exit 1
+          stored="${CERALIVE_NM_CONNECTIONS}/saved profile.nmconnection"
+          uuid="$4"; ssid="$(head -n1 "${file}")"; auto=true
           case "${STUB_SAVE:-}" in
+            disk-uuid) uuid="${SAME_NAME_STATION}" ;;
+            disk-ssid) ssid=OtherNetwork ;;
+            disk-auto) auto=false ;;
+            timeout) auto='' ;;
+          esac
+          (
+           umask 077
+           printf '[connection]\nid=ceralive-wifi\nuuid=%s\ntype=wifi\n' "${uuid}"
+           if [[ "${STUB_SAVE:-}" == disk-spaced ]]; then printf '  autoconnect = false\n'
+           elif [[ -n "${auto}" ]]; then printf 'autoconnect=%s\n' "${auto}"; fi
+           printf '\n[wifi]\nssid=%s\n' "${ssid}"
+          ) >"${stored}" || exit 1
+          chmod 600 "${stored}" || exit 1
+          case "${STUB_SAVE:-}" in
+            disk-mode) chmod 644 "${stored}"; exit 1 ;;
+            disk-link) mv "${stored}" "${FIXTURE_NM}/target"; ln -s "${FIXTURE_NM}/target" "${stored}"; exit 1 ;;
+            disk-*) exit 1 ;;
             lost) exit 1 ;;
             timeout) exit 137 ;;
             different) sed -i '1s/.*/OtherNetwork/' "${file}"; exit 1 ;;

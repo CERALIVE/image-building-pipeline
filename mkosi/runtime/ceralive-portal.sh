@@ -310,10 +310,12 @@ write_user_profile() {
 # Fire the detached handoff worker in its own transient unit so it survives this
 # per-connection service (and the AP) being torn down. RuntimeMaxSec caps the worker;
 # its post-stop hook and, on failure, the settle service close what it leaves.
-trigger_connect() {
+trigger_connect() (
   # PID 1 records unit properties, including the post-stop command. Give
   # overlapping requests separate private receipts, never UUID-bearing argv.
-  local receipt
+  local receipt fd
+  # Exclude the stale-receipt sweep until the manager owns this request.
+  exec {fd}<"${STATE_DIR}" && flock -s -w 5 "${fd}" || return 1
   receipt="$(mktemp -- "${STATE_DIR}/handoff.XXXXXXXXXX")" || return 1
   if printf '%s %s\n' "$1" "$2" >"${receipt}" &&
     "${SYSTEMD_RUN}" --no-block --collect \
@@ -329,7 +331,7 @@ trigger_connect() {
   fi
   rm -f -- "${receipt}"
   return 1
-}
+)
 
 handle_post() {
   local body="$1" ssid psk uuid profiles ap_uuid

@@ -12,13 +12,25 @@ inventory_after_reap() (
   # shellcheck source=lib/shared/parity-inputs.sh
   source "${PIPELINE_DIR}/lib/shared/parity-inputs.sh"
   local -a entries=()
+  local rc=0 last=off pipe=off
+  if [[ "$2" == on ]]; then shopt -s lastpipe; else shopt -u lastpipe; fi
+  if [[ "$3" == on ]]; then set -o pipefail; else set +o pipefail; fi
   mapfile() { builtin mapfile "$@" && wait; }
   emit_paths() { printf 'first.list\0two\nlines.list\0'; return "$1"; }
-  parity_read_inventory entries emit_paths "$1" || return 1
-  [[ "${#entries[@]}" == 2 && "${entries[0]}" == first.list && "${entries[1]}" == $'two\nlines.list' ]]
+  parity_read_inventory entries emit_paths "$1" || rc=$?
+  if shopt -q lastpipe; then last=on; fi
+  if [[ -o pipefail ]]; then pipe=on; fi
+  printf 'restored lastpipe=%s pipefail=%s\n' "${last}" "${pipe}"
+  [[ "${#entries[@]}" == 2 && "${entries[0]}" == first.list && "${entries[1]}" == $'two\nlines.list' ]] || return 99
+  return "${rc}"
 )
-expect 'complete inventory survives child reaping' 0 '' inventory_after_reap 0
-expect 'partial inventory still fails after child reaping' 1 '' inventory_after_reap 23
+for lastpipe in on off; do
+  for pipefail in on off; do
+    options="restored lastpipe=${lastpipe} pipefail=${pipefail}"
+    expect 'complete inventory survives child reaping' 0 "${options}" inventory_after_reap 0 "${lastpipe}" "${pipefail}"
+    expect 'partial inventory still fails after child reaping' 23 "${options}" inventory_after_reap 23 "${lastpipe}" "${pipefail}"
+  done
+done
 
 prepare_parity_smoke_fixture
 write_legacy 'Type=wlan'

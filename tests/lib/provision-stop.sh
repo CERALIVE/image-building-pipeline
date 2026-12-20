@@ -5,6 +5,11 @@ stub_provision_jobs() {
   : >"${INVALID_JOB_LOG}"
   make_stub systemctl \
     'source "$RECOVERY_FIXTURE"; stub_fault systemctl "$@" || exit 1' \
+    'if [[ "$*" == "list-units --all --plain --no-legend ceralive-provision-connect.service" ]]; then' \
+    '  [[ "${STUB_UNIT_UNKNOWN:-}" != 1 ]] || exit 1' \
+    '  if [[ -s "$FIXTURE_JOBS/queued-worker" ]]; then echo "ceralive-provision-connect.service loaded active running worker"; fi' \
+    '  exit 0' \
+    'fi' \
     'mode=blocking job_mode=replace verb= options=1; targets=()' \
     'for arg; do' \
     '  case "$options:$arg" in' \

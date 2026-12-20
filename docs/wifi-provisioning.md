@@ -187,7 +187,10 @@ request:
    and a 120-second runtime limit. Only the random receipt basename goes to
    `connect` and its `recover-worker` post-stop hook. The hook reads and removes
    the receipt even if the worker was killed. If queueing fails, the handler
-   removes its own receipt instead. The transient
+   removes its own receipt instead. If the handler dies before queueing,
+   `start` and `settle` remove orphan receipts older than the worker runtime
+   limit. They defer cleanup while the unit is loaded, a launch holds the
+   directory lock, or the manager cannot confirm the unit is absent. The transient
    unit outlives the per-connection portal service (which dies when the AP is torn down).
    An overlapping submission may get a progress page even if the fixed worker
    unit rejects it. When a failed submission is identifiable, cleanup removes
@@ -233,10 +236,13 @@ running.
   refuses credentials once it exists. Each revocation carries a fresh token. An
   actor that began earlier (a start, a join that is just finishing) replaces only
   the revocation it last saw, so a later stop or shutdown always stands.
-- If the final save returns an error or times out, the worker checks the
-  submitted profile once within its time limit. It completes normal teardown
-  only if the UUID and network name match, autoconnect is enabled, and the
-  same radio is still connected through that UUID with verified connectivity.
+- After the final save, even if the reply is lost or times out, the worker
+  checks NetworkManager and the stored profile within its time limit.
+  `/etc/NetworkManager/system-connections` must be the bind mount backed by
+  `/data/nm/system-connections`. The profile must be a root-owned regular
+  file with mode `0600`, not a symlink. Both sources must agree on the
+  submission UUID, network name and enabled autoconnect (the keyfile default).
+  The same radio must still be connected through that UUID with verified connectivity.
   Otherwise the usual failure path keeps `force-portal` armed if it was set.
 - A teardown (the verb, a verified join, or another uplink taking over) also
   writes `teardown-requested` on `/data`. It stays owed until the teardown

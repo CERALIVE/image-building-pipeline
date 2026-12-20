@@ -122,6 +122,8 @@ PORTAL_SERVICE_GLOB="${CERALIVE_PORTAL_SERVICE_GLOB:-ceralive-portal@*.service}"
 # factory-reset re-trigger flag persists across updates. The portal-active marker names
 # a live radio, so it is boot-local under /run.
 STATE_DIR="${CERALIVE_PROVISION_STATE_DIR:-/data/ceralive/provision}"
+NM_CONNECTIONS="${CERALIVE_NM_CONNECTIONS:-/etc/NetworkManager/system-connections}"
+NM_PERSISTENT="${CERALIVE_NM_PERSISTENT:-/data/nm/system-connections}"
 AP_RECEIPT="${STATE_DIR}/setup-ap-uuid"
 FORCE_FLAG="${CERALIVE_PROVISION_FORCE_FLAG:-${STATE_DIR}/force-portal}"          # factory-reset re-trigger
 ACTIVE_FLAG="${CERALIVE_PROVISION_ACTIVE_FLAG:-/run/ceralive/provision/portal-active}"  # set while AP is up; read by the portal and hostname
@@ -735,6 +737,21 @@ setup_serving() {
   printf '%s\n' "${iface}"
 }
 
+# A handler can die between writing a receipt and queueing its worker.
+# Exclude launches through the manager snapshot and deletion. If the fixed
+# unit is still loaded (including its post-stop hook), defer to the next pass.
+sweep_handoffs() (
+  local fd loaded cutoff
+  [[ "${CONNECT_RUNTIME_MAX}" =~ ^[1-9][0-9]*$ ]] || return
+  exec {fd}<"${STATE_DIR}" && flock -n "${fd}" || return
+  loaded="$(recovery_call 2 "${SYSTEMCTL}" list-units --all --plain --no-legend \
+    ceralive-provision-connect.service)" || return
+  [[ -z "${loaded}" ]] || return
+  cutoff=$(( EPOCHSECONDS - CONNECT_RUNTIME_MAX - 1 ))
+  recovery_call 2 find -P "${STATE_DIR}" -maxdepth 1 -regextype posix-extended \
+    -regex '.*/handoff\.[a-zA-Z0-9]{10}' -type f ! -newermt "@${cutoff}" -delete
+) >/dev/null 2>&1
+
 # The reconcile step of the post-stop hooks and the settle service: keep a
 # wanted, serving session, change nothing on unknown evidence, and close any
 # other session by its recorded intent; a requested teardown stays owed on
@@ -984,13 +1001,54 @@ verified_join() {
     joined_on_radio "$1" "$3"
 }
 
-# A failed reply can follow a completed save. Read back the exact submission
-# once, without retrying the write or exposing profile diagnostics.
+# NetworkManager writes printable SSIDs as escaped strings and other SSIDs
+# as decimal byte lists. Compare the on-disk value without printing the file.
+stored_submission() {
+  local LC_ALL=C rows row file='' ssid="$2" encoded='' byte i
+  [[ "${NM_CONNECTIONS}" -ef "${NM_PERSISTENT}" ]] || return 1
+  rows="$(work_call 2 "${NMCLI}" --escape no -g UUID,FILENAME connection show 2>/dev/null)" || return 1
+  while IFS= read -r row; do
+    [[ "${row}" == "$1:"* ]] || continue
+    [[ -z "${file}" ]] || return 1
+    file="${row#*:}"
+  done <<<"${rows}"
+  # The system service runs as root. Reject runtime profiles and aliases.
+  [[ "${file%/*}" == "${NM_CONNECTIONS}" && ! -L "${file}" && -f "${file}" && -O "${file}" &&
+     "$(stat -c %a -- "${file}" 2>/dev/null)" == 600 ]] || return 1
+
+  if [[ "${ssid}" == *[![:print:]]* ]]; then
+    for (( i=0; i<${#ssid}; i++ )); do
+      printf -v byte '%d;' "'${ssid:i:1}"
+      encoded+="${byte}"
+    done
+  else
+    while [[ "${ssid}" == ' '* ]]; do encoded+='\s'; ssid="${ssid# }"; done
+    ssid="${ssid//\\/\\\\}"
+    encoded+="${ssid//;/\\\\;}"
+  fi
+  # Keep the expected identity on stdin, not in awk arguments. True is the
+  # keyfile default for autoconnect, so NM normally omits that property.
+  printf '%s\n' "$1" "${encoded}" | work_call 2 awk '
+    NR == 1 { uuid = "uuid=" $0; next }
+    NR == 2 { ssid = "ssid=" $0; next }
+    { sub(/^[[:space:]]+/, "") }
+    /^\[/ { sub(/[[:space:]]+$/, ""); section = $0; next }
+    section == "[connection]" && /^uuid[[:space:]]*=/ { ids++; same = ($0 == uuid) }
+    section == "[connection]" && /^autoconnect[[:space:]]*=/ {
+      autos++; disabled = ($0 !~ /^autoconnect[[:space:]]*=[[:space:]]*(true|yes|1)$/)
+    }
+    section == "[wifi]" && /^ssid[[:space:]]*=/ { names++; match_name = ($0 == ssid) }
+    END { exit !(ids == 1 && same && names == 1 && match_name && autos <= 1 && !disabled) }
+  ' - "${file}" >/dev/null 2>&1
+}
+
+# A failed reply can follow a completed save. Check reported and persistent
+# state once, without retrying the write or exposing profile diagnostics.
 submission_saved() {
   local profile
-  profile="$(work_call 2 "${NMCLI}" -g connection.uuid,connection.autoconnect,802-11-wireless.ssid \
+  profile="$(work_call 2 "${NMCLI}" --escape no -g connection.uuid,connection.autoconnect,802-11-wireless.ssid \
     connection show uuid "$1" 2>/dev/null)" || return 1
-  [[ -n "$2" && "${profile}" == "$1"$'\nyes\n'"$2" ]]
+  [[ -n "$2" && "${profile}" == "$1"$'\nyes\n'"$2" ]] && stored_submission "$1" "$2"
 }
 
 connect_target() {
@@ -1008,7 +1066,7 @@ connect_target() {
     discard_submission "${con}"
     return 1
   fi
-  if ! attempt_ssid="$(work_call 3 "${NMCLI}" -g 802-11-wireless.ssid connection show uuid "${con}" 2>/dev/null)"; then
+  if ! attempt_ssid="$(work_call 3 "${NMCLI}" --escape no -g 802-11-wireless.ssid connection show uuid "${con}" 2>/dev/null)"; then
     discard_submission "${con}"
     return 1
   fi
@@ -1050,8 +1108,8 @@ connect_target() {
     bounded_connect "${con}" "${iface}" &&
     verified_join "${iface}" "${phy}" "${con}" &&
     session_wanted &&
-    { work_call 4 "${NMCLI}" connection modify uuid "${con}" connection.autoconnect yes >/dev/null 2>&1 ||
-      { submission_saved "${con}" "${attempt_ssid}" && verified_join "${iface}" "${phy}" "${con}"; }; }; then
+    { work_call 4 "${NMCLI}" connection modify uuid "${con}" connection.autoconnect yes >/dev/null 2>&1 || :; } &&
+    submission_saved "${con}" "${attempt_ssid}" && verified_join "${iface}" "${phy}" "${con}"; then
     log "joined target network on ${iface}; finalising provisioning teardown"
     finish_teardown
     return "$?"
@@ -1078,6 +1136,7 @@ connect_target() {
 main() {
   local cmd="${1:-start}" receipt submission ap_uuid
   secure_portal_state || die "could not secure setup state"
+  if [[ "${cmd}" == @(start|settle) ]]; then sweep_handoffs; fi
   # ExecStopPost needs the same receipt even if connect dies before taking
   # the session lock. Only that hook consumes it.
   if [[ "${cmd}" == @(connect|recover-worker) ]]; then

@@ -165,13 +165,15 @@ export CERALIVE_HOSTNAME_INDEX_FILE="${HOST_INDEX_FILE}"
 export CERALIVE_HOSTNAME_BIN="${BIN}/hostname"
 export CERALIVE_CONNECT_FLUSH_DELAY=0
 export CALL_LOG STUB_SCAN_FILE="${SCAN_SRC}" FIXTURE_NM="${SANDBOX}/nm" FIXTURE_JOBS="${SANDBOX}/jobs"
+export CERALIVE_NM_CONNECTIONS="${FIXTURE_NM}/system-connections"
+export CERALIVE_NM_PERSISTENT="${CERALIVE_NM_CONNECTIONS}"
 export RECOVERY_FIXTURE="${HERE}/lib/provision-recovery.sh"
 export CERALIVE_UPTIME_FILE="${SANDBOX}/uptime"
 
 reset_state() {
   rm -rf "${STATE}" "${DNSDIR}" "${FIXTURE_NM}" "${FIXTURE_JOBS}" "${SYSFS_NET}"
   rm -f "${DROPIN}"
-  mkdir -p "${STATE}" "${FIXTURE_NM}" "${FIXTURE_JOBS}" "${SYSFS_NET}" "${SANDBOX}/phys"
+  mkdir -p "${STATE}" "${CERALIVE_NM_CONNECTIONS}" "${FIXTURE_JOBS}" "${SYSFS_NET}" "${SANDBOX}/phys"
   : >"${CALL_LOG}"
   : >"${FIXTURE_JOBS}/ceralive.service"
   printf '100.00 100.00\n' >"${CERALIVE_UPTIME_FILE}"
@@ -349,7 +351,8 @@ ln -s "${SANDBOX}/unrelated" "${STATE}/last-error"
 setup_recovery_ap && [[ "$(stat -c %a "${SANDBOX}/unrelated")" == 644 ]] &&
   pass "repair does not chmod a symlink target" || fail "repair does not chmod a symlink target"
 
-for outcome in success failure lost timeout absent different switched; do
+for outcome in success failure lost timeout absent different switched memory ack-memory \
+    disk-uuid disk-ssid disk-auto disk-spaced disk-mode disk-link; do
   seed_legacy_state
   export CERALIVE_PROVISION_ACTIVE_FLAG="${SANDBOX}/run-${outcome}/portal-active"
   ssid="PrivateNet-333-${outcome}"
@@ -364,7 +367,7 @@ for outcome in success failure lost timeout absent different switched; do
     env SHELLOPTS=xtrace CERALIVE_USER_CON_NAME="${ssid}" STUB_LOG_FILE="${NM_LOG}" bash "${PORTAL}" serve 2>>"${NM_LOG}")"
   up_rc=0 expected=0
   if [[ "${outcome}" == failure ]]; then up_rc=4 expected=1; fi
-  if [[ "${outcome}" == @(absent|different|switched) ]]; then expected=1; fi
+  if [[ "${outcome}" == @(absent|different|switched|memory|ack-memory|disk-*) ]]; then expected=1; fi
   : >"${SANDBOX}/worker-journal"
   run_queued_worker SHELLOPTS=xtrace STUB_USER_UP_RC="${up_rc}" STUB_CONNECTIVITY=none STUB_SAVE="${outcome}" \
     STUB_PROFILE_DIAGNOSTIC="${ssid} ${psk} ${SUBMISSION}" STUB_LOG_FILE="${SANDBOX}/worker-journal" \
@@ -375,7 +378,12 @@ for outcome in success failure lost timeout absent different switched; do
     ! called "wifi-sec.psk ${psk}" || ! called "connection up uuid ${SUBMISSION} ifname"; then
     fail "exercise detached join (${outcome})"
   fi
-  if [[ "${outcome}" == @(absent|different|switched) ]]; then
+  if [[ "${outcome}" == @(memory|ack-memory) ]]; then
+    [[ "$(<"${FIXTURE_NM}/${SUBMISSION}")" == "${ssid}"$'\n*\nno\nyes' &&
+       ! -e "${CERALIVE_NM_CONNECTIONS}/saved profile.nmconnection" ]] &&
+      pass "autoconnect reported without storage (${outcome})" || fail "autoconnect reported without storage (${outcome})"
+  fi
+  if [[ "${outcome}" == @(absent|different|switched|memory|ack-memory|disk-*) ]]; then
     called "connection modify uuid ${SUBMISSION} connection.autoconnect yes" &&
       [[ -f "${STATE}/force-portal" && "$(<"${STATE}/last-error")" == "ssid=${ssid}"$'\nreason=auth_or_timeout' ]] &&
       setup_closed && pass "unconfirmed save keeps forced setup (${outcome})" ||
@@ -412,6 +420,36 @@ for outcome in success failure lost timeout absent different switched; do
   fi
 done
 export CERALIVE_PROVISION_ACTIVE_FLAG="${STATE}/portal-active"
+
+echo "== Interrupted launch: expire only unreferenced handoffs =="
+for verb in start settle; do
+  reset_state
+  setup_recovery_ap
+  recovery_post >/dev/null
+  mapfile -d '' -t queued <"${FIXTURE_JOBS}/queued-worker"
+  handoff="${STATE}/${queued[2]}"
+  recent="${STATE}/handoff.Recent1234"
+  link="${STATE}/handoff.Symlink123"
+  cp -p "${handoff}" "${recent}"
+  ln -s "${handoff}" "${link}"
+  touch -d '4 minutes ago' "${handoff}"
+  touch -h -d '4 minutes ago' "${link}"
+  bash "${PROVISION}" "${verb}" >/dev/null && [[ -f "${handoff}" ]] &&
+    pass "${verb} preserves live receipt" || fail "${verb} preserves live receipt"
+  # Recreate a handler death after writing the receipt but before acceptance.
+  rm "${FIXTURE_JOBS}"/{queued-worker,worker-stop-post,worker-on-failure}
+  STUB_UNIT_UNKNOWN=1 bash "${PROVISION}" "${verb}" >/dev/null && [[ -f "${handoff}" ]] &&
+    pass "${verb} preserves receipt on unknown unit state" || fail "${verb} preserves receipt on unknown unit state"
+  CERALIVE_CONNECT_RUNTIME_MAX=300 bash "${PROVISION}" "${verb}" >/dev/null && [[ -f "${handoff}" ]] &&
+    pass "${verb} respects extended join limit" || fail "${verb} respects extended join limit"
+  exec {launch_fd}<"${STATE}"
+  flock -s "${launch_fd}" && bash "${PROVISION}" "${verb}" {launch_fd}<&- >/dev/null && [[ -f "${handoff}" ]] &&
+    pass "${verb} preserves in-flight launch" || fail "${verb} preserves in-flight launch"
+  exec {launch_fd}<&-
+  STUB_LOG_FILE="${NM_LOG}" bash "${PROVISION}" "${verb}" >>"${NM_LOG}" 2>&1 &&
+    [[ ! -e "${handoff}" && -f "${recent}" && -L "${link}" ]] && ! grep -qF "${queued[2]}" "${NM_LOG}" &&
+    pass "${verb} removes only expired orphan" || fail "${verb} removes only expired orphan"
+done
 
 # ===========================================================================
 echo "== Scenario D: connect SUCCESS -> all four MAC6 conditions =="
