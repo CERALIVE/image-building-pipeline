@@ -425,8 +425,9 @@ other_slot_clear() {
     details="$(kernel_json_object "$details" slot_status)" || return 1
   fi
   if ! json_has_object "$details" installed; then
-    ! json_has_object "$details" activated &&
-      [[ -z "$target" || "${target%$'\n'}" == "\"$(json_field "$(booted_rootfs_slot_object)" bootname)\"" ]]
+    # A local kernel can activate a factory slot without installing an OS.
+    # Only a marker naming the running slot is known to be spent.
+    [[ -z "$target" || "${target%$'\n'}" == "\"$(json_field "$(booted_rootfs_slot_object)" bootname)\"" ]]
     return $?
   fi
   os_install_clear "$details" "$(json_field "$OTHER_SLOT_OBJECT" bootname)" "${1:-check}" other

@@ -1858,3 +1858,123 @@ os_round_trip() {
   echo "CUT total $CUT_CASES/$CUT_TOTAL"
   [ "$CUT_CASES/$CUT_TOTAL" = 20/119 ]
 }
+
+# Install B once. Mirroring and local kernel changes never install an OS on A.
+slot_history() {
+  local history=$1 outcome=$2 cut=$3 mirror=0 stage=0 check
+  source "$ROOT/tests/lib/update-cuts.sh"
+  cut_fixture
+  if [[ $history == factory ]]; then
+    jq -c '.slots[0]["rootfs.0"].slot_status={"bundle":{}} |
+      del(.slots[1]["rootfs.1"].slot_status.activated)' "$FIXTURE/rauc.json" >"$FIXTURE/new"
+    mv "$FIXTURE/new" "$FIXTURE/rauc.json"
+  fi
+  cut_install
+  bash "$ACTIVATE_SCRIPT" --arm
+  if [[ $cut == before-os-save ]]; then
+    run env CUT_SELECTION=1 bash "$ACTIVATE_SCRIPT" --now
+    [ "$status" = 137 ]
+  else
+    bash "$ACTIVATE_SCRIPT" --now
+  fi
+  cut_boot B
+  cut_health
+  stage_recover
+  cut_mirror
+  stage_run
+  bash "$ACTIVATE_SCRIPT" --arm
+  if [[ $cut == after-kernel-save ]]; then
+    run env CUT_AFTER_SAVE=1 bash "$ACTIVATE_SCRIPT" --now
+    [ "$status" = 137 ]
+    assert_state activating
+  else
+    bash "$ACTIVATE_SCRIPT" --now
+  fi
+  if [[ $outcome == rollback ]]; then
+    for _ in 1 2 3; do cut_boot A; done
+    cut_boot B
+    cut_health
+    stage_recover
+    assert_state rolled_back
+    [ "$(real_selector get-order)" = B ]
+  else
+    cut_boot A
+    cut_health
+    stage_recover
+    assert_state succeeded
+    cut_mirror
+    cut_next_kernel 3
+    stage_run
+    bash "$ACTIVATE_SCRIPT" --arm
+    bash "$ACTIVATE_SCRIPT" --now
+    cut_boot B
+    export INSTALLED_VERSION="$TEST_VERSION"
+    cut_health
+    stage_recover
+    assert_state succeeded
+  fi
+  cut_boot B
+  cut_health
+  stage_recover
+  check="$(bash "$CERALIVE_SLOT_SYNC_LIB" check)"
+  jq -e --arg history "$history" '.other_slot=="rootfs.0" and .other_slot_activated and
+    (.other_slot_installed == ($history=="installed"))' <<<"$check"
+  cut_mirror || mirror=$?
+  cut_next_kernel 4
+  stage_run || stage=$?
+  echo "CELL $history/$outcome/$cut check=$(jq -r .would_refuse <<<"$check") mirror=$mirror stage=$stage"
+  [ "$mirror/$stage" = 0/0 ]
+  jq -e '(.would_refuse|not)' <<<"$check"
+  assert_state staged
+  [ "$(real_selector get-order)" = B ]
+}
+
+@test "handoff matrix: factory A after kernel rollback" { slot_history factory rollback clean; }
+@test "handoff matrix: factory A after two healthy kernel switches" { slot_history factory twice clean; }
+@test "handoff matrix: factory A after interruption following kernel status save" { slot_history factory rollback after-kernel-save; }
+@test "handoff matrix: factory A after interrupted OS selection and two switches" { slot_history factory twice before-os-save; }
+@test "handoff matrix: installed A after interruption following kernel status save" { slot_history installed rollback after-kernel-save; }
+
+@test "activation alone cannot retire an unresolved marker naming factory B" {
+  source "$ROOT/tests/lib/update-cuts.sh"
+  cut_fixture
+  jq -c 'del(.slots[1]["rootfs.1"].slot_status.installed)' "$FIXTURE/rauc.json" >"$FIXTURE/new"
+  mv "$FIXTURE/new" "$FIXTURE/rauc.json"
+  printf '"B"\n' >"$FIXTURE/state/activation-armed"
+  bash "$CERALIVE_SLOT_SYNC_LIB" check | jq -e '.would_refuse and .refuse_reason=="other-slot-pending-activation"'
+  run cut_mirror
+  [ "$status" = 75 ]
+  run stage_run
+  [ "$status" = 75 ]
+  [ "$(<"$FIXTURE/state/activation-armed")" = '"B"' ]
+  printf '"A"\n' >"$FIXTURE/state/activation-armed"
+  bash "$CERALIVE_SLOT_SYNC_LIB" check | jq -e '(.would_refuse|not)'
+  [ -f "$FIXTURE/state/activation-armed" ]
+  cut_mirror
+  [ ! -e "$FIXTURE/state/activation-armed" ]
+}
+
+@test "direct second OS switch remembers B but a different install time protects a reinstall" {
+  os_selection 1
+  cut_boot B
+  cut_health
+  cut_install
+  bash "$ACTIVATE_SCRIPT" --arm
+  bash "$ACTIVATE_SCRIPT" --now
+  cut_boot A
+  cut_health
+  cut_mirror
+  cut_install
+  jq -c '.slots[1]["rootfs.1"].slot_status.installed.timestamp="2027-01-03T00:00:00Z"' \
+    "$FIXTURE/rauc.json" >"$FIXTURE/new"
+  mv "$FIXTURE/new" "$FIXTURE/rauc.json"
+  run cut_mirror
+  [ "$status" = 75 ]
+  [[ "$output" == *other-slot-pending-activation* ]]
+  run stage_run
+  [ "$status" = 75 ]
+  [[ "$output" == *other-slot-pending-activation* ]]
+  bash "$ACTIVATE_SCRIPT" --arm
+  bash "$ACTIVATE_SCRIPT" --now
+  cut_boot B
+}

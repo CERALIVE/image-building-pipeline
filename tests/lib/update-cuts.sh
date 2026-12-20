@@ -32,8 +32,8 @@ case "$*" in
       "RAUC_SYSTEM_SLOTS=\("rootfs.0 rootfs.1"|q)", "RAUC_SLOTS=\("1 2"|q)",
       (.slots|to_entries[]|(.key+1) as $i|.value[]|
        "RAUC_SLOT_BOOTNAME_\($i)=\(.bootname|q)", "RAUC_SLOT_STATE_\($i)=\(.state|q)",
-       "RAUC_SLOT_STATUS_INSTALLED_TIMESTAMP_\($i)=\(.slot_status.installed.timestamp|q)",
-       "RAUC_SLOT_STATUS_INSTALLED_COUNT_\($i)=\(.slot_status.installed.count|q)",
+       "RAUC_SLOT_STATUS_INSTALLED_TIMESTAMP_\($i)=\(.slot_status.installed.timestamp // ""|q)",
+       "RAUC_SLOT_STATUS_INSTALLED_COUNT_\($i)=\(.slot_status.installed.count // ""|q)",
        "RAUC_SLOT_STATUS_ACTIVATED_TIMESTAMP_\($i)=\(.slot_status.activated.timestamp // ""|q)")' "$file" ;;
   'status mark-bad other') bash "$ADAPTER" set-state "$other" bad ;;
   'status mark-good other') bash "$ADAPTER" set-state "$other" good ;;
@@ -43,6 +43,11 @@ case "$*" in
     if [[ ${CUT_SELECTION:-0} == 1 ]]; then kill -KILL "$PPID"; exit 99; fi
     jq -c --arg s "$other" '(.slots[][]|select(.bootname==$s).slot_status.activated.timestamp)="2027-01-02T00:00:00Z"' "$file" >"$file.new"
     mv "$file.new" "$file"
+    if [[ ${CUT_AFTER_SAVE:-0} == 1 ]]; then
+      sync "$file" "$FIXTURE"
+      kill -KILL "$PPID"
+      exit 99
+    fi
     if [[ -n ${CUT_LOG:-} ]]; then cut_snapshot data; fi ;;
   *) exit 90 ;;
 esac
@@ -59,7 +64,7 @@ cut_install() {
     if [[ ${1:-} != first ]]; then cut_snapshot data; fi
     cut_snapshot writing
   fi
-  jq -c '.slots[1]["rootfs.1"].slot_status.installed={"timestamp":"2027-01-01T00:00:00Z","count":9}' \
+  jq -c '(.slots[][] | select(.state=="inactive").slot_status.installed)={"timestamp":"2027-01-01T00:00:00Z","count":9}' \
     "$FIXTURE/rauc.json" >"$FIXTURE/new"
   mv "$FIXTURE/new" "$FIXTURE/rauc.json"
   if [[ -n ${CUT_LOG:-} ]]; then cut_snapshot complete; cut_snapshot data; fi
@@ -77,6 +82,14 @@ cut_boot() {
 }
 
 cut_mirror() { RSYNC_BIN=/usr/bin/rsync bash "$CERALIVE_SLOT_SYNC_LIB" run; }
+
+cut_next_kernel() {
+  TEST_VERSION="7.2.0-ceralive$1"
+  TEST_ATTEMPT="$(cat /proc/sys/kernel/random/uuid)"
+  sed -i "s/^Version: .*/Version: $TEST_VERSION/" "$FIXTURE/package/DEBIAN/control"
+  dpkg-deb --build --root-owner-group "$FIXTURE/package" "$TEST_DEB" >/dev/null
+  TEST_SHA="$(sha256sum "$TEST_DEB" | cut -d' ' -f1)"
+}
 
 # Capture visible records, not temporary files. Each operation advances one
 # filesystem; a cut may keep any prefix since its last completed flush.

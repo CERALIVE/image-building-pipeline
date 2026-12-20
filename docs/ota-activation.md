@@ -47,6 +47,17 @@ in `os-selected-A.json` or `os-selected-B.json` in the update state directory
 if RAUC still shows it as waiting. This record cannot grant attempts. A new
 installation with a different time or count still needs activation.
 
+The OS gate uses the same rules for A and B. Passing it does not bypass
+kernel, health or source identity checks.
+
+| Inactive slot history | Mirror and kernel stage |
+|---|---|
+| Factory, no RAUC install, before or after local kernel switches or rollback | Allow with or without an activation time. Local activation is not an OS install. |
+| No install, but an unresolved marker names the inactive slot | Refuse and keep the marker. A marker naming the running slot is spent. |
+| RAUC install with activation at or after installation | Allow. |
+| Install with missing or older activation, not selected, or still next to boot | Refuse. This includes a reinstall of the same version with a new time or count. |
+| Selected OS with missing or older activation, after fallback or a later switch | Allow once the order or the saved time and count show selection. Do not renew a failed trial. |
+
 An install by the dormant hawkBit updater or the manual `ceralive-update` script
 does not create CeraUI's `os-staged.json` receipt or enter its `os-staged` phase.
 The orchestrator does not adopt or arm it. Without an `activation-armed` marker,
@@ -265,8 +276,9 @@ These limits remain after v3:
 - A damaged quarantine cannot reconstruct earlier history beyond the retained
   rollback journal. A second inconsistent record or an interrupted write plus
   an inconsistent journal can still require manual recovery.
-- Version and release are checked, not changes to valid installation counts
-  or bundle digests. Those affect history, not selection.
+- Kernel overlay checks verify version and release, not changes to valid base
+  installation counts or bundle digests. The separate OS selection record
+  checks both installation time and count.
 - Interrupted confirmation plus a lost overlay and a wrong installed version
   can confirm the wrong version.
 - A leftover write marker without a journal can unlist a good rollback slot
@@ -303,7 +315,7 @@ update-path conformance run; the host producer contract is not that receipt.
 `tests/kernel-state-machine.bats` drives the real activation and healthcheck
 CLIs against real state files and the real selector core, with only device
 command boundaries stubbed. Named SIGKILL checkpoints cover selection,
-mark-good and terminal-side-effect interruption. The 44 handoff cases include
+mark-good and terminal-side-effect interruption. The handoff cases include
 older arms after disarm and rollback, an older switch on a confirmed OS,
 interrupted OS selection, and inconsistent journal and quarantine recovery.
 The OS cases interrupt selection before RAUC saves status and follow both
