@@ -545,14 +545,16 @@ main() {
     log "marker ${MARKER} belongs to an earlier boot — re-verifying current slot"
   fi
 
+  # NTP can step the wall clock while the service is starting.
   local now deadline attempt
-  now="$(date +%s)"
-  deadline=$(( now + HEALTHCHECK_TIMEOUT ))
+  read -r now _ </proc/uptime || { fail 'cannot read uptime'; exit 1; }
+  deadline=$(( ${now%%.*} + HEALTHCHECK_TIMEOUT ))
   attempt=0
 
   while :; do
     attempt=$(( attempt + 1 ))
-    log "streaming healthcheck attempt #${attempt} (deadline in $(( deadline - $(date +%s) ))s)"
+    read -r now _ </proc/uptime || { fail 'cannot read uptime'; exit 1; }
+    log "streaming healthcheck attempt #${attempt} (deadline in $(( deadline - ${now%%.*} ))s)"
    if run_checks; then
         partlabel_guard_ok && dpkg_integrity_ok && drill_guard_ok || exit 1
       kernel_lock_activation 0 || { fail 'activation lock unavailable; slot left unconfirmed'; exit 1; }
@@ -566,7 +568,8 @@ main() {
       mark_good "${kernel_slot}" "${expected_overlay}"
       exit $?
     fi
-    if [ "$(date +%s)" -ge "${deadline}" ]; then
+    read -r now _ </proc/uptime || { fail 'cannot read uptime'; exit 1; }
+    if (( ${now%%.*} >= deadline )); then
       fail "streaming health NOT reached within ${HEALTHCHECK_TIMEOUT}s — NOT calling mark-good; this slot rolls back on the next reboot"
       exit 1
     fi

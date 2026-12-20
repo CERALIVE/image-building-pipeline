@@ -41,7 +41,8 @@ case "$*" in
   'status mark-active other')
     bash "$ADAPTER" set-primary "$other"
     if [[ ${CUT_SELECTION:-0} == 1 ]]; then kill -KILL "$PPID"; exit 99; fi
-    jq -c --arg s "$other" '(.slots[][]|select(.bootname==$s).slot_status.activated.timestamp)="2027-01-02T00:00:00Z"' "$file" >"$file.new"
+    jq -c --arg s "$other" --arg stamp "${CUT_ACTIVATED:-2027-01-02T00:00:00Z}" \
+      '(.slots[][]|select(.bootname==$s).slot_status.activated.timestamp)=$stamp' "$file" >"$file.new"
     mv "$file.new" "$file"
     if [[ ${CUT_AFTER_SAVE:-0} == 1 ]]; then
       sync "$file" "$FIXTURE"
@@ -64,7 +65,8 @@ cut_install() {
     if [[ ${1:-} != first ]]; then cut_snapshot data; fi
     cut_snapshot writing
   fi
-  jq -c '(.slots[][] | select(.state=="inactive").slot_status.installed)={"timestamp":"2027-01-01T00:00:00Z","count":9}' \
+  jq -c --arg stamp "${CUT_INSTALLED:-2027-01-01T00:00:00Z}" \
+    '(.slots[][] | select(.state=="inactive").slot_status.installed)={timestamp:$stamp,count:9}' \
     "$FIXTURE/rauc.json" >"$FIXTURE/new"
   mv "$FIXTURE/new" "$FIXTURE/rauc.json"
   if [[ -n ${CUT_LOG:-} ]]; then cut_snapshot complete; cut_snapshot data; fi
@@ -94,11 +96,19 @@ cut_next_kernel() {
 # Capture visible records, not temporary files. Each operation advances one
 # filesystem; a cut may keep any prefix since its last completed flush.
 cut_snapshot() {
-  local file data boot marker=0
+  local file data selections boot marker=0
   data=$(
     shopt -s dotglob
     for file in "$FIXTURE/state/"* "$FIXTURE/rauc.json"; do
       [[ -f $file && $file != *.tmp.* ]] || continue
+      [[ $file != "$FIXTURE/state/os-selected-"*.json ]] || continue
+      printf '%s\0%s\0' "${file##*/}" "$(<"$file")"
+    done | sha256sum
+  )
+  # Keep the original state count as well as the full state with receipts.
+  selections=$(
+    for file in "$FIXTURE/state/os-selected-"*.json; do
+      [[ -f $file ]] || continue
       printf '%s\0%s\0' "${file##*/}" "$(<"$file")"
     done | sha256sum
   )
@@ -107,7 +117,7 @@ cut_snapshot() {
   [[ -f "$FIXTURE/$boot" ]] || /usr/bin/cp "$CERALIVE_BOOT_STATE_FILE" "$FIXTURE/$boot"
   if [[ -e "$FIXTURE/state/activation-armed" ]]; then marker=1; fi
   if [[ -f "$FIXTURE/state/kernel-state.json" && $(<"$FIXTURE/state/kernel-state.json") == *'"state":"armed"'* ]]; then marker=1; fi
-  printf '%s %s %s %s\n' "$1" "${data%% *}" "$boot" "$marker" >>"$CUT_LOG"
+  printf '%s %s:%s %s %s\n' "$1" "${data%% *}" "${selections%% *}" "$boot" "$marker" >>"$CUT_LOG"
 }
 
 cut_watch() {
@@ -137,7 +147,7 @@ SH
 
 cut_step() {
   local action=$1 source=${2:-A} event data boot marker writing=0 done=0 record state order rc=0
-  local -A states=() records=() seen=()
+  local -A states=() records=() seen=() original_states=()
   export CUT_LOG="$FIXTURE/$action.cuts"
   cut_snapshot start
   case "$action" in
@@ -175,10 +185,12 @@ cut_step() {
       for state in "${!states[@]}"; do
         if (( done )) && [[ $action == disarm ]]; then [[ ${states[$state]} == 0 ]]; fi
         seen[$state:$record:$writing:$done]=1
+        original_states[${state%%:*}:$record:$writing:$done]=1
       done
     done
   done <"$log"
   echo "CUT $action ${#seen[@]}"
-  CUT_TOTAL=$((CUT_TOTAL + ${#seen[@]}))
+  CUT_TOTAL=$((CUT_TOTAL + ${#original_states[@]}))
+  CUT_WITH_SELECTIONS=$((CUT_WITH_SELECTIONS + ${#seen[@]}))
   CUT_CASES=$((CUT_CASES + 1))
 }

@@ -136,15 +136,14 @@ if command -v "$selector" >/dev/null; then
   order="$("$selector" get-order)" || die 'cannot read OS selection'
   target="${bootnames[$other_idx]}"
   if [[ "${order%% *}" == "$target" ]] ||
-    os_selection_seen "$STATE_DIR" "$target" "${installed[$other_idx]:-}" "${counts[$other_idx]:-}" check; then
+    os_selection_seen "$STATE_DIR" "$target" "${installed[$other_idx]:-}" "${counts[$other_idx]:-}" check "${activated[$other_idx]:-}"; then
     remove_marker || die 'cannot retire OS activation'
     [[ "$action" != --arm ]] || die 'OS installation already selected'
     exit 0
   fi
   # A second OS switch can change the order without an intervening mirror.
-  if [[ -n "${installed[$booted_idx]:-}" && -n "${counts[$booted_idx]:-}" ]] &&
-    ! kernel_install_activated "${installed[$booted_idx]}" "${activated[$booted_idx]:-}"; then
-    os_selection_seen "$STATE_DIR" "$booted" "${installed[$booted_idx]}" "${counts[$booted_idx]}" save ||
+  if [[ -n "${installed[$booted_idx]:-}" && -n "${counts[$booted_idx]:-}" ]]; then
+    os_selection_seen "$STATE_DIR" "$booted" "${installed[$booted_idx]}" "${counts[$booted_idx]}" save "${activated[$booted_idx]:-}" ||
       die 'cannot persist running OS selection'
   fi
   if [[ -s "$ARMED" && "$(<"$ARMED")" == "\"$booted\"" && "${order%% *}" == "$booted" ]]; then
@@ -160,12 +159,12 @@ if [[ -z "$stamp" ]]; then
   log 'no installed other rootfs: activation deferred'
   exit 0
 fi
-install_epoch="$(date -u -d "$stamp" +%s)" || die 'invalid RAUC installed timestamp'
-activation_epoch=0
+kernel_utc_timestamp_valid "$stamp" || die 'invalid RAUC installed timestamp'
 if [[ -n "$previous" ]]; then
-  activation_epoch="$(date -u -d "$previous" +%s)" || die 'invalid RAUC activated timestamp'
+  kernel_utc_timestamp_valid "$previous" || die 'invalid RAUC activated timestamp'
 fi
-if (( install_epoch <= activation_epoch )); then
+# Without the RK3588 selector, a completed RAUC install clears activation.
+if ! command -v "$selector" >/dev/null && [[ -n "$previous" ]]; then
   [[ "$action" == --arm ]] && die 'other rootfs already activated; no pending install'
   log 'other rootfs has no unactivated install'
   exit 0

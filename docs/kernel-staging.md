@@ -100,13 +100,14 @@ that names an OS slot. Normal staging and mirroring retire it only after ruling
 out a waiting install. If OS selection preceded RAUC's activation timestamp,
 the first slot in the RK3588 boot order identifies the selection even after
 fallback. The writers save the installation time and count before changing
-that order so a later return to the other slot does not block the next update.
+that order. They compare these fields for equality, never for recency. Local
+kernel activation may replace the activation time after a clock correction.
 An empty marker alone, without a journal or pending overlay, still blocks staging.
 
 Recovery checks the running overlay first. From a trial or an incomplete copy
 it refuses without revoking the fallback. Before a new write, both staging and
 slot-sync check the running release and installed version against any confirmed
-source overlay. Neither may overwrite an OS install newer than its activation.
+source overlay. Neither may overwrite an OS install waiting for selection.
 
 Forbidden control bytes (including NUL) never count as valid data. Only the
 verified-source case below can move an inconsistent journal or quarantine
@@ -151,11 +152,11 @@ minimum is unset and the feature is OFF until a release that does is pinned.
 
 ### RK3588 power cuts and limits
 
-If power is lost at any point during an update, the device starts a complete slot
-and returns to the last confirmed one if the new one fails. A slot is never
-started while it is being written. A refused or cancelled update is not started
-by the scripts after a power cut, provided the storage keeps what it reports
-as flushed. This does not prevent a new arm request. CeraUI can automatically
+On RK3588 v2 media with an intact boot record and storage that honors completed
+flushes, the tested power cuts leave a complete slot to start. The destination
+is excluded while being written. A failed trial falls back while the confirmed
+slot has attempts left. The scripts do not restart a refused or cancelled
+update. This does not prevent a new arm request. CeraUI can automatically
 re-arm a cancelled kernel because it is still staged.
 
 Not promised: if faulty storage or a manual restore puts back an older valid

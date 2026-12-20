@@ -146,6 +146,8 @@ stage_args() {
 # Exercise the same A/B contract in the other direction without changing labels.
 stage_fixture_boot_b() {
   local updated
+  # The RAUC primary below must agree with the selector used by both writers.
+  real_selector set-primary B || return 1
   updated="$(jq -c '.booted="B" | .boot_primary="rootfs.1" |
     .slots[0]["rootfs.0"].state="inactive" | .slots[1]["rootfs.1"].state="booted"' "${FIXTURE}/rauc.json")"
   printf '%s\n' "${updated}" >"${FIXTURE}/rauc.json"

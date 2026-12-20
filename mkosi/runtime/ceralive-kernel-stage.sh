@@ -285,7 +285,12 @@ recover_without_journal() {
     return
   fi
   [[ -e "${INTENT}" || -L "${INTENT}" ]] && acted=1
-  target_listed && acted=1
+  if target_listed; then
+    acted=1
+    # With no journal, recovery can precede admission. Preserve selection
+    # before exclusion, without writing on the inconsistent-journal path.
+    (other_slot_clear save) || log 'no OS selection saved before exclusion'
+  fi
   clear_stale_mounts
   revoke_other || die eligibility_revocation_failed
   # A pending kernel with no journal can no longer spend its permission.

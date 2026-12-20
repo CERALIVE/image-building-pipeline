@@ -87,6 +87,28 @@ assert_no_match() {
   [ "$rc" -eq 1 ]
 }
 
+@test "a forward wall clock step cannot consume the health retry budget" {
+  export PATH="$BATS_TEST_TMPDIR:$PATH"
+  printf 'HEALTHCHECK_TIMEOUT=60\nHEALTHCHECK_RETRY_INTERVAL=0\n' >"$CERALIVE_HEALTHCHECK_CONF"
+  cat >"$BATS_TEST_TMPDIR/date" <<'SH'
+#!/bin/bash
+if [[ $1 == +%s ]]; then
+  if grep -qx check-service "$TEST_CALLS"; then echo 1100; else echo 1000; fi
+else
+  exec /usr/bin/date "$@"
+fi
+SH
+  cat >"$SYSTEMCTL_BIN" <<'SH'
+#!/bin/bash
+if ! grep -qx check-service "$TEST_CALLS"; then echo check-service >>"$TEST_CALLS"; exit 1; fi
+echo retry >>"$TEST_CALLS"
+SH
+  chmod +x "$BATS_TEST_TMPDIR/date"
+  bash "$ROOT/mkosi/runtime/ceralive-healthcheck.sh"
+  grep -Fxq retry "$TEST_CALLS"
+  grep -Fxq 'mark-good B' "$TEST_CALLS"
+}
+
 @test "broken dpkg refuses mark-good even when the current boot marker exists" {
   printf 'boot-id %s\n' "$(<"$CERALIVE_HEALTHCHECK_BOOT_ID_FILE")" > "$CERALIVE_HEALTHCHECK_MARKER"
   export TEST_DPKG_BAD=1

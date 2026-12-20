@@ -1816,7 +1816,7 @@ os_round_trip() {
 
 @test "power cuts at OS and kernel write boundaries preserve complete slots and spent permissions" {
   source "$ROOT/tests/lib/update-cuts.sh"
-  local CUT_TOTAL=0 CUT_CASES=0 original=$FIXTURE original_path=$PATH story action
+  local CUT_TOTAL=0 CUT_WITH_SELECTIONS=0 CUT_CASES=0 original=$FIXTURE original_path=$PATH story action
   for story in first os mirror kernel rollback refusal; do
     FIXTURE=$original PATH=$original_path
     cut_fixture "$story"
@@ -1857,11 +1857,13 @@ os_round_trip() {
   done
   echo "CUT total $CUT_CASES/$CUT_TOTAL"
   [ "$CUT_CASES/$CUT_TOTAL" = 20/119 ]
+  echo "CUT including selection receipts $CUT_WITH_SELECTIONS"
+  [ "$CUT_WITH_SELECTIONS" = 125 ]
 }
 
 # Install B once. Mirroring and local kernel changes never install an OS on A.
-slot_history() {
-  local history=$1 outcome=$2 cut=$3 mirror=0 stage=0 check
+kernel_history() {
+  local history=$1 outcome=$2 cut=$3
   source "$ROOT/tests/lib/update-cuts.sh"
   cut_fixture
   if [[ $history == factory ]]; then
@@ -1880,6 +1882,7 @@ slot_history() {
   cut_boot B
   cut_health
   stage_recover
+  if [[ -n ${FIRST_KERNEL_TIME:-} ]]; then export CUT_ACTIVATED=$FIRST_KERNEL_TIME; fi
   cut_mirror
   stage_run
   bash "$ACTIVATE_SCRIPT" --arm
@@ -1906,7 +1909,17 @@ slot_history() {
     cut_next_kernel 3
     stage_run
     bash "$ACTIVATE_SCRIPT" --arm
+    if [[ -n ${SECOND_KERNEL_TIME:-} ]]; then export CUT_ACTIVATED=$SECOND_KERNEL_TIME; fi
     bash "$ACTIVATE_SCRIPT" --now
+    if [[ $outcome == return-rollback ]]; then
+      for _ in 1 2 3; do cut_boot B; done
+      cut_boot A
+      cut_health
+      stage_recover
+      assert_state rolled_back
+      [ "$(real_selector get-order)" = A ]
+      return
+    fi
     cut_boot B
     export INSTALLED_VERSION="$TEST_VERSION"
     cut_health
@@ -1916,6 +1929,11 @@ slot_history() {
   cut_boot B
   cut_health
   stage_recover
+}
+
+slot_history() {
+  local history=$1 outcome=$2 cut=$3 mirror=0 stage=0 check
+  kernel_history "$history" "$outcome" "$cut"
   check="$(bash "$CERALIVE_SLOT_SYNC_LIB" check)"
   jq -e --arg history "$history" '.other_slot=="rootfs.0" and .other_slot_activated and
     (.other_slot_installed == ($history=="installed"))' <<<"$check"
@@ -1934,6 +1952,125 @@ slot_history() {
 @test "handoff matrix: factory A after interruption following kernel status save" { slot_history factory rollback after-kernel-save; }
 @test "handoff matrix: factory A after interrupted OS selection and two switches" { slot_history factory twice before-os-save; }
 @test "handoff matrix: installed A after interruption following kernel status save" { slot_history installed rollback after-kernel-save; }
+
+clock_step() {
+  export CUT_ACTIVATED=2027-01-01T00:00:08Z
+  case $1 in
+    backward) FIRST_KERNEL_TIME=2026-08-31T23:54:00Z SECOND_KERNEL_TIME=2026-12-31T23:59:59Z ;;
+    forward) FIRST_KERNEL_TIME=2027-01-01T00:04:00Z SECOND_KERNEL_TIME=2027-01-01T00:09:59Z ;;
+  esac
+}
+
+clock_rollback() {
+  local check mirror=0 stage=0
+  clock_step "$1"
+  if [[ $2 == B ]]; then
+    kernel_history factory return-rollback clean
+    cut_boot A
+    cut_health
+    stage_recover
+  else
+    kernel_history installed rollback clean
+  fi
+  check="$(bash "$CERALIVE_SLOT_SYNC_LIB" check)"
+  cut_mirror || mirror=$?
+  cut_next_kernel 4
+  stage_run || stage=$?
+  echo "CELL clock/$1/rollback-$2 check=$(jq -r .would_refuse <<<"$check") mirror=$mirror stage=$stage"
+  [ "$mirror/$stage" = 0/0 ]
+  jq -e '(.would_refuse|not)' <<<"$check"
+  assert_state staged
+}
+
+@test "handoff matrix: backward clock and kernel rollback on B" { clock_rollback backward B; }
+@test "handoff matrix: forward clock and kernel rollback on B" { clock_rollback forward B; }
+@test "handoff matrix: backward clock and kernel rollback on A" { clock_rollback backward A; }
+@test "handoff matrix: forward clock and kernel rollback on A" { clock_rollback forward A; }
+
+assert_install_waiting() {
+  bash "$CERALIVE_SLOT_SYNC_LIB" check | jq -e '.would_refuse and .refuse_reason=="other-slot-pending-activation"'
+  run cut_mirror
+  [ "$status" = 75 ]
+  [[ "$output" == *other-slot-pending-activation* ]]
+  run stage_run
+  [ "$status" = 75 ]
+  [[ "$output" == *other-slot-pending-activation* ]]
+}
+
+factory_install() {
+  local direction=$1 outcome=$2 interruption=$3 mirror=0 stage=0
+  clock_step "$direction"
+  kernel_history factory "$outcome" clean
+  "$RAUC_BIN" status mark-bad other
+  jq -c '.slots[0]["rootfs.0"].slot_status.status="pending"' "$FIXTURE/rauc.json" >"$FIXTURE/new"
+  mv "$FIXTURE/new" "$FIXTURE/rauc.json"
+  jq -e '.slots[0]["rootfs.0"].slot_status | has("activated") and (has("installed")|not)' "$FIXTURE/rauc.json"
+  [ "$(real_selector get-order)" = B ]
+  if [[ $interruption == writing ]]; then
+    cut_boot B
+    cut_health
+    stage_recover
+  else
+    # RAUC clears the old activation on completion. The real hook clears A's overlay.
+    jq -c '.slots[0]["rootfs.0"].slot_status={
+      status:"ok",bundle:{hash:("e"*64)},checksum:{sha256:("f"*64)},
+      installed:{timestamp:"2027-01-01T00:00:00Z",count:1}}' "$FIXTURE/rauc.json" >"$FIXTURE/new"
+    mv "$FIXTURE/new" "$FIXTURE/rauc.json"
+    printf '#!/bin/sh\necho rootfs_a\n' >"$FIXTURE/tools/lsblk"
+    chmod +x "$FIXTURE/tools/lsblk"
+    ln -s /usr/bin/true "$FIXTURE/tools/e2label"
+    RAUC_TARGET_SLOTS=1 RAUC_SLOT_CLASS_1=rootfs RAUC_SLOT_DEVICE_1="$FIXTURE/by-partlabel/rootfs_a" \
+      bash "$ROOT/mkosi/runtime/rauc/ceralive-post-install"
+    cut_next_kernel 5
+    assert_install_waiting
+    bash "$ACTIVATE_SCRIPT" --arm
+    [ "$(<"$FIXTURE/state/activation-armed")" = '"A"' ]
+    if [[ $interruption == selection ]]; then
+      run env CUT_SELECTION=1 bash "$ACTIVATE_SCRIPT" --now
+      [ "$status" = 137 ]
+    else
+      CUT_ACTIVATED=$SECOND_KERNEL_TIME bash "$ACTIVATE_SCRIPT" --now
+    fi
+    cut_boot A
+    cut_health
+    stage_recover
+  fi
+  cut_mirror || mirror=$?
+  cut_next_kernel 6
+  stage_run || stage=$?
+  echo "CELL install-A/$direction/$outcome/$interruption mirror=$mirror stage=$stage"
+  [ "$mirror/$stage" = 0/0 ]
+  assert_state staged
+}
+
+@test "handoff matrix: backward clock OS install after factory rollback" { factory_install backward rollback complete; }
+@test "handoff matrix: forward clock OS install after factory rollback" { factory_install forward rollback complete; }
+@test "handoff matrix: backward clock OS install after two switches" { factory_install backward twice complete; }
+@test "handoff matrix: forward clock OS install after two switches" { factory_install forward twice complete; }
+@test "handoff matrix: power cut writing OS onto factory A after rollback" { factory_install backward rollback writing; }
+@test "handoff matrix: backward clock interrupted OS selection on A" { factory_install backward twice selection; }
+@test "handoff matrix: forward clock interrupted OS selection on A" { factory_install forward twice selection; }
+
+clock_reinstall() {
+  local when=$1
+  os_selection 1
+  for _ in 1 2 3; do cut_boot B; done
+  cut_boot A
+  cut_health
+  cut_mirror
+  CUT_INSTALLED=$when cut_install
+  assert_install_waiting
+  bash "$ACTIVATE_SCRIPT" --arm
+  bash "$ACTIVATE_SCRIPT" --now
+  cut_boot B
+  cut_health
+  cut_mirror
+  stage_run
+  assert_state staged
+}
+
+@test "backward clock protects same version reinstall until selection" { clock_reinstall 2026-08-01T00:00:00Z; }
+@test "forward clock protects same version reinstall until selection" { clock_reinstall 2027-03-01T00:00:00Z; }
 
 @test "activation alone cannot retire an unresolved marker naming factory B" {
   source "$ROOT/tests/lib/update-cuts.sh"

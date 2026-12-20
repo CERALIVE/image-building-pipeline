@@ -44,16 +44,9 @@ kernel_utc_timestamp_valid() {
     date -u -d "$1" +%s >/dev/null 2>&1
 }
 
-kernel_install_activated() {
-  local installed activated
-  kernel_utc_timestamp_valid "$1" && kernel_utc_timestamp_valid "$2" &&
-    installed="$(date -u -d "$1" +%s%N)" && activated="$(date -u -d "$2" +%s%N)" &&
-    (( installed <= activated ))
-}
-
-# RAUC unlists an OS install before writing. Only selection puts it first,
-# and it stays first even after fallback. Keep that evidence across later
-# changes of order, for this installation only. Never grant boot attempts.
+# RAUC clears activation on install. Selection puts the slot first even
+# before status is saved. Preserve the exact install before a local writer
+# unlists it and a kernel switch replaces its activation time.
 os_selection_seen() {
   local dir="$1" slot="$2" stamp="$3" count="$4" order file record
   kernel_slot_valid "$slot" && kernel_utc_timestamp_valid "$stamp" &&
@@ -61,8 +54,13 @@ os_selection_seen() {
   file="$dir/os-selected-$slot.json"
   record="{\"installed\":\"$stamp\",\"count\":$count}"
   kernel_snapshot_matches "$file" "$record"$'\n' && return 0
-  order="$("${BOOT_STATE_BIN:-ceralive-boot-state}" get-order)" &&
-    [[ "${order%% *}" == "$slot" ]] || return 1
+  order="$("${BOOT_STATE_BIN:-ceralive-boot-state}" get-order)" || return 1
+  if [[ "${order%% *}" != "$slot" ]]; then
+    # A new unlisted install cannot inherit an earlier activation. An
+    # existing confirmed local overlay also survives deliberate exclusion.
+    kernel_utc_timestamp_valid "${6:-}" &&
+      { [[ " $order " == *" $slot "* ]] || (kernel_overlay_valid "$dir/slot-overlay-$slot.json" confirmed); } || return 1
+  fi
   [[ "$5" == check ]] || kernel_atomic_write "$file" "$record"
 }
 

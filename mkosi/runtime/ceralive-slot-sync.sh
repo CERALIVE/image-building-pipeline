@@ -39,7 +39,7 @@
 #      is in progress and must never race a local mirror).
 #   4. the OTHER (non-booted) rootfs-class slot is installed-but-not-activated
 #      (from `rauc status --detailed --output-format=json`: it has an
-#      `installed` timestamp but no matching or newer `activated` one). A pending OTA is
+#      installation with no evidence of selection). A pending OTA is
 #      staged there and must never be silently overwritten by a mirror.
 #   5. rauc-hawkbit-updater.service is active (an automatic OTA install may be
 #      staging into the very slot this script is about to overwrite).
@@ -395,17 +395,19 @@ gate_rauc_idle() {
 }
 
 gate_other_slot_pending() {
+  local source details booted
   resolve_other_rootfs_slot || return 1
-  other_slot_clear save || return 1
-  # Before a later switch moves the running OS out of first place, remember
-  # its install if RAUC never saved the activation time.
-  local source details
-  REFUSE_REASON=kernel_identity_mismatch
   source="$(booted_rootfs_slot_object)" || return 1
+  booted="$(json_field "$source" bootname)"
+  # Qualify the order before trusting it to persist selection evidence.
+  native_grub_backend || gate_selector "$booted" || return 1
+  other_slot_clear save || return 1
+  # Preserve both identities before the order or activation records change.
+  REFUSE_REASON=kernel_identity_mismatch
   if ! native_grub_backend && json_has_object "$source" slot_status; then
     details="$(kernel_json_object "$source" slot_status)" || return 1
     if json_has_object "$details" installed; then
-      os_install_clear "$details" "$(json_field "$source" bootname)" save || return 1
+      os_install_clear "$details" "$booted" save || return 1
     fi
   fi
   # Only locked writers retire an OS marker, after ruling out a waiting install.
@@ -434,17 +436,20 @@ other_slot_clear() {
 }
 
 os_install_clear() {
-  local installed activated stamp primary
+  local installed activated stamp primary activation=""
   installed="$(kernel_json_object "$1" installed)" && stamp="$(kernel_json_string "$installed" timestamp)" || return 1
   if activated="$(kernel_json_object "$1" activated)"; then
-    kernel_install_activated "$stamp" "$(kernel_json_string "$activated" timestamp)" && return 0
+    activation="$(kernel_json_string "$activated" timestamp)" || return 1
   fi
-  native_grub_backend && return 1
+  if native_grub_backend; then
+    kernel_utc_timestamp_valid "$stamp" && kernel_utc_timestamp_valid "$activation"
+    return $?
+  fi
   # A selected but still viable OTHER must get its trial before any copy.
   if [[ "${4:-}" == other ]]; then
     primary="$("$BOOT_STATE_BIN" get-primary)" && [[ "$primary" != "$2" ]] || return 1
   fi
-  os_selection_seen "$UPDATE_STATE_DIR" "$2" "$stamp" "$(kernel_json_member "$installed" count)" "$3"
+  os_selection_seen "$UPDATE_STATE_DIR" "$2" "$stamp" "$(kernel_json_member "$installed" count)" "$3" "$activation"
 }
 
 gate_hawkbit_idle() {
@@ -732,7 +737,7 @@ cmd_run() {
     refuse_exit
   fi
 
-  kernel_lock_activation 0 || { REFUSE_REASON=activation-lock-busy; refuse_exit; }
+  kernel_lock_activation 0 || { REFUSE_REASON="activation-lock-busy"; refuse_exit; }
   log "update, dpkg and activation locks acquired; evaluating gates"
 
   gate_partlabel_guard || refuse_exit

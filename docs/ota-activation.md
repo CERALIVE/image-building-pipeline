@@ -26,7 +26,7 @@ directly requires root. `--arm` checks RAUC's detailed slot status before writin
 `/data/ceralive/update-state/activation-armed`; a stale/no-pending slot cannot be
 armed. For OS installs, both `--now` and the shutdown hook require that marker, the absence of
 `/run/ceralive/streaming`, a two-slot system still booted from its current primary,
-and an other-slot installation newer than its last activation. Only then do they
+and an installation on the other slot that has not been selected. Only then do they
 run **`rauc status mark-active other`** and remove the marker on success. An OS
 marker names the target boot slot. OS arming flushes the file before renaming it
 and then flushes the directory. Both `--disarm` and successful selection
@@ -41,11 +41,19 @@ belong to CeraUI, not this image helper.
 On RK3588, RAUC unlists the destination before installation. Selection puts
 it first in the boot order before RAUC saves its activation time. If interrupted
 there, that slot stays first even when its attempts run out and the previous
-slot starts. The helper does not select it again. Before a later write changes
-the order, the locked helpers record the selected installation time and count
-in `os-selected-A.json` or `os-selected-B.json` in the update state directory
-if RAUC still shows it as waiting. This record cannot grant attempts. A new
-installation with a different time or count still needs activation.
+slot starts. The helper does not select it again. Before a mirror or local
+kernel stage changes the order, the locked writers save each selected OS
+identity in `os-selected-A.json` or `os-selected-B.json`. A direct second
+OS switch also preserves the running installation. These records cannot
+grant attempts. They match the installation timestamp and count exactly.
+Neither is a measure of which operation happened last.
+
+RAUC clears activation when it records a new OS install. A local kernel
+switch changes activation without changing the OS identity. When adopting
+an existing installation, the writers accept a valid activation on a listed
+slot or a slot with a confirmed local overlay. The first slot in the order
+also proves selection when the activation save was interrupted. Native GRUB
+uses the presence of RAUC activation, not the RK3588 order or receipts.
 
 The OS gate uses the same rules for A and B. Passing it does not bypass
 kernel, health or source identity checks.
@@ -54,9 +62,20 @@ kernel, health or source identity checks.
 |---|---|
 | Factory, no RAUC install, before or after local kernel switches or rollback | Allow with or without an activation time. Local activation is not an OS install. |
 | No install, but an unresolved marker names the inactive slot | Refuse and keep the marker. A marker naming the running slot is spent. |
-| RAUC install with activation at or after installation | Allow. |
-| Install with missing or older activation, not selected, or still next to boot | Refuse. This includes a reinstall of the same version with a new time or count. |
-| Selected OS with missing or older activation, after fallback or a later switch | Allow once the order or the saved time and count show selection. Do not renew a failed trial. |
+| Selected RAUC install after a healthy return | Allow. Preserve its identity before another switch. |
+| Waiting install, or a selected trial still next to boot | Refuse. Keep its opportunity to start. |
+| Interrupted OS selection followed by fallback or a healthy return | Allow after the trial. Do not renew exhausted attempts. |
+| First OS install on factory A after kernel rollback | Protect the install until selection. Allow both writers after A confirms. |
+| First OS install on factory A after two healthy kernel switches | Same protection and release. |
+| Cut while writing factory A, status `pending`, no completed installation | Keep A unlisted. A verified mirror from B can replace the partial copy, then staging can proceed. |
+| Clock steps backward or forward between OS installation and activation | Protect an unselected install. Accept selection in either clock direction. |
+| Clock steps backward or forward around kernel rollback on A or B | Allow both writers after healthy fallback. The saved OS identity still matches. |
+| Clock steps backward or forward across two kernel switches | Local activation does not create a waiting OS install. |
+| Same version reinstalled across either clock step | A different install time or count needs a new selection. |
+| Clock steps backward or forward around interrupted OS selection | Use the order and exact identity, even without an activation timestamp. |
+
+The factory tests start with factory A and one RAUC installation on B.
+Kernel staging still requires a known base identity on the running slot.
 
 An install by the dormant hawkBit updater or the manual `ceralive-update` script
 does not create CeraUI's `os-staged.json` receipt or enter its `os-staged` phase.
@@ -72,8 +91,7 @@ and `rauc status mark-active other` as selecting the other slot for the next boo
 [RAUC configuration](https://rauc.readthedocs.io/en/latest/reference.html#activate-installed),
 [RAUC activation](https://rauc.readthedocs.io/en/latest/using.html#manually-switch-to-a-different-slot).
 The helper parses RAUC's `--detailed --output-format=shell` key/value output
-without sourcing it; per-slot installation and activation timestamps establish
-whether an inactive rootfs has a newer staged installation. A shared activation
+without sourcing it. It does not order timestamps. A shared activation
 flock prevents two helper calls from racing. The marker directory is on `/data`
 so an armed installation survives an ordinary boot; the streaming sentinel and
 flock are on `/run` and do not.
@@ -250,11 +268,11 @@ its own GPT label. Cert-only installs do not retire rootfs overlays.
 
 ### RK3588 power cuts
 
-If power is lost at any point during an update, the device starts a complete slot
-and returns to the last confirmed one if the new one fails. A slot is never
-started while it is being written. A refused or cancelled update is not started
-by the scripts after a power cut, provided the storage keeps what it reports
-as flushed. This does not prevent a new arm request. CeraUI can automatically
+On RK3588 v2 media with an intact boot record and storage that honors completed
+flushes, the tested power cuts leave a complete slot to start. The destination
+is excluded while being written. A failed trial falls back while the confirmed
+slot has attempts left. The scripts do not restart a refused or cancelled
+update. This does not prevent a new arm request. CeraUI can automatically
 re-arm a cancelled kernel because it is still staged.
 
 Not promised: if faulty storage or a manual restore puts back an older valid
@@ -320,8 +338,9 @@ older arms after disarm and rollback, an older switch on a confirmed OS,
 interrupted OS selection, and inconsistent journal and quarantine recovery.
 The OS cases interrupt selection before RAUC saves status and follow both
 fallback and a healthy return to the original slot. The write-boundary search
-checks 119 modeled states across 20 cases for incomplete destinations,
-cancelled activations and refused kernel trials. It does not simulate hardware
+checks 119 original combinations across 20 cases, 125 including selection
+receipt changes, for incomplete destinations, cancelled activations and
+refused kernel trials. These are not separate reboot runs. It does not simulate hardware
 damage or every possible sequence of commands.
 The slot-sync and post-install
 tests cover overlay replacement and retirement. These host tests do not replace
