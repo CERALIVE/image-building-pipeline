@@ -3787,7 +3787,8 @@ The OTHER slot's device and name are resolved from `rauc status --detailed
 --output-format=json`, never a hardcoded PARTLABEL — RAUC's JSON shape nests
 each slot as `{"<name>":{"class",...,["bundle"],["installed"],["activated"],
 "status"}}`. A missing activation, an activation older than the install, or
-an outstanding activation marker prevents copying over a waiting OS update.
+an outstanding kernel marker prevents copying over a waiting update. Locked
+writers can retire a named OS marker once RAUC shows no waiting install.
 RAUC 1.15.2 also emits `slot_status.bundle` within each slot: the parser first
 isolates the `slots` array, enumerates only its immediate slot keys, and uses
 recursive balanced-object matching to retain complete slot objects at any depth.

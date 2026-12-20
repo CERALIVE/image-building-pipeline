@@ -65,6 +65,7 @@ stage_fixture_init() {
   fi
   export TEST_ATTEMPT=aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa
   mkdir -p "${FIXTURE}/package/DEBIAN" "${FIXTURE}/package/boot"
+  chmod 0755 "${FIXTURE}/package/DEBIAN" || return 1
   mkimage -A arm64 -O linux -T script -C none -n 'Kernel-stage fixture' \
     -d "${REPO}/mkosi/platform/boot/boot.scr.cmd" "${FIXTURE}/boot-v2.scr" >/dev/null || return 1
   sed '/^setenv cera_state_version /d' "${REPO}/mkosi/platform/boot/boot.scr.cmd" >"${FIXTURE}/boot-legacy.cmd"

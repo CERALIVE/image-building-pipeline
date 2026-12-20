@@ -39,7 +39,7 @@
 #      is in progress and must never race a local mirror).
 #   4. the OTHER (non-booted) rootfs-class slot is installed-but-not-activated
 #      (from `rauc status --detailed --output-format=json`: it has an
-#      `installed` timestamp but no `activated` one) — a genuine pending OTA is
+#      `installed` timestamp but no matching or newer `activated` one). A pending OTA is
 #      staged there and must never be silently overwritten by a mirror.
 #   5. rauc-hawkbit-updater.service is active (an automatic OTA install may be
 #      staging into the very slot this script is about to overwrite).
@@ -135,6 +135,7 @@ LOCK_DPKG_FRONTEND="${CERALIVE_DPKG_LOCK_FRONTEND:-/var/lib/dpkg/lock-frontend}"
 PARTLABEL_FAILURE="${CERALIVE_PARTLABEL_FAILURE:-/run/ceralive/partlabel-guard.failed}"
 DATA_ROOT="${CERALIVE_SLOT_SYNC_DATA_ROOT:-/data}"
 UPDATE_STATE_DIR="${CERALIVE_UPDATE_STATE_DIR:-${DATA_ROOT}/ceralive/update-state}"
+ARMED="${CERALIVE_ACTIVATION_STATE_DIR:-${UPDATE_STATE_DIR}}/activation-armed"
 HEALTHY_STATE_FILE="${CERALIVE_HEALTHY_STATE_FILE:-${UPDATE_STATE_DIR}/healthy-state.json}"
 SYNC_RECEIPT_FILE="${CERALIVE_SYNC_RECEIPT_FILE:-${UPDATE_STATE_DIR}/sync-receipt.json}"
 RAUC_DATA_DIR="${CERALIVE_RAUC_DATA_DIR:-${DATA_ROOT}/ceralive/rauc}"
@@ -395,19 +396,26 @@ gate_rauc_idle() {
 
 gate_other_slot_pending() {
   resolve_other_rootfs_slot || return 1
-  other_slot_clear
+  other_slot_clear || return 1
+  # Only locked writers retire an OS marker, after ruling out a waiting install.
+  [[ ! -e "$ARMED" ]] || { rm -f -- "$ARMED" && "${SYNC_BIN}" "${ARMED%/*}"; }
 }
 
 other_slot_clear() {
   local details="$OTHER_SLOT_OBJECT" installed activated
   REFUSE_REASON="other-slot-pending-activation"
-  [[ ! -e "$UPDATE_STATE_DIR/activation-armed" && ! -L "$UPDATE_STATE_DIR/activation-armed" ]] || return 1
+  local target=""
+  [[ ! -L "$ARMED" ]] || return 1
+  if [[ -e "$ARMED" ]]; then
+    [[ -f "$ARMED" ]] && kernel_read_document "$ARMED" target && [[ "$target" =~ ^\"[AB]\"[[:space:]]*$ ]] || return 1
+  fi
   if json_has_object "$details" slot_status; then
     ! json_has_object "${details%%\"slot_status\"*}" installed || return 1
     details="$(kernel_json_object "$details" slot_status)" || return 1
   fi
   if ! json_has_object "$details" installed; then
-    ! json_has_object "$details" activated
+    ! json_has_object "$details" activated &&
+      [[ -z "$target" || "${target%$'\n'}" == "\"$(json_field "$(booted_rootfs_slot_object)" bootname)\"" ]]
     return $?
   fi
   installed="$(kernel_json_object "$details" installed)" &&

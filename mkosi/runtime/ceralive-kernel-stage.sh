@@ -28,7 +28,6 @@ BOARD_BOOT="${CERALIVE_BOARD_BOOT:-/usr/lib/ceralive/board-boot.json}"
 STATE="${UPDATE_STATE_DIR}/kernel-state.json"
 # The write marker lives beside the journal: consumers parse kernel-state.json strictly.
 INTENT="${UPDATE_STATE_DIR}/kernel-stage-intent.json"
-ARMED="${CERALIVE_ACTIVATION_STATE_DIR:-${UPDATE_STATE_DIR}}/activation-armed"
 BOOT_STAGING="${CERALIVE_KERNEL_BOOT_STAGING:-/usr/lib/ceralive/ceralive-kernel-boot-staging}"
 BOOT_VERIFY="${CERALIVE_KERNEL_BOOT_VERIFY:-/usr/lib/ceralive/verify-boot-artifacts.sh}"
 CHROOT_BIN="${CHROOT_BIN:-chroot}"
@@ -323,7 +322,15 @@ recover_staging() {
     fi
   fi
   read_intent || [[ $? != 2 ]] || refuse_untrusted dirty journal
-  kernel_load_state "${UPDATE_STATE_DIR}" || refuse_untrusted "${overlay}" journal
+  if ! kernel_load_state "${UPDATE_STATE_DIR}"; then
+    # An interrupted writer with inconsistent entry times needs its original
+    # anchors preserved. A partial decode can veto recovery, never authorize it.
+    [[ "$KERNEL_STATE" != staging ]] || refuse_untrusted "$overlay" journal
+    [[ "$overlay" == absent || "$overlay" == confirmed || "$overlay" == invalid ]] &&
+      gate_healthy_state && [[ "$HEALTHY_SLOT" == "$BOOTED_NAME" ]] &&
+      ( KERNEL_TARGET=""; kernel_booted_identity "$BOOTED_NAME" "" ) &&
+      kernel_retire_inconsistent "$UPDATE_STATE_DIR" "$BOOTED_NAME" || refuse_untrusted "$overlay" journal
+  fi
   if [[ -z "${KERNEL_STATE}" ]]; then
     recover_without_journal "${overlay}"
     return
@@ -437,7 +444,7 @@ stage_main() {
   listing="$(dpkg-deb --fsys-tarfile "${DEB}" | tar -tf -)" || die invalid_deb
   count="$(printf '%s\n' "${listing}" | wc -l)"
   [[ -r "${CAPABILITIES}" ]] && grep -q '"kernel-apt-stage"' "${CAPABILITIES}" || die capability_missing
-  [[ ! -e "${ARMED}" ]] || die activation_armed
+  [[ ! -e "${ARMED}" || -s "${ARMED}" ]] || die activation_armed
   [[ "${RECOVERY}" != committed && "${RECOVERY}" != activation ]] || die kernel_staged_pending
   gate_partlabel_guard || die "${REFUSE_REASON}"
   gate_dpkg_audit || die "${REFUSE_REASON}"

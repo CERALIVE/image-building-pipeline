@@ -37,12 +37,18 @@ case "${KERNEL_STATE}" in
       [[ "${KERNEL_STATE}" == staged ]] || kernel_transition failed kernel_identity_mismatch ||
         die 'cannot settle damaged armed kernel overlay'
       die 'kernel overlay does not match staged attempt'
-    fi ;;
+    fi
+    kernel_reconcile_arm || die 'cannot settle older arm'
+    [[ "${KERNEL_STATE}" != failed ]] || die 'kernel was set aside'
+    [[ "$action" != --stop || "${KERNEL_STATE}" == armed ]] || exit 0 ;;
 esac
 
 if [[ "$action" == --disarm ]]; then
-  if [[ "${KERNEL_STATE}" == armed ]]; then
-    kernel_transition staged || die 'cannot disarm kernel state'
+  if [[ "${KERNEL_STATE}" == armed || "${KERNEL_STATE}" == staged ]]; then
+    kernel_pending_reason '"disarmed"' || die 'cannot persist disarm'
+    if [[ "${KERNEL_STATE}" == armed ]]; then
+      kernel_transition staged || die 'cannot disarm kernel state'
+    fi
   fi
   rm -f -- "$ARMED" || die 'cannot remove activation marker'
   log 'activation disarmed'
@@ -143,14 +149,25 @@ fi
 if [[ "$action" == --arm ]]; then
   install -d -m 0750 "$STATE_DIR" || die 'cannot create activation state directory'
   if [[ "${KERNEL_STATE}" == staged ]]; then
+    if [[ "$(kernel_json_member "${KERNEL_OVERLAY_RECORD}" reason)" == '"disarmed"' ]]; then
+      kernel_pending_reason null || die 'cannot rearm kernel'
+    fi
     kernel_transition armed || die 'cannot persist armed kernel state'
   fi
   umask 077
-  : >"$ARMED" || die 'cannot arm activation'
+  if (( kernel_pending )); then
+    : >"$ARMED" || die 'cannot arm activation'
+  else
+    kernel_slot_valid "${bootnames[$other_idx]}" &&
+      kernel_atomic_write "$ARMED" "\"${bootnames[$other_idx]}\"" || die 'cannot arm OS activation'
+  fi
   log "armed pending $other"
   exit 0
 fi
 [[ -f "$ARMED" || "${KERNEL_STATE}" == armed ]] || die 'activation is not armed'
+if (( ! kernel_pending )) && [[ -s "$ARMED" ]]; then
+  [[ "$(<"$ARMED")" == "\"${bootnames[$other_idx]}\"" ]] || die 'OS activation names another slot'
+fi
 [[ ! -e "$STREAMING" ]] || die 'streaming began during activation check'
 selector="${BOOT_STATE_BIN:-ceralive-boot-state}"
 if command -v "$selector" >/dev/null; then

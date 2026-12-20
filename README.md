@@ -1389,7 +1389,9 @@ use the same lock, so a healthcheck cannot mistake a live switch for a crash.
 Kernel writers check the running release and installed version when a confirmed
 overlay exists. They recheck the records before granting eligibility. Recovery
 from a trial cannot revoke the fallback. An interrupted switch can resume from
-`armed`; permission ends with the attempt. See [limits](docs/ota-activation.md#limits).
+`armed`; an older journal cannot override disarm, quarantine or a confirmed OS.
+Staging and mirroring retire a spent OS marker only after checking for a pending
+install. See [limits](docs/ota-activation.md#limits).
 Host crash-boundary tests cover these helpers; images that carry the stager and pin a
 CeraUI payload at or above the default minimum `2026.10.1` advertise `kernel-apt-stage`.
 Images that carry it (`2026.10.102`, then `2026.11.1`) are published to the beta channel only; no OS image is on stable. Kernels are published to the stable APT channel only: the kernel-only path was bench-drilled on both boards with `7.2.0-ceralive3` (2026-11-02, which reached only the beta APT) and `7.2.0-ceralive4` (2026-11-03), and `7.2.0-ceralive4` is on the stable APT.

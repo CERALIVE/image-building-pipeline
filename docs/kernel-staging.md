@@ -99,16 +99,19 @@ it refuses without revoking the fallback. Before a new write, both staging and
 slot-sync check the running release and installed version against any confirmed
 source overlay. Neither may overwrite an OS install newer than its activation.
 
-Before applying the table, recovery rejects forbidden control bytes (including
-NUL) in the journal, target overlay, quarantine or intent. It preserves the
-records and refuses with `kernel_identity_mismatch`, revoking OTHER when the
-records cannot vouch for it. Failed settlement read-back retains the intent.
+Forbidden control bytes (including NUL) never count as valid data. Only the
+verified-source case below can move an inconsistent journal or quarantine
+aside. Otherwise recovery keeps the evidence and refuses with
+`kernel_identity_mismatch`, revoking OTHER when the records cannot vouch for
+it. Failed settlement read-back retains the intent.
 
 | Journal | Marker / overlay / OTHER | Outcome |
 |---|---|---|
 | absent | no marker or `pristine`, overlay absent/confirmed | settled; a stale marker is dropped |
 | absent | `possible`, damaged marker, or overlay pending/invalid/damaged | OTHER unlisted (proven); overlay invalidated when the marker or overlay names a UUID attempt; settled |
-| unreadable | — | OTHER revoked unless a complete confirmed overlay and no `possible` marker vouch for it; refuse `kernel_identity_mismatch`, records kept |
+| `staging` with inconsistent entry times | any | refuse and preserve the original anchors |
+| other inconsistent journal or quarantine | no write intent, current healthy source, OTHER overlay absent, confirmed or invalid | keep the inconsistent bytes aside, reload remaining records and apply normal recovery |
+| unreadable | otherwise | OTHER revoked unless a complete confirmed overlay and no `possible` marker vouch for it; refuse `kernel_identity_mismatch`, records kept |
 | terminal | any | unlist an unproven OTHER before settling and dropping the marker |
 | `activating`/`activated` | confirmed or absent target overlay, target listed behind source | the old switch cannot describe this replacement; settle as interrupted without revoking it |
 | `staged`/`armed` | matching pending overlay | committed; settled |

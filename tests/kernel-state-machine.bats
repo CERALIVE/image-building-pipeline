@@ -70,7 +70,8 @@ case "$*" in
       echo "inner=$? mid=$(jq -r .state "$FIXTURE/state/kernel-state.json")" >"$FIXTURE/inner"
     fi
     printf 'mark-active B\n' >>"$FIXTURE/calls"
-    "$BOOT_STATE_BIN" set-primary B ;;
+    "$BOOT_STATE_BIN" set-primary B || exit
+    [[ "${CRASH_BOUNDARY:-}" != after-selection ]] || { kill -KILL "$PPID"; exit 99; } ;;
   'status mark-good')
     slot="$(sed -n 's/rauc.slot=//p' "$FIXTURE/cmdline")"
     printf 'mark-good %s\n' "$slot" >>"$FIXTURE/calls"
@@ -344,6 +345,8 @@ refused_switch_boots() {
     local WORK="$original/staging" REPO="$ROOT"
     PATH="${PATH#"$original/bin:"}"
     source "$ROOT/tests/lib/kernel-stage-fixture.sh"
+    # A private parent may already have created this directory as 0700.
+    install -d -m 0700 "$WORK/fixture/package/DEBIAN"
     stage_fixture_init
     stage_fixture_reset
     stage_run
@@ -1037,6 +1040,112 @@ handoff_row() {
 @test "handoff matrix: activate" { handoff_row activate; }
 @test "handoff matrix: confirm" { handoff_row confirm; }
 @test "handoff matrix: rollback-confirm" { handoff_row rollback-confirm; }
+
+older_arm() {
+  local journal="$FIXTURE/state/kernel-state.json"
+  "$BOOT_STATE_BIN" set-state B bad
+  bash "$ACTIVATE_SCRIPT" --arm
+  cp "$journal" "$FIXTURE/older"
+  if [[ "$1" == disarm ]]; then
+    bash "$ACTIVATE_SCRIPT" --disarm
+    assert_state staged
+  else
+    bash "$ACTIVATE_SCRIPT" --now
+    for _ in 1 2 3; do reboot_slot B; done
+    reboot_slot A
+    bash "$HEALTH_SCRIPT"
+    assert_state rolled_back
+    jq -e 'length==1' "$FIXTURE/state/kernel-quarantine.json"
+  fi
+  [ ! -e "$FIXTURE/state/activation-armed" ]
+  cp "$FIXTURE/older" "$journal"
+  : >"$FIXTURE/calls"
+  run bash "$ACTIVATE_SCRIPT"
+  echo "CELL shutdown/$1 order=$("$BOOT_STATE_BIN" get-order) calls=$(<"$FIXTURE/calls")"
+  [ ! -s "$FIXTURE/calls" ]
+  [ "$("$BOOT_STATE_BIN" get-order)" = A ]
+  reboot_slot A
+  bash "$HEALTH_SCRIPT"
+  if [[ "$1" == disarm ]]; then
+    assert_state staged
+    bash "$ACTIVATE_SCRIPT" --arm
+    bash "$ACTIVATE_SCRIPT" --now
+    reboot_slot B
+  else
+    assert_state failed
+    jq -e 'length==1' "$FIXTURE/state/kernel-quarantine.json"
+    [ "$("$BOOT_STATE_BIN" get-left B)" = 0 ]
+  fi
+}
+
+@test "handoff matrix: older arm after disarm" { older_arm disarm; }
+@test "handoff matrix: older arm after rollback" { older_arm rollback; }
+
+@test "handoff matrix: older activation cannot remove a confirmed OS" {
+  write_state activated '"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"'
+  mv "$FIXTURE/state/kernel-state.json" "$FIXTURE/older"
+  rm "$FIXTURE/state/slot-overlay-B.json"
+  "$BOOT_STATE_BIN" set-primary B
+  reboot_slot B
+  bash "$HEALTH_SCRIPT"
+  mv "$FIXTURE/older" "$FIXTURE/state/kernel-state.json"
+  reboot_slot B
+  run bash "$HEALTH_SCRIPT"
+  echo "CELL OS/older rc=$status order=$("$BOOT_STATE_BIN" get-order)"
+  [ "$status" = 0 ]
+  assert_state failed
+  [ "$("$BOOT_STATE_BIN" get-left B)" = 3 ]
+  reboot_slot B
+}
+
+@test "handoff matrix: interrupted OS selection permits mirror and staging" {
+  rm "$FIXTURE/state/"{kernel-state,slot-overlay-B}.json
+  sed -i "s/INSTALLED_TIMESTAMP_2='2026-10/INSTALLED_TIMESTAMP_2='2026-11/" "$RAUC_BIN"
+  "$BOOT_STATE_BIN" set-state B bad
+  bash "$ACTIVATE_SCRIPT" --arm
+  run env CRASH_BOUNDARY=after-selection bash "$ACTIVATE_SCRIPT" --now
+  [ "$status" = 137 ]
+  reboot_slot B
+  bash "$HEALTH_SCRIPT"
+  local original="$FIXTURE" WORK="$FIXTURE/next" REPO="$ROOT" mirror=0 stage=0
+  PATH="${PATH#"$original/bin:"}"
+  source "$ROOT/tests/lib/kernel-stage-fixture.sh"
+  stage_fixture_init
+  stage_fixture_reset
+  stage_fixture_boot_b
+  rm "$FIXTURE/state/slot-overlay-A.json"
+  export CERALIVE_ACTIVATION_STATE_DIR="$FIXTURE/state"
+  if [[ -e "$original/state/activation-armed" ]]; then cp "$original/state/activation-armed" "$FIXTURE/state/"; fi
+  cp "$original/boot-state" "$CERALIVE_BOOT_STATE_FILE"
+  stage_recover
+  RSYNC_BIN=/usr/bin/rsync bash "$CERALIVE_SLOT_SYNC_LIB" run || mirror=$?
+  if [[ -e "$original/state/activation-armed" ]]; then cp "$original/state/activation-armed" "$FIXTURE/state/"; fi
+  stage_run || stage=$?
+  echo "CELL OS/interrupted mirror=$mirror stage=$stage"
+  [ "$mirror/$stage" = 0/0 ]
+  assert_state staged
+  [ "$(real_selector get-order)" = B ]
+}
+
+inconsistent_record() {
+  local WORK="$FIXTURE/recovery" REPO="$ROOT" rc=0
+  PATH="${PATH#"$FIXTURE/bin:"}"
+  source "$ROOT/tests/lib/kernel-stage-fixture.sh"
+  stage_fixture_init
+  stage_fixture_reset
+  printf '{' >"$FIXTURE/state/$1.json"
+  stage_recover || rc=$?
+  echo "CELL recover/$1 rc=$rc order=$(real_selector get-order)"
+  [ "$rc" = 0 ]
+  [ "$(real_selector get-order)" = 'A B' ]
+  [ "$(<"$FIXTURE/state/$1.json.inconsistent")" = '{' ]
+  RSYNC_BIN=/usr/bin/rsync bash "$CERALIVE_SLOT_SYNC_LIB" run
+  stage_run
+  assert_state staged
+}
+
+@test "handoff matrix: inconsistent journal on a healthy source" { inconsistent_record kernel-state; }
+@test "handoff matrix: inconsistent quarantine on a healthy source" { inconsistent_record kernel-quarantine; }
 
 reboot_slot() {
   local pick

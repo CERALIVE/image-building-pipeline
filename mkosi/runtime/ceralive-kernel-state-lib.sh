@@ -323,6 +323,27 @@ kernel_overlay_bound() {
      "$(kernel_json_string "${KERNEL_OVERLAY_KERNEL}" deb_sha256)" == "${KERNEL_SHA}" ]]
 }
 
+# Disarm survives an older journal. Keep the pending identity for explicit rearm.
+kernel_pending_reason() {
+  local file="${KERNEL_STATE_FILE%/*}/slot-overlay-${KERNEL_TARGET}.json" record
+  record="$(kernel_json_edit "${file}" "${KERNEL_OVERLAY_RECORD}" "${kernel_overlay_keys}" reason "$1")" &&
+    kernel_atomic_write "${file}" "${record}"
+}
+
+kernel_quarantine_entry() {
+  printf '{"package":"%s","version":"%s","deb_sha256":"%s"}' "${KERNEL_PACKAGE}" "${KERNEL_VERSION}" "${KERNEL_SHA}"
+}
+
+# Called under the activation lock with a matching pending overlay.
+kernel_reconcile_arm() {
+  [[ "${KERNEL_STATE}" == armed ]] || return 0
+  if [[ "${KERNEL_QUARANTINE}" == *"$(kernel_quarantine_entry)"* ]]; then
+    kernel_transition failed kernel_boot_failed
+  elif [[ "$(kernel_json_member "${KERNEL_OVERLAY_RECORD}" reason)" == '"disarmed"' ]]; then
+    kernel_transition staged && rm -f -- "${KERNEL_STATE_FILE%/*}/activation-armed"
+  fi
+}
+
 # Each quarantine entry is flat and its three values cannot contain braces.
 # Consume the entire validated array, never strip whitespace from string values.
 kernel_load_quarantine() {
@@ -346,6 +367,23 @@ kernel_load_quarantine() {
   done
 }
 
+# Only a verified source may retire an inconsistent record. Keep its bytes for
+# inspection, never read the saved copy as authority, and never grant a trial.
+kernel_retire_inconsistent() {
+  local dir="$1" file="$1/kernel-state.json"
+  [[ ! -e "$dir/kernel-stage-intent.json" && ! -L "$dir/kernel-stage-intent.json" ]] || return 1
+  if ! kernel_load_quarantine "$dir/kernel-quarantine.json"; then
+    file="$dir/kernel-quarantine.json"
+  fi
+  [[ -f "$file" && ! -L "$file" ]] && cat "$file" >/dev/null &&
+    mv -T --backup=numbered -- "$file" "$file.inconsistent" &&
+    "${SYNC_BIN:-sync}" "$dir" && kernel_load_state "$dir" || return 1
+  case "$KERNEL_STATE" in
+    rolled_back) kernel_reconcile_terminal "$2" ;;
+    staging|staged|armed|activating|activated) kernel_transition failed kernel_interrupted ;;
+  esac
+}
+
 kernel_reconcile_terminal() {
   local dir file record entry
   dir="$(dirname "${KERNEL_STATE_FILE}")"
@@ -362,7 +400,7 @@ kernel_reconcile_terminal() {
     rolled_back)
       file="${dir}/kernel-quarantine.json"
       kernel_load_quarantine "${file}" || return 1
-      entry="$(printf '{"package":"%s","version":"%s","deb_sha256":"%s"}' "${KERNEL_PACKAGE}" "${KERNEL_VERSION}" "${KERNEL_SHA}")"
+      entry="$(kernel_quarantine_entry)"
       [[ "${KERNEL_QUARANTINE}" != *"${entry}"* ]] || return 0
       kernel_atomic_write "${file}" "[${KERNEL_QUARANTINE}${KERNEL_QUARANTINE:+,}${entry}]" ;;
   esac
@@ -469,6 +507,7 @@ kernel_reconcile_boot() {
         if [[ "${KERNEL_STATE}" == staged ]]; then [[ "${order}" == "${slot}" ]]; else kernel_transition failed kernel_identity_mismatch; fi
         return $?
       fi
+      kernel_reconcile_arm || return 1
       if [[ "${KERNEL_STATE}" == activating && " ${order} " != *" ${other} "* && -e "${KERNEL_STATE_FILE%/*}/activation-armed" ]]; then
         # Interrupted before the switch: the permission is still unspent.
         kernel_transition armed

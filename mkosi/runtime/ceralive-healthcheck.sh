@@ -281,7 +281,8 @@ healthy_state_matches_root() {
   build_id="$(current_build_id)" || return 1
   status_sha="$(sha256sum "${DPKG_STATUS_FILE}" | cut -d' ' -f1)" || return 1
   [[ "${health[build_id]}" == "${build_id}" && "${health[dpkg_status_sha256]}" == "${status_sha}" ]] &&
-    [[ "${1:-}" != boot || ( "${health[slot]}" == "$(boot_slot)" && "${health[boot_id]}" == "${BOOT_ID}" ) ]]
+    [[ -z "${1:-}" || "${health[slot]}" == "$(boot_slot)" ]] &&
+    [[ "${1:-}" != boot || "${health[boot_id]}" == "${BOOT_ID}" ]]
 }
 
 healthy_state_matches_boot() {
@@ -290,9 +291,23 @@ healthy_state_matches_boot() {
 
 # An unreadable journal authorizes no trial, but it cannot strand the confirmed root.
 load_kernel_state() {
-  kernel_load_state "$1" && return 0
+  local overlay="$1/slot-overlay-$2.json"
+  if kernel_load_state "$1"; then
+    # A full OS has no overlay. Only its own receipt can settle an older trial.
+    if [[ "${3:-}" == recover && "${KERNEL_TARGET}" == "$2" && "${KERNEL_STATE}" =~ ^(staging|staged|armed|activating|activated)$ &&
+          ! -e "$overlay" && ! -L "$overlay" ]] && healthy_state_matches_root slot; then
+      kernel_transition failed kernel_interrupted || return 1
+    fi
+    return 0
+  fi
   KERNEL_STATE="" KERNEL_RECORD="" KERNEL_TARGET="" KERNEL_ATTEMPT=""
-  kernel_admit_booted "$2" "${BOOT_ID}" && healthy_state_matches_root
+  kernel_admit_booted "$2" "${BOOT_ID}" && healthy_state_matches_root || return 1
+  # On the first pass only, let a known source recover even with a pending
+  # target. A change during the unlocked probes must still fail comparison.
+  if [[ "${3:-}" == recover ]] && healthy_state_matches_root slot; then
+    ( kernel_retire_inconsistent "$1" "$2" ) && kernel_load_state "$1"
+  fi
+  return 0
 }
 
 load_conf() {
@@ -510,7 +525,7 @@ main() {
   kernel_lock_activation 0 || { fail 'activation lock unavailable; slot left unconfirmed'; exit 1; }
   local kernel_slot
   kernel_slot="$(boot_slot)" || { fail 'cannot establish slot, image build or dpkg status digest'; exit 1; }
-  load_kernel_state "${state_dir}" "${kernel_slot}" || { fail 'invalid kernel state'; exit 1; }
+  load_kernel_state "${state_dir}" "${kernel_slot}" recover || { fail 'invalid kernel state'; exit 1; }
   kernel_reconcile_boot "${kernel_slot}" "${BOOT_ID}" || {
     fail 'kernel identity or reconciliation failed; slot left unconfirmed'
     exit 1
