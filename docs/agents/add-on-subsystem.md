@@ -670,27 +670,21 @@ never survives into a shared layer.
 `ceralive-provision.service` brings up a self-hosted WPA2 setup hotspot AND a
 captive portal so a headless, never-configured device can be handed WiFi
 credentials with no screen or keyboard. Standalone artifacts under
-`mkosi/runtime/` (`ceralive-provision.{sh,service}` plus the captive portal
-`ceralive-portal.{sh,socket,@.service}`), installed by
-`postinst-lib.sh::setup_provisioning` — NOT inlined in `mkosi.postinst.chroot`
-(drift-gate 950-line ceiling; `setup_provisioning` is in the gate's
-`CONSOLIDATED_FUNCS`). Full end-to-end flow:
+`mkosi/runtime/` include `ceralive-provision.{sh,service}`, the on-demand
+`ceralive-provision-connect.service` and `ceralive-portal.{sh,socket,@.service}`.
+`setup_provisioning` in `mkosi/customize/postinst.d/networking.sh` installs them.
+Only the provisioning unit is enabled. Full flow:
 [`docs/wifi-provisioning.md`](../wifi-provisioning.md).
 
 The portal mark is vendored under `mkosi/runtime/brand/`, pinned by `brand-assets.lock.json` and covered by `BRAND-ASSETS-NOTICE.md`; missing, unreadable or oversized artwork is logged and omitted without interrupting setup.
 
-- **Trigger** (runtime decision, not a static unit Condition): the AP starts if
-  no saved profile blocks setup and no connectivity appears within the
-  **60-90s boot grace window** (default 75s). NM `full`/`limited`/`portal`, or a
-  default route, suppresses it. A `/data/ceralive/provision/force-portal` flag
-  (factory-reset hook) re-triggers it even when profiles exist.
-- **EC4 (OTA-safe):** a RAUC update that preserves `/data` keeps the WiFi profiles.
-  A saved profile normally suppresses setup. The narrow exception is a confirmed
-  absent `wlan0` pin on a WPA3-Personal station profile with no other saved profile
-  or uplink blocking setup. The saved WPA3 profile is not changed.
-- **Conflict safety:** automatic setup and failed-join retry defer to a working
-  uplink. Force can bypass the boot trigger, but no AP activation bypasses the
-  selector's PHY occupancy check.
+- **Trigger:** allow 75 seconds of polling for connectivity unless forced or
+  retrying a failed join. A saved Wi-Fi network generally suppresses setup,
+  even out of range. An SAE station pinned to a confirmed absent `wlan0` is
+  exempt. A failed final check or unavailable radio fails start. Systemd
+  retries with delays from 5 seconds to 5 minutes.
+- **Conflict safety:** force can override an uplink but never PHY occupancy.
+  An automatic attempt checks default routes again after AP activation.
 - **AP mode:** NetworkManager-native (`802-11-wireless.mode ap` + `ipv4.method
   shared`) — no extra packages (NM drives wpa_supplicant + its internal dnsmasq;
   `network-manager`/`dnsmasq`/`wpasupplicant` already ship). Both RK3588 boards
@@ -731,34 +725,21 @@ The portal mark is vendored under `mkosi/runtime/brand/`, pinned by `brand-asset
   `address=/#/192.168.42.1` drop-in in `dnsmasq-shared.d` wildcard-captures DNS so any
   hostname pops the operator's captive-portal sign-in. The form's SSID list is the
   pre-AP scan cache (a single radio can't scan in AP mode) plus free-text entry.
-- **Credential handoff:** the POST adds a fresh in-memory NM profile and passes its
-  UUID to the detached worker. Existing profiles with the same display name are
-  untouched. The worker joins on the selected radio under the existing timeouts and
-  saves the unpinned profile on success. On failure it removes only the submission,
-  shows the retry banner, and prefers an eligible alternate PHY. If no safe radio
-  remains, it clears the portal resources and requests CeraUI startup.
-- **Port-80 coexistence:** the portal owns `192.168.42.1:80` only during provisioning;
-  CeraUI's backend (binds `[80, 8080, 81]`, tries 80 first) is stopped for the window
-  and restarted on teardown so it re-binds 80 on the new uplink IP. The Task-15 nginx
-  TLS front on **443** is unaffected (its `127.0.0.1:80` upstream is just briefly down
-  while there is no uplink — and thus no 443 client).
-- **Teardown — MAC6 end-state (all four, sandbox-verified):** (a) AP profile deleted;
-  (b) device joined the target network; (c) portal unreachable (`ceralive-portal.socket`
-  stopped, port 80 freed); (d) CeraUI reachable on the new IP (`ceralive.service`
-  restarted). A successful `connect` runs the teardown **keeping** the freshly-joined
-  client link; the out-of-band `ceralive-provision teardown` verb (or a
-  `/data/ceralive/provision/teardown-requested` flag) also releases the marker's radio
-  and clears the boot-local portal-active marker and the force flag. The unit's `service-stop` retains the AP profile
-  and flags in both paths. Only manager output `stopping` selects shutdown,
-  regardless of exit status. It requests both portal stops without waiting for
-  the jobs and does not request a CeraUI start. Otherwise it waits for the portal
-  stop commands to return before attempting the remaining cleanup and requesting
-  CeraUI start. These are requests, not proof of completion; cleanup or a CeraUI
-  restoration that cannot be confirmed is finished by `ceralive-provision-settle.service`
-  (started on failure, restarted until setup is either serving or gone with CeraUI back).
-  `tests/provision-portal.test.sh` checks the staged systemd fixture, manual
-  cleanup and cleanup after a rejected shutdown request. See
-  [verification scope](../wifi-provisioning.md#verification) for its limits.
+- **Join:** the form publishes the temporary profile UUID and AP UUID in
+  `/run/ceralive/provision/submission`. A fixed unit drains the page and joins
+  on the selected radio. Only a verified connection is saved, without an
+  interface pin. Its post-stop hook requests a fresh setup decision. On failure
+  the first working radio can be the original one. Only `force-portal` persists
+  as setup control. The session and AP are boot-local.
+- **Close:** systemd stops the listener. Both provisioning stop hooks queue page
+  and handler stops, remove the binding and DNS capture, delete the owned AP by
+  UUID and request CeraUI unless the manager reports `stopping`. A queued job
+  does not prove HTTP readiness. Port conflicts can prevent startup and cause
+  502 responses on 443. If the hotspot refuses to switch off, CeraUI is restored
+  anyway and is reachable on the hotspot until reboot.
+- **Operator controls:** `ceralive-provision stop` delegates to the unit and
+  preserves force. `teardown` clears force before delegating. Both check the
+  marker is gone. See [verification scope](../wifi-provisioning.md#verification).
 
 **CeraUI TLS front — nginx on 443 (Task 15, SC3)** [EXISTS]
 

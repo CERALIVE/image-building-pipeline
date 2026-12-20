@@ -74,7 +74,7 @@ alongside system Docker. Workstations use prebuilt builder images.
   `ceralive3.local`, ... allocation with no random or hyphenated fallback
 - **Wi-Fi setup AP**: NetworkManager-native portal AP and teardown passed on both
   RK3588 boards (Todo 48, 2026-09-25). Future images omit unused `hostapd`;
-  client credential handoff remains a separate hardware-validation gap (see
+  systemd retries and client handoff still need hardware validation (see
   [`docs/wifi-provisioning.md`](docs/wifi-provisioning.md)).
 - **Device support**: Automatic USB audio/video device detection and access
 - **Modem support**: M.2 and USB 4G/5G modems

@@ -108,32 +108,31 @@ is reachable:
 | `ceralive-hostname.service` | Establishes one exact Avahi-owned identity: `ceralive.local`, then `ceralive2.local`, `ceralive3.local`, ... | `mkosi/customize/postinst-lib.sh` |
 | `ceralive-ssh-firstboot.service` | Regenerates per-device SSH host keys, disables root password login, arms forced password change | `mkosi/runtime/ceralive-ssh-firstboot.sh` |
 | `ceralive-tls-firstboot.service` | Keeps a per-device self-signed TLS cert aligned with the committed hostname | `mkosi/runtime/ceralive-tls-firstboot.sh` |
-| `ceralive-provision.service` | Evaluates whether to start the WiFi provisioning portal | `mkosi/runtime/ceralive-provision.sh` |
+| `ceralive-provision.service` | Opens and closes setup and retries failed starts | `mkosi/runtime/ceralive-provision.sh` |
+| `ceralive-provision-connect.service` | Tries the submitted network on demand | `mkosi/runtime/ceralive-provision.sh` |
 | `ceralive.service` | Starts the CeraUI backend (binds port 80) | CeraUI `.deb` |
 | `nginx.service` | Starts the TLS front (binds port 443) | `mkosi/runtime/ceralive-tls.nginx.conf` |
 
-**Timing:** the provisioning service waits up to 75 seconds for any network
-connectivity before deciding whether to start the WiFi portal
-(`ceralive-provision.sh` line 146: `GRACE_SECONDS=75`). On a device with no
-stored WiFi profile and no wired uplink, expect roughly 75-90 seconds before
-the setup hotspot appears.
+**Timing:** Allow about 75 seconds for an uplink on an offline first boot,
+plus the time for network checks and hotspot activation. Forced setup and
+retries after a failed join skip the wait.
 
 ---
 
 ## 3. WiFi provisioning portal
 
-This section applies to a device with **no stored WiFi credentials and no
-wired/modem uplink**. If the device already has a wired connection or a stored
-WiFi profile (e.g. after an OTA update), the portal does not start — skip to
-[§4](#4-finding-the-device-on-your-network).
+Use this when the device has no saved Wi-Fi or working uplink. Either normally
+skips setup. Forced setup overrides both. A saved WPA3 profile pinned to a
+confirmed missing `wlan0` does not by itself prevent setup. For a connected
+device, skip to [§4](#4-finding-the-device-on-your-network).
 
 ### 3.1 Connect to the setup hotspot
 
-At cold start, setup tries to activate the first eligible Wi-Fi radio. If
-activation or the portal listener fails, it does not try a second radio on that
-boot. Try booting with just the intended Wi-Fi adapter, or connect Ethernet
-and configure Wi-Fi in CeraUI. This is separate from recovery after submitting
-credentials, which can retry on another eligible radio.
+Setup uses the first eligible radio that works. If activation or binding
+fails and cleanup succeeds, it can try the next adapter. If none works,
+plug in a supported adapter. The service retries with delays starting at
+5 seconds and increasing to 5 minutes. You can also connect Ethernet before
+setup starts and use CeraUI.
 
 The device broadcasts a WPA2 hotspot:
 
@@ -143,8 +142,7 @@ The device broadcasts a WPA2 hotspot:
 | Passphrase | `ceralive-setup` |
 | Gateway / portal address | `192.168.42.1` |
 
-Source: `ceralive-provision.sh` lines 138, 155-160 (`AP_PASSPHRASE`,
-`ap_ssid()`).
+Source: `ceralive-provision.sh` (`AP_PASSPHRASE`, `ap_ssid()`).
 
 Connect your phone or laptop to this network. Most operating systems detect the
 captive portal automatically and open a sign-in page. If yours does not, open a
@@ -167,31 +165,22 @@ Source: `ceralive-portal.sh` `handle_post()` (validation and profile write via
 
 ### 3.3 What happens next
 
-After you submit, the portal page says "Connecting…". The device then:
+If the form reports an error, check the details and submit again. “Connecting”
+means the device accepted the request, not that it joined. The device stops
+the page, switches the selected radio to client mode and checks the connection
+before saving it. On success it requests CeraUI on the new network.
 
-1. Answers your browser with the connecting page.
-2. Drops the setup hotspot (the `CeraLive-Setup-*` network disappears from
-   your WiFi list).
-3. Switches the Wi-Fi radio to client mode and joins your network.
-4. Restarts CeraUI so it re-binds port 80 on the new IP.
+If setup returns, reconnect to `CeraLive-Setup-*` and try again. A wrong
+password, timeout or interrupted join can all bring the page back. The first
+radio that works may be the same one as before.
 
-Source: `ceralive-provision.sh` `connect_target()` and `close_setup()`.
-
-**If the hotspot reappears**, the password was wrong or the join timed out. The
-device deletes the bad profile, shows an error banner on the portal page, and
-re-arms the hotspot so you can retry. Reconnect to `CeraLive-Setup-*` and try
-again.
-
-Source: `ceralive-provision.sh` lines 379-385 (failure path).
+Source: `ceralive-provision.sh` (`connect_target`, `finish_submission`, `service_stop`).
 
 ### 3.4 OTA updates preserve your credentials
 
-WiFi credentials are stored in NetworkManager's `/data`-backed profile store.
-A RAUC A/B update preserves `/data`, so the portal does not start after an
-update — the device rejoins your network automatically.
-
-Source: `ceralive-provision.sh` lines 196-200 (`stored_wifi_profile_count`,
-EC4 comment).
+NetworkManager stores saved networks on `/data`. A RAUC A/B update preserves
+them. Even an out-of-range network or one with automatic connection disabled
+normally prevents setup. A saved profile does not guarantee a connection.
 
 ---
 
@@ -329,8 +318,7 @@ CeraUI is the on-device control plane. It is reachable on two ports:
 Both ports are real, supported entry points. There is no redirect from 80 to
 443.
 
-Source: `ceralive-tls.nginx.conf` lines 21-22 (`listen 443 ssl`; no `listen
-80`); `ceralive-provision.sh` header §PORT 80 HANDOFF.
+Source: `ceralive-tls.nginx.conf` and `ceralive-provision.sh` (`start_portal_socket`).
 
 ### 6.1 The self-signed certificate warning
 
@@ -417,13 +405,14 @@ repository.
 
 ### Setup hotspot does not appear
 
-The portal only starts when there are no stored WiFi profiles on `/data` AND no
-connectivity appears within 75 seconds. Check:
+Check `systemctl status ceralive-provision.service` for an opening retry.
+If the page was already open when an adapter disappeared, restart the unit
+or reboot after reconnecting the adapter. Also check:
 
 - Is a wired cable plugged in? The device may have found connectivity via
   Ethernet and skipped the portal.
-- Did a previous provisioning attempt leave a stored profile? Check on the
-  device console: `nmcli connection show`.
+- Is there a saved profile, even out of range? Inspect `nmcli -f TYPE,FILENAME connection show`.
+  Temporary profiles under `/run` do not count.
 - To force the portal regardless: create the file
   `/data/ceralive/provision/force-portal` and reboot.
 
@@ -431,10 +420,9 @@ Source: `ceralive-provision.sh` `should_start_portal()`.
 
 ### Device does not appear on the network after provisioning
 
-After the hotspot disappears, wait 10-15 seconds for the device to join your
-network and for CeraUI to restart. Then try the selected hostname shown by the
-device, starting with `ping ceralive.local`; if another device already had that
-name, try `ceralive2.local`, `ceralive3.local`, and so on.
+The join unit can take up to 120 seconds. If setup comes back, reconnect
+and retry. Otherwise look for the selected name shown by the device, starting
+with `ceralive.local`, then `ceralive2.local`, `ceralive3.local`, and so on.
 
 If it still does not appear, check the journal on the device console:
 
@@ -444,13 +432,13 @@ journalctl -t ceralive-provision -t ceralive-portal -n 50
 
 ### CeraUI is unreachable on port 80
 
-During WiFi provisioning, `ceralive.service` is stopped so the portal can use
-port 80. It restarts automatically when provisioning completes. If provisioning
-failed partway through, restart it manually:
+Setup takes port 80 from CeraUI. Plugging in Ethernet while the page is open
+does not give it back. Finish setup or use `ceralive-provision stop` from the
+console. Check `systemctl status ceralive.service` and try the page again.
+Use `systemctl restart ceralive-provision.service` for a new setup decision.
 
-```bash
-systemctl start ceralive.service
-```
+If the hotspot refuses to switch off, CeraUI is restored anyway and is reachable
+on the hotspot until reboot. Reboot and confirm the hotspot is gone.
 
 ### nginx / HTTPS not working
 
