@@ -266,7 +266,7 @@ check_pending_portal_jobs() {
 }
 
 check_provision_stop() {
-  local unit_dump exec_start exec_stop stop_verb system_state
+  local unit_dump exec_start exec_stop stop_verb system_state manual_jobs
   echo "== Scenario I: shutdown and manual stop =="
   reset_state
   seed_stop_cleanup
@@ -313,8 +313,11 @@ check_provision_stop() {
   seed_stop_cleanup
   STUB_SYSTEM_STATE=running bash "${PROVISION}" "${stop_verb}" >/dev/null 2>&1 &&
     called 'job async restart ceralive.service' && pass "manual unit stop queues CeraUI start" || fail "manual unit stop queues CeraUI start"
-  both_async_portal_stops_requested && manual_cleanup_precedes_start &&
-    pass "manual unit stop requests both portal stops before CeraUI start" || fail "manual unit stop requests both portal stops before CeraUI start"
+  # Stop accepting connections before enumerating the handlers to drain.
+  manual_jobs="$(grep '^job ' "${CALL_LOG}")"
+  [[ "${manual_jobs}" == $'job async stop ceralive-portal.socket\njob async stop ceralive-portal@*.service\njob async restart ceralive.service' ]] &&
+    pass "manual unit stop requests socket stop, handler stop, then CeraUI restart" ||
+    fail "manual unit stop requests socket stop, handler stop, then CeraUI restart"
   check_stop_dns "manual unit stop"
   [ ! -e "${DROPIN}" ] && pass "manual unit stop removes the socket binding" || fail "manual unit stop removes the socket binding"
   manual_cleanup_precedes_start &&
