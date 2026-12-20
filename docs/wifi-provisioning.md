@@ -238,20 +238,21 @@ running.
   refuses credentials once it exists. Each revocation carries a fresh token. An
   actor that began earlier (a start, a join that is just finishing) replaces only
   the revocation it last saw, so a later stop or shutdown always stands.
-- After the final save, even if the reply is lost or times out, the worker
-  checks NetworkManager and the stored profile within its time limit.
-  `/etc/NetworkManager/system-connections` must be the bind mount backed by
-  `/data/nm/system-connections`. The profile must be a root-owned regular
-  file with mode `0600`, not a symlink, with exactly one `uuid` entry matching
-  the submission. NetworkManager supplies the effective UUID, network name
-  and autoconnect setting. The worker requires the submitted UUID and name
-  and enabled autoconnect, without reinterpreting keyfile aliases or defaults.
-  The same radio must still be connected through that UUID with verified connectivity.
-  Otherwise the usual failure path keeps `force-portal` armed if it was set.
+- If the final save returns an error or times out, the worker reads the profile
+  back once within its remaining time limit. NetworkManager must report the
+  submitted UUID and network name with autoconnect enabled. The worker also
+  verifies that the same radio still uses that UUID and has connectivity.
+  Otherwise the failure path keeps `force-portal` armed if it was set.
+  This readback confirms live NetworkManager state. It does not prove the
+  profile will survive a reboot. If it does not survive and there is no other
+  saved network or working uplink, automatic setup reopens on the next boot
+  after the normal grace period, provided an eligible radio is available.
 - A teardown (the verb, a verified join, or another uplink taking over) also
   writes `teardown-requested` on `/data`. It stays owed until the teardown
-  completes. A stop or shutdown recorded meanwhile keeps its own behavior (the
-  AP profile and force flag stay) and leaves the teardown for the next start.
+  completes. Before clearing `force-portal` and `teardown-requested`, cleanup
+  checks the original revocation token under the intent lock. A newer stop or
+  shutdown, even during the final CeraUI status check, leaves both flags intact
+  for the next start. A stop cannot restore an AP profile already deleted.
   A start finishes owed teardown first, even one left from before a reboot,
   then decides on setup as any start does, so an offline device still gets
   its hotspot. If that cleanup fails, the start closes the owned session once
@@ -400,7 +401,7 @@ reject the retired page colors, and prove the form still serves without artwork.
 the lock, notice and installer wiring, including tamper, orphan and missing-notice
 non-vacuity probes.
 
-The recovery fixture checks saved profile bytes, active radio, socket and CeraUI
+The recovery fixture checks simulated NetworkManager state, active radio, socket and CeraUI
 state through isolated files. It covers alternate activation and bind failures,
 incomplete cleanup, deadline exhaustion, unrelated versus AP-only connectivity,
 unknown admission with and without a serving portal, wrong-radio join, and actual

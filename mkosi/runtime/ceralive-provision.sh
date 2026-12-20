@@ -122,8 +122,6 @@ PORTAL_SERVICE_GLOB="${CERALIVE_PORTAL_SERVICE_GLOB:-ceralive-portal@*.service}"
 # factory-reset re-trigger flag persists across updates. The portal-active marker names
 # a live radio, so it is boot-local under /run.
 STATE_DIR="${CERALIVE_PROVISION_STATE_DIR:-/data/ceralive/provision}"
-NM_CONNECTIONS="${CERALIVE_NM_CONNECTIONS:-/etc/NetworkManager/system-connections}"
-NM_PERSISTENT="${CERALIVE_NM_PERSISTENT:-/data/nm/system-connections}"
 AP_RECEIPT="${STATE_DIR}/setup-ap-uuid"
 FORCE_FLAG="${CERALIVE_PROVISION_FORCE_FLAG:-${STATE_DIR}/force-portal}"          # factory-reset re-trigger
 ACTIVE_FLAG="${CERALIVE_PROVISION_ACTIVE_FLAG:-/run/ceralive/provision/portal-active}"  # set while AP is up; read by the portal and hostname
@@ -679,6 +677,15 @@ delete_ap() {
     uuid_absent "$1" "${inventory}"
 }
 
+# Run under with_intent. A newer request owns the flags even when it arrived
+# during the last CeraUI check. Return 2 for that handoff, not a cleanup error.
+clear_teardown_state() {
+  local current=''
+  if [[ -e "${REVOKED}" ]]; then current="$(<"${REVOKED}")" || return 1; fi
+  [[ "${current}" == "$1" ]] || return 2
+  rm -f -- "${ACTIVE_FLAG}" "${AP_RECEIPT}" "${PENDING}" "${FORCE_FLAG}" "${TEARDOWN_FLAG}" "${ERROR_MARKER}"
+}
+
 # The one closing routine. Its steps are idempotent and ordered so a hotspot is
 # never left without its page: the AP goes first (while that is unconfirmed the
 # pair stays intact), then the listener, residue and CeraUI. Ownership records
@@ -721,8 +728,11 @@ close_setup() {
     retry) rm -f -- "${AP_RECEIPT}" ;;
     recover) rm -f -- "${ACTIVE_FLAG}" "${AP_RECEIPT}" "${PENDING}" ;;
     teardown)
-      rm -f -- "${ACTIVE_FLAG}" "${AP_RECEIPT}" "${PENDING}" "${FORCE_FLAG}" "${TEARDOWN_FLAG}" "${ERROR_MARKER}" &&
-        log "provisioning mode cleared; CeraUI restoration requested" ;;
+      if with_intent clear_teardown_state "$2"; then
+        log "provisioning mode cleared; CeraUI restoration requested"
+      else
+        [[ "$?" == 2 ]]
+      fi ;;
     *) rm -f -- "${PENDING}" ;;
   esac
 }
@@ -759,8 +769,11 @@ sweep_handoffs() (
 # pending transition has lost its process. Unlike ExecStop this may wait, so it
 # finishes a manual stop in blocking mode.
 settle_session() {
-  local pending='' rc=0 mode owed_teardown=''
-  mode="$(revoked_mode)"
+  local pending='' rc=0 mode owed_teardown='' intent=''
+  # Derive the mode and the final comparison from the same atomic record.
+  if [[ -e "${REVOKED}" ]]; then intent="$(<"${REVOKED}")" || return 1; fi
+  mode="${intent%%$'\n'*}"
+  mode="${mode:-recover}"
   if [[ -e "${TEARDOWN_FLAG}" && "${mode}" == @(recover|teardown) ]]; then mode=teardown owed_teardown=1; fi
   if [[ "${mode}" == unit-stop ]]; then mode=stop; fi
   if [[ -f "${PENDING}" ]]; then pending="$(<"${PENDING}")"; fi
@@ -773,7 +786,7 @@ settle_session() {
     setup_serving >/dev/null || rc=$?
     case "${rc}" in 0) return 0 ;; 2) return 1 ;; esac
   fi
-  close_setup "${mode}"
+  close_setup "${mode}" "${intent}"
 }
 
 # Hands what is still owed to the retrying unit. Job mode "fail" never
@@ -931,6 +944,7 @@ stop_ap() {
   if [[ "${mode}" == @(stop|teardown) ]]; then queue_settle; fi
   lock_session || return 1
   log "stopping provisioning AP (mode=${mode})"
+  if [[ "${mode}" == teardown ]]; then settle_session; return; fi
   close_setup "${mode}" || { log "WARN: setup cleanup is incomplete; ownership retained"; return 1; }
 }
 
@@ -1001,41 +1015,13 @@ verified_join() {
     joined_on_radio "$1" "$3"
 }
 
-# NetworkManager resolves aliases and effective settings. The file only
-# establishes that this submission has a private, persistent backing store.
-stored_submission() {
-  local rows row file=''
-  [[ "${NM_CONNECTIONS}" -ef "${NM_PERSISTENT}" ]] || return 1
-  rows="$(work_call 2 "${NMCLI}" --escape no -g UUID,FILENAME connection show 2>/dev/null)" || return 1
-  while IFS= read -r row; do
-    [[ "${row}" == "$1:"* ]] || continue
-    [[ -z "${file}" ]] || return 1
-    file="${row#*:}"
-  done <<<"${rows}"
-  # The system service runs as root. Reject runtime profiles and aliases.
-  [[ "${file%/*}" == "${NM_CONNECTIONS}" && ! -L "${file}" && -f "${file}" &&
-     "$(stat -c %u:%a -- "${file}" 2>/dev/null)" == "${EUID}:600" ]] || return 1
-
-  # Keep the UUID off the command line and reject duplicate keys anywhere.
-  printf '%s\n' "$1" | work_call 2 awk '
-    NR == 1 { expected = $0; next }
-    /^[[:blank:]]*uuid[[:blank:]]*=/ {
-      sub(/^[^=]*=[[:blank:]]*/, "")
-      sub(/[[:blank:]]*\r?$/, "")
-      count++
-      same = ($0 == expected)
-    }
-    END { exit !(count == 1 && same) }
-  ' - "${file}" >/dev/null 2>&1
-}
-
-# A failed reply can follow a completed save. Check reported and persistent
-# state once, without retrying the write or exposing profile diagnostics.
+# A failed reply can follow a completed save. Read back live state once,
+# without retrying the write. This cannot prove persistence across reboot.
 submission_saved() {
   local profile
-  profile="$(work_call 2 "${NMCLI}" --escape no -g connection.uuid,connection.autoconnect,802-11-wireless.ssid \
+  profile="$(work_call 2 "${NMCLI}" -g connection.uuid,connection.autoconnect,802-11-wireless.ssid \
     connection show uuid "$1" 2>/dev/null)" || return 1
-  [[ -n "$2" && "${profile}" == "$1"$'\nyes\n'"$2" ]] && stored_submission "$1"
+  [[ -n "$2" && "${profile}" == "$1"$'\nyes\n'"$2" ]]
 }
 
 connect_target() {
@@ -1053,7 +1039,7 @@ connect_target() {
     discard_submission "${con}"
     return 1
   fi
-  if ! attempt_ssid="$(work_call 3 "${NMCLI}" --escape no -g 802-11-wireless.ssid connection show uuid "${con}" 2>/dev/null)"; then
+  if ! attempt_ssid="$(work_call 3 "${NMCLI}" -g 802-11-wireless.ssid connection show uuid "${con}" 2>/dev/null)"; then
     discard_submission "${con}"
     return 1
   fi
@@ -1095,8 +1081,8 @@ connect_target() {
     bounded_connect "${con}" "${iface}" &&
     verified_join "${iface}" "${phy}" "${con}" &&
     session_wanted &&
-    { work_call 4 "${NMCLI}" connection modify uuid "${con}" connection.autoconnect yes >/dev/null 2>&1 || :; } &&
-    submission_saved "${con}" "${attempt_ssid}" && verified_join "${iface}" "${phy}" "${con}"; then
+    { work_call 4 "${NMCLI}" connection modify uuid "${con}" connection.autoconnect yes >/dev/null 2>&1 ||
+      { submission_saved "${con}" "${attempt_ssid}" && verified_join "${iface}" "${phy}" "${con}"; }; }; then
     log "joined target network on ${iface}; finalising provisioning teardown"
     finish_teardown
     return "$?"
@@ -1171,7 +1157,8 @@ main() {
   # fails, the owned session is closed once more, serving or not, as the released
   # portal would; its flags go only then. A second failure is left to recovery.
   if [[ -e "${TEARDOWN_FLAG}" ]] && ! settle_session; then
-    close_setup recover && rm -f -- "${FORCE_FLAG}" "${TEARDOWN_FLAG}" "${ERROR_MARKER}" || exit 1
+    close_setup teardown '' || exit 1
+    session_wanted || exit 0
   fi
 
   local iface rc=0 uplink=0

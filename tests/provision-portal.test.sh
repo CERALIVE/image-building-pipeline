@@ -120,12 +120,6 @@ make_stub timeout \
   'shift; exec "$@"'
 
 make_stub logger 'printf "%s\n" "$*" >>"${STUB_LOG_FILE:-/dev/null}"; exit 0'
-# Supply a different file owner without privileged chown.
-make_stub stat \
-  'if [[ "${STUB_SAVE:-}" == disk-owner && "${!#}" == "$CERALIVE_NM_CONNECTIONS/saved profile.nmconnection" && "$2" == "%u:%a" ]]; then' \
-  '  printf "%s:600\n" "$((EUID + 1))"; exit 0' \
-  'fi' \
-  'exec /usr/bin/stat "$@"'
 # Passes through; STUB_FLOCK_SIGNAL announces a wait for the session lock.
 make_stub flock \
   'if [[ -n "${STUB_FLOCK_SIGNAL:-}" && "$(readlink "/proc/$$/fd/${!#}")" == */portal-active.lock ]]; then' \
@@ -171,15 +165,13 @@ export CERALIVE_HOSTNAME_INDEX_FILE="${HOST_INDEX_FILE}"
 export CERALIVE_HOSTNAME_BIN="${BIN}/hostname"
 export CERALIVE_CONNECT_FLUSH_DELAY=0
 export CALL_LOG STUB_SCAN_FILE="${SCAN_SRC}" FIXTURE_NM="${SANDBOX}/nm" FIXTURE_JOBS="${SANDBOX}/jobs"
-export CERALIVE_NM_CONNECTIONS="${FIXTURE_NM}/system-connections"
-export CERALIVE_NM_PERSISTENT="${CERALIVE_NM_CONNECTIONS}"
 export RECOVERY_FIXTURE="${HERE}/lib/provision-recovery.sh"
 export CERALIVE_UPTIME_FILE="${SANDBOX}/uptime"
 
 reset_state() {
   rm -rf "${STATE}" "${DNSDIR}" "${FIXTURE_NM}" "${FIXTURE_JOBS}" "${SYSFS_NET}"
   rm -f "${DROPIN}"
-  mkdir -p "${STATE}" "${CERALIVE_NM_CONNECTIONS}" "${FIXTURE_JOBS}" "${SYSFS_NET}" "${SANDBOX}/phys"
+  mkdir -p "${STATE}" "${FIXTURE_NM}" "${FIXTURE_JOBS}" "${SYSFS_NET}" "${SANDBOX}/phys"
   : >"${CALL_LOG}"
   : >"${FIXTURE_JOBS}/ceralive.service"
   printf '100.00 100.00\n' >"${CERALIVE_UPTIME_FILE}"
@@ -357,9 +349,7 @@ ln -s "${SANDBOX}/unrelated" "${STATE}/last-error"
 setup_recovery_ap && [[ "$(stat -c %a "${SANDBOX}/unrelated")" == 644 ]] &&
   pass "repair does not chmod a symlink target" || fail "repair does not chmod a symlink target"
 
-for outcome in success failure lost timeout spaced crlf alias absent different switched memory ack-memory \
-    disk-uuid disk-ssid disk-auto disk-spaced disk-mode disk-link disk-owner disk-alias \
-    disk-missing disk-duplicate disk-extra; do
+for outcome in success failure lost timeout absent different switched; do
   seed_legacy_state
   export CERALIVE_PROVISION_ACTIVE_FLAG="${SANDBOX}/run-${outcome}/portal-active"
   ssid="PrivateNet-333-${outcome}"
@@ -374,7 +364,7 @@ for outcome in success failure lost timeout spaced crlf alias absent different s
     env SHELLOPTS=xtrace CERALIVE_USER_CON_NAME="${ssid}" STUB_LOG_FILE="${NM_LOG}" bash "${PORTAL}" serve 2>>"${NM_LOG}")"
   up_rc=0 expected=0
   if [[ "${outcome}" == failure ]]; then up_rc=4 expected=1; fi
-  if [[ "${outcome}" == @(absent|different|switched|memory|ack-memory|disk-*) ]]; then expected=1; fi
+  if [[ "${outcome}" == @(absent|different|switched) ]]; then expected=1; fi
   : >"${SANDBOX}/worker-journal"
   run_queued_worker SHELLOPTS=xtrace STUB_USER_UP_RC="${up_rc}" STUB_CONNECTIVITY=none STUB_SAVE="${outcome}" \
     STUB_PROFILE_DIAGNOSTIC="${ssid} ${psk} ${SUBMISSION}" STUB_LOG_FILE="${SANDBOX}/worker-journal" \
@@ -385,17 +375,12 @@ for outcome in success failure lost timeout spaced crlf alias absent different s
     ! called "wifi-sec.psk ${psk}" || ! called "connection up uuid ${SUBMISSION} ifname"; then
     fail "exercise detached join (${outcome})"
   fi
-  if [[ "${outcome}" == @(memory|ack-memory) ]]; then
-    [[ "$(<"${FIXTURE_NM}/${SUBMISSION}")" == "${ssid}"$'\n*\nno\nyes' &&
-       ! -e "${CERALIVE_NM_CONNECTIONS}/saved profile.nmconnection" ]] &&
-      pass "autoconnect reported without storage (${outcome})" || fail "autoconnect reported without storage (${outcome})"
-  fi
-  if [[ "${outcome}" == @(absent|different|switched|memory|ack-memory|disk-*) ]]; then
+  if [[ "${outcome}" == @(absent|different|switched) ]]; then
     called "connection modify uuid ${SUBMISSION} connection.autoconnect yes" &&
       [[ -f "${STATE}/force-portal" && "$(<"${STATE}/last-error")" == "ssid=${ssid}"$'\nreason=auth_or_timeout' ]] &&
       setup_closed && pass "unconfirmed save keeps forced setup (${outcome})" ||
       fail "unconfirmed save keeps forced setup (${outcome})"
-  elif [[ "${outcome}" == @(lost|timeout|spaced|crlf|alias) ]]; then
+  elif [[ "${outcome}" == @(lost|timeout) ]]; then
     [[ ! -e "${STATE}/force-portal" && ! -e "${STATE}/last-error" &&
        ! -e "${CERALIVE_PROVISION_ACTIVE_FLAG}" &&
        "$(<"${FIXTURE_NM}/${SUBMISSION}")" == "${ssid}"$'\n*\nyes\nyes' &&

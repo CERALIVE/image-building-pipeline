@@ -121,8 +121,7 @@ stub_recovery_radios() {
 # File-backed subset of NM used by recovery. "base" is the fallback for legacy
 # probes not involved in the new paths; mutations update actual fixture state.
 recovery_nm() {
-  local iface uuid ssid pin save auto file field key wpa3 ap_uuid='' stored
-  if [[ "$*" == '--escape no -g '*ssid' connection show uuid '* ]]; then shift 2; fi
+  local iface uuid ssid pin save auto file field key wpa3 ap_uuid=''
   # Simulate raw profile diagnostics on both streams, even on success.
   if [[ -n "${STUB_PROFILE_DIAGNOSTIC:-}" ]]; then
     case "$*" in
@@ -176,11 +175,6 @@ recovery_nm() {
       [[ -f "${FIXTURE_NM}/ap-profile" ]] && cat "${FIXTURE_NM}/ap-uuid"; exit ;;
     'device disconnect '*)
       rm -f "${FIXTURE_NM}/station-${*: -1}"; exit ;;
-    '--escape no -g UUID,FILENAME connection show')
-      for file in "${FIXTURE_NM}"/????????-????-????-????-????????????; do
-        [[ -f "${file}" ]] && printf '%s:%s/saved profile.nmconnection\n' "${file##*/}" "${CERALIVE_NM_CONNECTIONS}"
-      done
-      exit 0 ;;
     '-g UUID connection show'|'-t -f UUID connection show')
       if [[ -f "${FIXTURE_NM}/ap-profile" ]]; then cat "${FIXTURE_NM}/ap-uuid"; fi
       for file in "${FIXTURE_NM}"/????????-????-????-????-????????????; do
@@ -285,47 +279,8 @@ recovery_nm() {
             rm -f "${file}" "${FIXTURE_NM}/station-wlP2p33s0"
             exit 1
           fi
-          if [[ "${STUB_SAVE:-}" == @(memory|ack-memory) ]]; then
-            sed -i '4s/.*/yes/' "${file}" || exit 1
-            [[ "${STUB_SAVE}" == ack-memory ]]; exit
-          fi
           sed -i '3s/.*/yes/;4s/.*/yes/' "${file}" || exit 1
-          stored="${CERALIVE_NM_CONNECTIONS}/saved profile.nmconnection"
-          uuid="$4"; ssid="$(head -n1 "${file}")"; auto=true
           case "${STUB_SAVE:-}" in
-            disk-uuid) uuid="${SAME_NAME_STATION}" ;;
-            disk-ssid) ssid=OtherNetwork ;;
-            disk-auto) auto=false ;;
-            timeout) auto='' ;;
-          esac
-          (
-           umask 077
-           printf '[connection]\nid=ceralive-wifi\ntype=wifi\n'
-           case "${STUB_SAVE:-}" in
-             spaced) printf '  uuid \t=  %s \t\n' "${uuid}" ;;
-             disk-missing) printf 'other-uuid=%s\n' "${uuid}" ;;
-             disk-duplicate) printf 'uuid=%s\nuuid=%s\n' "${uuid}" "${uuid}" ;;
-             *) printf 'uuid=%s\n' "${uuid}" ;;
-           esac
-           if [[ "${STUB_SAVE:-}" == disk-spaced ]]; then printf '  autoconnect = false\n'
-           elif [[ -n "${auto}" ]]; then printf 'autoconnect=%s\n' "${auto}"; fi
-           case "${STUB_SAVE:-}" in
-             spaced) printf '\n[wifi]\nssid = %s\n' "${ssid}" ;;
-             alias) printf '\n[wifi]\nssid=OtherNetwork\n[802-11-wireless]\nssid=%s\n' "${ssid}" ;;
-             *) printf '\n[wifi]\nssid=%s\n' "${ssid}" ;;
-           esac
-           case "${STUB_SAVE:-}" in
-             disk-alias) printf '\n[802-11-wireless]\nssid=OtherNetwork\n' ;;
-             disk-extra) printf '\n[user]\nuuid = %s\n' "${SAME_NAME_STATION}" ;;
-           esac
-          ) >"${stored}" || exit 1
-          chmod 600 "${stored}" || exit 1
-          case "${STUB_SAVE:-}" in
-            crlf) sed -i 's/$/\r/' "${stored}" ;;
-            disk-mode) chmod 644 "${stored}"; exit 1 ;;
-            disk-link) mv "${stored}" "${FIXTURE_NM}/target"; ln -s "${FIXTURE_NM}/target" "${stored}"; exit 1 ;;
-            disk-ssid|disk-alias) sed -i '1s/.*/OtherNetwork/' "${file}"; exit 1 ;;
-            disk-*) exit 1 ;;
             lost) exit 1 ;;
             timeout) exit 137 ;;
             different) sed -i '1s/.*/OtherNetwork/' "${file}"; exit 1 ;;
@@ -376,11 +331,7 @@ recovery_nm() {
       elif [[ "${field}" == connection.uuid,connection.autoconnect,802-11-wireless.ssid ]]; then
         printf '%s\n' "${STUB_PROFILE_DIAGNOSTIC:-}" >&2
         printf '%s\n' "${uuid}"
-        # Model the effective setting in NM's combined save readback.
-        case "${STUB_SAVE:-}" in
-          disk-auto|disk-spaced) echo no ;;
-          *) tail -n1 "${file}" ;;
-        esac
+        tail -n1 "${file}"
         head -n1 "${file}"
       elif [[ "${field}" == 802-11-wireless.ssid ]]; then
         [[ "${STUB_SSID_ERROR:-}" != 1 ]] || exit 1
@@ -840,11 +791,40 @@ check_session_requests() {
   check_session_intent
 }
 
+check_late_teardown_stop() {
+  local verb action fault revoked="${CERALIVE_PROVISION_ACTIVE_FLAG}.revoked"
+  for action in settle teardown start; do
+    for verb in stop shutdown; do
+      reset_state
+      setup_recovery_ap || { fail "seed forced setup for ${action}/${verb}"; continue; }
+      fault=''
+      case "${action}" in
+        settle)
+          STUB_FAULT='fail|systemctl is-system-running|1|1' bash "${PROVISION}" teardown >/dev/null 2>&1 &&
+            { fail "seed outstanding teardown for ${verb}"; continue; } ;;
+        start)
+          # Fail the first restore so the startup fallback closes the session.
+          : >"$(state_file teardown-requested)"
+          fault='fail|systemctl is-system-running|1|1' ;;
+      esac
+      STUB_STOP_AT_RESTORE="${verb}" STUB_FAULT="${fault}" bash "${PROVISION}" "${action}" >/dev/null 2>&1 &&
+        [[ "$(head -n1 "${FIXTURE_JOBS}/late-stop")" == "${verb}" &&
+           -e "${STATE}/force-portal" && -e "${STATE}/teardown-requested" ]] &&
+        run_settle_service && setup_closed &&
+        cmp -s "${FIXTURE_JOBS}/late-stop" "${revoked}" &&
+        [[ -e "${STATE}/force-portal" && -e "${STATE}/teardown-requested" ]] &&
+        pass "${action}: late ${verb} preserves both teardown flags" ||
+        fail "${action}: late ${verb} preserves both teardown flags"
+    done
+  done
+}
+
 # A recorded shutdown and a newer stop keep their behavior, not just their
 # token, and an empty or unrecognised reply proves nothing.
 check_session_intent() {
   local read revoked="${STATE}/portal-active.revoked" signal="${SANDBOX}/flock-signal" sig lock pid status up ap_uuid
   echo "== Settlement: recorded intent keeps its behavior; empty replies prove nothing =="
+  check_late_teardown_stop
   reset_state
   setup_recovery_ap
   recovery_post >/dev/null

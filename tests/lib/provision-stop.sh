@@ -47,6 +47,11 @@ stub_provision_jobs() {
     '      esac' \
     '    done; exit 0 ;;' \
     '  is-active)' \
+    '    if [[ "${targets[0]}" == ceralive.service && -n "${STUB_STOP_AT_RESTORE:-}" ]]; then' \
+    '      # The real command records intent before trying the held session lock.' \
+    '      bash "$CERALIVE_PROVISION_BIN" "$STUB_STOP_AT_RESTORE" >/dev/null 2>&1' \
+    '      cp "${CERALIVE_PROVISION_ACTIVE_FLAG}.revoked" "$FIXTURE_JOBS/late-stop" || exit 1' \
+    '    fi' \
     '    if [[ "${targets[0]}" == ceralive-portal.socket && "${STUB_SOCKET_ACTIVE_RC:-0}" != 0 ]]; then exit "$STUB_SOCKET_ACTIVE_RC"; fi' \
     '    [[ -f "$FIXTURE_JOBS/${targets[0]}" ]]; exit ;;' \
     '  start|stop)' \
