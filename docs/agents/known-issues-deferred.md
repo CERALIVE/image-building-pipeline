@@ -4,19 +4,22 @@
 
 Full index with file:line anchors and unblock conditions: [`docs/DEFERRED.md`](../DEFERRED.md).
 
-**RK3588 predictable names — the subimage env-propagation contract.** The
-deterministic `eth0/eth1/wlan0` renames (`install_interface_naming()` in
+**RK3588 Ethernet names: the subimage env-propagation contract.** The
+deterministic `eth0` and `eth1` renames (`install_interface_naming()` in
 `postinst-lib.sh`, run from the runtime `mkosi.postinst.chroot`) and the add-on
 signing keyring (`setup_addon_keyring()`) run inside a SUBIMAGE chroot. Their
-inputs — `CERALIVE_INTERFACES_eth0/eth1/wlan0`, `ADDON_KEYRING_B64` — reach that
+inputs, `CERALIVE_INTERFACES_eth0`, `CERALIVE_INTERFACES_eth1` and
+`ADDON_KEYRING_B64`, reach that
 chroot ONLY through `PassEnvironment=` in `mkosi/mkosi.conf`. `orchestrate.sh`
 exporting a name and listing it in `run_mkosi_build()`'s `env_names` is NOT
 enough: mkosi's `--environment` populates the TOP-LEVEL image's script env only,
 and the base/platform/runtime/app subimages each parse config in isolation. A
 name present in `env_names` but MISSING from `PassEnvironment=` reads EMPTY in
-every subimage — silently. That exact drift shipped two production bugs (eth0/eth1
-never renamed → dropped from SRTLA's `eth*`/`wlan*` bonding globs, confirmed on
-Rock 5B+ hardware; and an empty add-on keyring → all add-on signatures rejected).
+every subimage, silently. Historically, that drift prevented Ethernet renames on
+Rock 5B+ and broke bonding under the now-retired SRTLA name globs. It also left
+the add-on keyring empty, causing signature checks to fail.
+Wi-Fi uses stock naming. The manifest has no Wi-Fi role, and the image has no
+Wi-Fi naming rule to configure.
 `CERALIVE_BOARD` (the first-party staging key) is a third value on this contract:
 read empty in the app subimage it installs ZERO first-party packages, so it is in
 both lists and additionally pinned by `package-contract.bats` §27.
@@ -47,24 +50,20 @@ the controller-agnostic `platform-*.pcie-pci-<bdf>` glob that covers the vendor
 BSP's `fe170000`/`fe180000` spelling (see the `.link` `Path=` KEY FACT above).
 **Do NOT rewrite them to the vendor spelling to "fix" a future mismatch.**
 
-**`wlan0` is deliberately ABSENT from the map, and that is not a leftover
-placeholder.** The bench unit has no wireless netdev to read at all — no
-`/sys/class/ieee80211`, no wireless driver loaded, only an empty
-`rfkill-pcie-wlan` stub for an unpopulated M.2 slot — so there is no ID_PATH to
-capture and none may be invented. The schema makes `wlan0` optional exactly for
-this, and `install_interface_naming()` then emits its generic `Type=wlan → wlan0`
-rule, which is the right rule for a single adapter fitted later. Add the key only
-from a real reading on a board that has one; never copy the Rock 5B+'s value
-(entirely different PCIe topology).
+**The map is Ethernet-only.** The bench capture had an empty M.2 Wi-Fi socket.
+Even when a Wi-Fi module is fitted, it uses stock naming. The schema does not
+accept a Wi-Fi role and the image emits no fallback.
 
-**This moved `tests/manifests/fixtures/vendor-baseline/orange-pi-5-plus.params`,
-and that is the ONE sanctioned reason to touch it.** The anti-pattern against
-regenerating those fixtures stands: a diff there means the production path moved.
-Here it moved deliberately and the diff is exactly three lines — the two filled
-`INTERFACES_ETH*` values plus the removed `INTERFACES_WLAN0` placeholder. The
-baseline was edited surgically on those keys, never re-captured wholesale, so the
-fixture still proves what it exists to prove (that declaring a family variant is
-inert on the vendor path). A diff of any other key is still a defect.
+**Golden resolve fixtures move only on purpose.** Filling these values moved the
+Orange golden fixture, then `tests/manifests/fixtures/vendor-baseline/` and now
+`tests/manifests/fixtures/production-baseline/orange-pi-5-plus.params` (renamed
+when the vendor track was retired). That diff was exactly three lines, the two
+filled `INTERFACES_ETH*` values plus the removed `INTERFACES_WLAN0` placeholder,
+edited surgically rather than re-captured. Dropping the Wi-Fi naming rule moved
+the fixtures once more, deliberately: Rock loses `INTERFACES_WLAN0` and Orange
+changes only its description. The anti-pattern against regenerating these
+fixtures stands: a diff there means the production resolve moved, and a diff of
+any other key is still a defect.
 
 **SRTLA source-policy routing is RETIRED — and it did NOT fail closed** [REMOVED]
 
@@ -144,8 +143,8 @@ the directory being absent, which is what lets an old-image board and a
 post-retirement board degrade to the same silence. Do not delete it as dead code.
 
 **Modem `usb0..7` naming is hardware-gated.** Deterministic modem renames need a
-physical modem to read its ID_PATH; not implemented here. Only `eth0/eth1/wlan0`
-are pinned today.
+physical modem to read its ID_PATH; not implemented here. The manifest-based
+writer assigns only `eth0` and `eth1`; Wi-Fi has no image naming rule.
 
 **Cog render QA hardware-gated.** `cog-display.sysext.conf` + build wrapper are
 inert scaffolds until a physical RK3588 validates render. The gated items moved
