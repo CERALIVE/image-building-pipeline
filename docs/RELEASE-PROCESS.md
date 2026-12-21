@@ -1618,12 +1618,16 @@ boot log:
   including a legacy timestamp-only one, never suppresses checks. Same-slot
   reboots must replenish the attempt budget just as A/B swaps do; install-time
   marker removal alone cannot provide that guarantee.
-- **Hostname recovery:** If the first health check fails, hostname recovery
-  restarts `ceralive-healthcheck.service`. A successful retry confirms the
-  running slot. If the check fails again, the slot stays unconfirmed.
-  Recovery does not restart either sync service. If the first failure blocked
+- **Hostname recovery:** Hostname recovery restarts
+  `ceralive-healthcheck.service` when the hostname service completes, when it
+  reclaims or changes the name, or when an earlier restart is still pending.
+  A failed health check does not trigger it. If the first check failed and
+  recovery then runs, a passing retry confirms the running slot; another
+  failure leaves it unconfirmed. Recovery does not start either sync service.
+  A slot mirror that is already running is stopped and started again after the
+  check passes. If the first failure blocked
   `ceralive-boot-script-sync.service`, a successful retry does not queue it
-  again. The next normal boot queues it on images that ship `boot.scr`.
+  again. The next normal boot runs it on images that ship `boot.scr`.
   The slot mirror (`ceralive-slot-sync.service`) runs only on demand.
 - **Soft reboot:** A systemd soft reboot restarts userspace but keeps the
   kernel boot ID and `/run`. If the confirmation marker and health record
