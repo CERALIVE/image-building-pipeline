@@ -349,11 +349,15 @@ An OS or kernel activation can report an error and still start the new slot as a
 normal trial at the next restart. If the spare write fails, `set-primary` tries to
 restore the old record there. If the second write fails, it leaves the verified spare
 alone because it may be the only good copy. The old slot keeps its attempts and proven bit.
+If the seven-day `ceralive-rauc-arm@now` activation fails after the spare flushes,
+retries report `RAUC primary/booted rootfs mismatch` until the next restart, when the trial begins.
 
 The boot record is stored twice. One copy that is missing, damaged, older or cut
 short does not stop boot, and the next write repairs it. A copy that cannot be
 written blocks updates, but the device keeps starting and a healthy slot can still
-be confirmed. One exception: if a copy becomes unwritable during a kernel trial that
+be confirmed. During the same boot, a failed repair of a suspect copy stops even
+confirmation before it can overwrite the protected copy. If a copy becomes
+unwritable during a kernel trial that
 then fails, the old system keeps starting but is not confirmed until the copy can be
 written again, because the failed trial cannot be removed from both copies. If U-Boot can write neither copy, it starts only a slot that has
 already passed its health check. It does not start an update, because a trial that
