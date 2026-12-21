@@ -304,8 +304,8 @@ both bench boards installed the arm64 release through the product.
 The image pins CeraUI **v2026.12.2** with cerastream **v2026.12.0**. The
 [December 18 pin receipt](first-party-pin-currency.md#ceraui-pin-receipt-2026-12-18)
 records the exact Debian versions and stable APT publisher evidence.
-The Rust sender remains at srtla **v4.3.0**; see the
-[December 5 pin receipt](first-party-pin-currency.md#cerastream-and-srtla-pin-receipt-2026-12-05).
+The image pins the Rust sender to srtla **v4.3.1**; see the
+[December 21 pin receipt](first-party-pin-currency.md#srtla-pin-receipt-2026-12-21).
 Pinning is not image qualification or OS stable/beta authorization; OS
 2026.10.97 remains private-drill only and channel pointers are unchanged.
 

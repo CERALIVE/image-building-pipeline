@@ -161,7 +161,7 @@ srtla:
   path: srtla-send-rs
   repo: https://github.com/CERALIVE/srtla-send-rs
   kind: first-party
-  pin: v4.3.0
+  pin: v4.3.1
   channel: stable
 
 # Provenance-only: the companion package version is selected exclusively by
