@@ -111,19 +111,16 @@ STATE_UNREADABLE=0 # 1 while the other copy cannot be read
 STATE_LOADED=""    # the record in use as loaded
 COPY_ERROR=""
 
-# record_entries — the KEY=VALUE entries in U-Boot's export order (sorted by key).
-record_entries() {
-  printf '%s\0' "BOOT_A_LEFT=${BOOT_A_LEFT}" "BOOT_A_OK=${BOOT_A_OK}" "BOOT_B_LEFT=${BOOT_B_LEFT}" \
-    "BOOT_B_OK=${BOOT_B_OK}" "BOOT_GENERATION=${BOOT_GENERATION}" "BOOT_ORDER=${BOOT_ORDER}" \
-    "BOOT_STATE_VERSION=${BOOT_STATE_RECORD_VERSION}"
-}
-
-# record_data — the 4092 data bytes: entries, then NUL padding.
+# record_data — the 4092 data bytes: the KEY=VALUE entries in U-Boot's export order
+# (sorted by key), then NUL padding.
 record_data() {
-  local size
-  size="$(record_entries | wc -c)" || return 1
-  record_entries
-  head -c "$(( BOOT_STATE_RECORD_SIZE - 4 - size ))" /dev/zero
+  local text
+  local -a entries=("BOOT_A_LEFT=${BOOT_A_LEFT}" "BOOT_A_OK=${BOOT_A_OK}" "BOOT_B_LEFT=${BOOT_B_LEFT}"
+    "BOOT_B_OK=${BOOT_B_OK}" "BOOT_GENERATION=${BOOT_GENERATION}" "BOOT_ORDER=${BOOT_ORDER}"
+    "BOOT_STATE_VERSION=${BOOT_STATE_RECORD_VERSION}")
+  printf -v text '%s.' "${entries[@]}"
+  printf '%s\0' "${entries[@]}"
+  head -c "$(( BOOT_STATE_RECORD_SIZE - 4 - ${#text} ))" /dev/zero
 }
 
 # crc32_le — the zlib CRC-32 of stdin as an unsigned decimal (gzip's trailer field).
@@ -151,20 +148,30 @@ state_fields_valid() {
 # read_copy <file> — decode one copy into the BOOT_* fields, or say why it is no
 # record in COPY_ERROR and fail.
 read_copy() {
-  local file="$1" size stored actual entry key version="" seen=" "
+  local file="$1" size stored actual
   BOOT_ORDER=""; BOOT_A_LEFT=""; BOOT_B_LEFT=""; BOOT_A_OK=""; BOOT_B_OK=""; BOOT_GENERATION=""
   COPY_ERROR="is missing"
   [[ -e "${file}" || -L "${file}" ]] || return 1
   COPY_ERROR="is not a regular file"
   [[ -f "${file}" ]] || return 1
   COPY_ERROR="is unreadable"
-  [[ -r "${file}" ]] && size="$(stat -c '%s' "${file}")" || return 1
-  COPY_ERROR="is truncated or not a version-${BOOT_STATE_RECORD_VERSION} record (${size} bytes)"
-  [[ "${size}" == "${BOOT_STATE_RECORD_SIZE}" ]] || return 1
-  COPY_ERROR="is corrupt: CRC mismatch"
+  [[ -r "${file}" ]] || return 1
+  # The bytes this tool would write for these fields, checksum included, or no record.
+  if read_entries "${file}" && cmp -s <(encode_record) "${file}"; then COPY_ERROR=""; return 0; fi
+  # A wrong size or checksum explains any other complaint about the contents.
+  size="$(stat -c '%s' "${file}")" && [[ "${size}" == "${BOOT_STATE_RECORD_SIZE}" ]] ||
+    { COPY_ERROR="is truncated or not a version-${BOOT_STATE_RECORD_VERSION} record (${size} bytes)"; return 1; }
   stored="$(head -c 4 "${file}" | od -An -tu4 --endian=little | tr -d ' ')" &&
-    actual="$(tail -c +5 "${file}" | crc32_le)" && [[ -n "${stored}" && "${stored}" == "${actual}" ]] || return 1
-  while IFS= read -r entry; do
+    actual="$(tail -c +5 "${file}" | crc32_le)" && [[ -n "${stored}" && "${stored}" == "${actual}" ]] ||
+    COPY_ERROR="is corrupt: CRC mismatch"
+  return 1
+}
+
+# read_entries <file> — the entries into the BOOT_* fields. Their checksum and padding
+# are read_copy's to check; COPY_ERROR is left at that complaint.
+read_entries() {
+  local entry key version="" seen=" "
+  while IFS= read -r -d '' entry; do
     [[ -n "${entry}" ]] || break
     COPY_ERROR="is corrupt: malformed entry"
     [[ "${entry}" == *=* ]] || return 1
@@ -182,14 +189,12 @@ read_copy() {
       BOOT_STATE_VERSION) version="${entry#*=}" ;;
       *) COPY_ERROR="is corrupt: unexpected variable"; return 1 ;;
     esac
-  done < <(tail -c +5 "${file}" | tr '\0' '\n')
+  done < <(tail -c +5 "$1")
   COPY_ERROR="is not a version-${BOOT_STATE_RECORD_VERSION} record"
   [[ "${version}" == "${BOOT_STATE_RECORD_VERSION}" ]] || return 1
   COPY_ERROR="is corrupt: invalid state fields"
   state_fields_valid || return 1
   COPY_ERROR="is corrupt: noncanonical data or padding"
-  cmp -s <(record_data) <(tail -c +5 "${file}") || return 1
-  COPY_ERROR=""
 }
 
 # copy_fields <variable> — the fields read_copy decoded, as one line.
