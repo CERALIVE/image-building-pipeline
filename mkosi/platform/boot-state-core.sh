@@ -155,7 +155,7 @@ cmd_set_primary() {
   set_left "${slot}" "${BOOT_ATTEMPTS}"
   set_ok "${slot}" 0
   require_last_resort
-  store_state
+  store_state select
 }
 
 # get-state <slot> — "good" while the slot is in BOOT_ORDER and has attempts left;

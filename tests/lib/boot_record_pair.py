@@ -90,7 +90,8 @@ def torn(old, new):
 
 
 def written(old, new, fault):
-    return new if not fault else torn(old, new) if fault == "torn" else old
+    """The copy after a write. "noflush" (Linux only): the bytes show, but not durably."""
+    return new if fault in (None, "noflush") else torn(old, new) if fault == "torn" else old
 
 
 def power_on(pair, faults=(None, None)):
@@ -295,6 +296,51 @@ def change(r, verb, slot, one_unreadable):
     return new._replace(gen=r.gen + 1 + one_unreadable) if new.proven() else None
 
 
+def tool_env(work, base, **extra):
+    return {**os.environ, "CERALIVE_BOOT_STATE_FILE": str(base / "fat/boot_state"),
+            "PATH": f"{work}/shims:{os.environ['PATH']}", "FLUSH_LOG": str(base / "log"), **extra}
+
+
+ARGS = {"good": ("set-state", "good"), "bad": ("set-state", "bad"), "primary": ("set-primary",)}
+
+
+def arguments(verb, slot):
+    return [ARGS[verb][0], slot, *ARGS[verb][1:]]
+
+
+def check_tool_faults(work, pair, faults, verb, slot):
+    """One command while a copy that still reads refuses, loses, tears or never flushes
+    its writes. A failed selection must not change what starts next. A failed removal may
+    take the slot off the list, never put one on it."""
+    use, r = read(pair)
+    spare, after, new = 1 - use, list(pair), change(r, verb, slot, False)
+    done = []
+    for i in (spare, use) if new else ():
+        after[i] = written(after[i], encode(new), faults[i])
+        done.append(not faults[i])
+        if not done[-1] and verb != "good":
+            break
+    success = len(done) == 2 and (all(done) or verb == "good" and any(done))
+    if new and not success and verb == "primary":
+        after[spare] = written(after[spare], encode(r._replace(gen=new.gen + 1)), faults[spare])
+    with tempfile.TemporaryDirectory(dir=work) as folder:
+        base = Path(folder)
+        (base / "fat").mkdir()
+        (base / "log").mkdir()
+        save(base / "fat", pair)
+        run = subprocess.run(["bash", str(TOOL), *arguments(verb, slot)], capture_output=True, text=True, timeout=60,
+                             env=tool_env(work, base, **{f"FAULT_{i}": f or "" for i, f in enumerate(faults, 1)}))
+        where = f"{r} {faults} {verb} {slot}: rc={run.returncode} {run.stderr}"
+        assert (run.returncode == 0) == success, where
+        assert load(base / "fat") == tuple(after), f"{where} left {list(map(decode_or_none, load(base / 'fat')))}"
+    left = read(tuple(after))[1]
+    if not success and verb == "primary":
+        assert left[1:] == r[1:], where
+        assert [s for s, _ in starts(tuple(after))] == [s for s, _ in starts(pair)], where
+    elif not success:
+        assert left[1:] in (r[1:], new[1:]) if new else left == r, where
+
+
 def check_tool(work, pair, verb, slot):
     """One real ceralive-boot-state command: exit status, bytes, order and every cut."""
     readable = tuple(None if data == "dead" else data for data in pair)
@@ -306,16 +352,14 @@ def check_tool(work, pair, verb, slot):
     # confirmed in one, so a bad copy cannot use up a healthy system's attempts.
     refused = new is None or (dead and verb != "good")
     after = pair if refused else tuple("dead" if i in dead else encode(new) for i in (0, 1))
-    args = {"good": ["set-state", slot, "good"], "bad": ["set-state", slot, "bad"],
-            "primary": ["set-primary", slot]}[verb]
+    args = arguments(verb, slot)
     with tempfile.TemporaryDirectory(dir=work) as folder:
         base = Path(folder)
         (base / "fat").mkdir()
         (base / "log").mkdir()
         save(base / "fat", pair)
         done = subprocess.run(["bash", str(TOOL), *args], capture_output=True, text=True, timeout=60,
-                              env={**os.environ, "CERALIVE_BOOT_STATE_FILE": str(base / "fat/boot_state"),
-                                   "PATH": f"{work}/shims:{os.environ['PATH']}", "FLUSH_LOG": str(base / "log")})
+                              env=tool_env(work, base))
         where = f"{list(map(decode_or_none, readable))} dead={dead} {args}: {done.stderr}"
         assert bool(done.returncode) == bool(refused), where
         assert load(base / "fat") == after, where
@@ -339,12 +383,29 @@ def check_tool(work, pair, verb, slot):
         assert changed == [i for i in (1 - use, use) if i not in dead], f"write order {changed}: {where}"
 
 
+# Linux write faults on a copy that still reads: FAULT_1 and FAULT_2.
+DD = """#!/bin/bash
+case "$*" in *boot_state.1*) fault=${FAULT_1:-} ;; *boot_state.2*) fault=${FAULT_2:-} ;; esac
+case "${fault:-}" in
+  fail) exit 1 ;;
+  lost) exec cat >/dev/null ;;
+  torn) exec /usr/bin/dd "$@" bs=1 skip=2 seek=2 ;;
+esac
+exec /usr/bin/dd "$@"
+"""
 SHIM = """#!/bin/bash
+case "$*" in
+  *boot_state.1) [[ ${FAULT_1:-} != noflush ]] || exit 1 ;;
+  *boot_state.2) [[ ${FAULT_2:-} != noflush ]] || exit 1 ;;
+esac
 /usr/bin/sync "$@" || exit
 n=$(find "$FLUSH_LOG" -mindepth 1 -maxdepth 1 | wc -l)
 mkdir "$FLUSH_LOG/$n"
 cp -a "${CERALIVE_BOOT_STATE_FILE}".[12] "$FLUSH_LOG/$n/"
 """
+
+
+LINUX_FAULTS = ("fail", "lost", "torn", "noflush")
 
 
 def main():
@@ -378,21 +439,28 @@ def main():
         for bad in (None, "dead", stale, behind, broken["data bit"], broken["short"], broken["one byte long"]):
             shaped += [(copies, *command) for copies, command in product(((bad, data), (data, bad)), commands)]
 
+    # Linux: one copy that still reads but does not take a write, for every command.
+    stuck = [((encode(r),) * 2, fault, *command) for r in (
+        Record(10, "A", (3, 0), (1, 0)), Record(10, "A B", (3, 2), (1, 1)), Record(10, "B A", (3, 1), (1, 0)))
+        for fault in [(f, None) for f in LINUX_FAULTS] + [(None, f) for f in LINUX_FAULTS] for command in commands]
+
     with tempfile.TemporaryDirectory() as folder:
         work = Path(folder)
         (work / "shims").mkdir()
-        (work / "shims/sync").write_text(SHIM)
-        (work / "shims/sync").chmod(0o755)
+        for name, text in (("sync", SHIM), ("dd", DD)):
+            (work / "shims" / name).write_text(text)
+            (work / "shims" / name).chmod(0o755)
         selector = Selector(work)
         with ThreadPoolExecutor(4) as pool:
             jobs = [pool.submit(check_selector, selector, pair) for pair in sorted(pairs, key=repr)]
             jobs += [pool.submit(check_selector, selector, pair) for pair in broken_pairs]
             jobs += [pool.submit(check_selector, selector, *case) for case in faulty]
             jobs += [pool.submit(check_tool, work, *case) for case in equal + shaped]
+            jobs += [pool.submit(check_tool_faults, work, *case) for case in stuck]
             failures = [str(job.exception()) for job in jobs if job.exception()]
         selector.close()
     print(f"boot record: selector {len(pairs)} copies, {len(broken_pairs)} damaged, {len(faulty)} write faults; "
-          f"tool {len(equal)} commands, {len(shaped)} with one bad copy; {len(failures)} failed")
+          f"tool {len(equal)} commands, {len(shaped)} with one bad copy, {len(stuck)} write faults; {len(failures)} failed")
     for failure in failures[:5]:
         print("FAIL", failure)
     return bool(failures)

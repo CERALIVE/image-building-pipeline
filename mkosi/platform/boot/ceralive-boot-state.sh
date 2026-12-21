@@ -45,10 +45,13 @@
 # boot.scr refuses to load any rootfs.
 #
 # WRITES overwrite each copy in place, the copy in use last, and read it back before
-# the other one is touched: a power cut leaves one good copy, and the file table that
-# both copies depend on is not rewritten. Removing or selecting a slot succeeds only
-# in both copies; confirming a healthy one succeeds with one, so a bad copy cannot use
-# up a healthy system's attempts. The CRC is the gzip trailer
+# the other one is touched: a power cut leaves one good copy. The file table that both
+# copies depend on is rewritten only to recreate a missing copy or correct its length.
+# Removing or selecting a slot succeeds only in both copies. When a selection fails, the
+# old record is put back above the new one, so a failed command never starts the slot. A
+# removal that reached one copy stays: the slot may be half written, and must not be
+# listed again. Confirming a healthy slot succeeds with one copy, so a bad copy cannot
+# use up a healthy system's attempts. The CRC is the gzip trailer
 # CRC-32 — the same algorithm as U-Boot's crc32() — because gzip ships everywhere this
 # runs (`cksum -a crc32b` needs coreutils 9.6).
 #
@@ -105,6 +108,7 @@ source "${BOOT_STATE_CORE}"
 BOOT_GENERATION=""
 STATE_COPY=2       # the copy in use; init has none and writes copy 1 first
 STATE_UNREADABLE=0 # 1 while the other copy cannot be read
+STATE_LOADED=""    # the record in use as loaded
 COPY_ERROR=""
 
 # record_entries — the KEY=VALUE entries in U-Boot's export order (sorted by key).
@@ -194,6 +198,13 @@ copy_fields() {
     "${BOOT_A_LEFT}" "${BOOT_B_LEFT}"
 }
 
+# use_fields <line> — the reverse of copy_fields.
+use_fields() {
+  local ok
+  IFS='|' read -r BOOT_GENERATION BOOT_ORDER ok BOOT_A_LEFT BOOT_B_LEFT <<<"$1"
+  BOOT_A_OK="${ok:0:1}"; BOOT_B_OK="${ok:1:1}"
+}
+
 load_state() {
   local one="" two="" error1="" error2="" g1 o1 k1 a1 b1 g2 o2 k2 a2 b2
   if read_copy "${STATE_FILE}.1"; then copy_fields one; fi
@@ -213,9 +224,9 @@ load_state() {
   elif (( g2 > g1 )); then
     STATE_COPY=2
   fi
-  if [[ "${STATE_COPY}" == "2" ]]; then g1="${g2}" o1="${o2}" k1="${k2}" a1="${a2}" b1="${b2}"; fi
-  BOOT_GENERATION="${g1}"; BOOT_ORDER="${o1}"; BOOT_A_OK="${k1:0:1}"; BOOT_B_OK="${k1:1:1}"
-  BOOT_A_LEFT="${a1}"; BOOT_B_LEFT="${b1}"
+  STATE_LOADED="${one}"
+  [[ "${STATE_COPY}" == "1" ]] || STATE_LOADED="${two}"
+  use_fields "${STATE_LOADED}"
 }
 
 # write_copy <file> — overwrite in place, flush, read back.
@@ -228,23 +239,36 @@ write_copy() {
 }
 
 store_state() {
-  local purpose="${1:-}" n good=0
+  local purpose="${1:-}" n good=0 need=2 spare=$(( 3 - STATE_COPY )) now
+  case "${purpose}" in confirm|spend) need=1 ;; esac
   if [[ "${purpose}" != "spend" ]]; then
     BOOT_GENERATION=$(( ${BOOT_GENERATION:-0} + 1 + STATE_UNREADABLE ))
   fi
   state_fields_valid || die "refusing to write invalid state to ${STATE_FILE}"
   mkdir -p "$(dirname "${STATE_FILE}")"
-  for n in $(( 3 - STATE_COPY )) "${STATE_COPY}"; do
+  for n in "${spare}" "${STATE_COPY}"; do
     if write_copy "${STATE_FILE}.${n}"; then
       good=$(( good + 1 ))
     else
       printf '%s: %s.%s did not read back as written\n' "${BOOT_STATE_TOOL}" "${STATE_FILE}" "${n}" >&2
       # Stop before the copy in use: the old record then still stands.
-      [[ -n "${purpose}" ]] || break
+      (( need == 1 )) || break
     fi
   done
-  (( good == 2 )) || [[ -n "${purpose}" && "${good}" == "1" ]] ||
-    die "cannot persist boot state: ${good} of 2 copies of ${STATE_FILE} written"
+  (( good < need )) || return 0
+  # A failed selection must not change what starts next, but the spare may hold the new
+  # record, and it would speak. Put the old record back there, above it. A failed removal
+  # stays: taking a slot off the list is safe, and putting it back may not be.
+  if [[ "${purpose}" == "select" ]]; then
+    n=$(( BOOT_GENERATION + 1 ))
+    use_fields "${STATE_LOADED}"; BOOT_GENERATION="${n}"
+    if ! write_copy "${STATE_FILE}.${spare}" && read_copy "${STATE_FILE}.${spare}"; then
+      copy_fields now
+      [[ "${now#*|}" == "${STATE_LOADED#*|}" ]] ||
+        die "${STATE_FILE}.${spare} still holds the failed selection; it can take effect at the next start"
+    fi
+  fi
+  die "cannot persist boot state: ${good} of 2 copies of ${STATE_FILE} written"
 }
 
 boot_state_dump_backend() {
