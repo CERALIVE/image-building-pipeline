@@ -56,7 +56,7 @@ RAUC_SLOT_STATE_1='booted'
 RAUC_SLOT_BOOTNAME_2='B'
 RAUC_SLOT_STATE_2='inactive'
 RAUC_SLOT_STATUS_INSTALLED_TIMESTAMP_2='2026-09-23T12:00:00Z'
-RAUC_SLOT_STATUS_ACTIVATED_TIMESTAMP_2='2026-09-22T12:00:00Z'
+RAUC_SLOT_STATUS_ACTIVATED_TIMESTAMP_2=''
 RAUC_SLOT_STATUS_BUNDLE_DESCRIPTION_2='A quoted '\''bundle'\'' label'
 EOF
 }
@@ -86,7 +86,7 @@ rm "$TMP/run/streaming"
 ok 'streaming: no activation, marker retained, explicit disarm'
 
 pending_status
-printf '%s\n' "RAUC_SLOT_STATUS_ACTIVATED_TIMESTAMP_2='2026-09-24T12:00:00Z'" >>"$FIXTURE_STATUS"
+printf '%s\n' "RAUC_SLOT_STATUS_ACTIVATED_TIMESTAMP_2='2026-09-22T12:00:00Z'" >>"$FIXTURE_STATUS"
 touch "$TMP/state/activation-armed"
 "$SCRIPT"
 count_calls 1

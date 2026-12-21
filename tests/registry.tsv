@@ -123,6 +123,7 @@ tests/rauc-source-fetch.test.sh	shell	unit	default-shell	offline exit-56 retries
 tests/rauc-transition-contract.test.sh	shell	unit	default-shell	verity migration retains compatible, signing chain, and six RAUC writer invariants
 tests/verity-bundle.test.sh	shell	integration	default-shell	real RAUC (whatever is on PATH) verity adaptive fixture plus shipped producer contract
 tests/rauc-bundle-arch.test.sh	shell	unit	default-shell	Stage-4 bundle install uses a host-native rauc pair, never the target-arch one, on both Stage-4 adapters
+tests/rauc-boot-generation.test.sh	shell	unit	default-shell	RK3588 signed bundle admission and installed downgrade fence over real boot artifact bytes
 tests/rauc-post-install-label.test.sh	shell	unit	default-shell	post-install relabel reads each target's own GPT label and fails closed on missing metadata
 tests/slot-image-identity.test.sh	shell	unit	default-shell	factory slots and the OTA image of one tree differ only in superblocks (shared checksum seed, per-slot UUID after)
 tests/update-capabilities.test.sh	shell	unit	default-shell	build-generated update capability schema, UID identities and complete feature set
@@ -206,6 +207,7 @@ tests/dongle-netns-retirement.test.sh	shell	unit	default-shell	retired router-do
 tests/slot-sync.test.sh	shell	unit	default-shell	verified local slot mirror: full refusal-gate matrix, check JSON, dpkg-verify comparison, mark-bad/good ordering, SIGTERM handling; internal real loop-mounted-ext4 leg gated on CERALIVE_RUN_REAL_SLOT_SYNC_CONTRACT=required
 tests/boot-script-sync.test.sh	shell	unit	default-shell	boot.scr field update: guarded device sync (replace, current-by-body, refusals, restore), boot-payload build output, debugfs slot-image injection, wiring
 tests/kernel-stage.test.sh	shell	unit	default-shell	real flock ownership, write-ahead, gates, reserves, mount order and crash recovery
+tests/kernel-state-mutations.test.sh	shell	unit	default-shell	producer record mutations, admission consistency and preservation of boot order and recovery evidence
 tests/kernel-stage-real.test.sh	shell	privileged	default-shell	native Debian chroot and two loop slots; required in CI, opt-in locally
 mkosi/platform/boot/test-fallback.sh	shell	unit	default-shell	RK3588 offline bootcount/fallback proof against the shipped state engine
 mkosi/platform/x86/test-x86-fallback.sh	shell	unit	default-shell	x86/GRUB offline bootcount/fallback proof against the shipped state engine
@@ -222,6 +224,10 @@ tests/lib/assertions.sh	helper	support	invoked-by-suite	the one ok/bad/assert_eq
 tests/lib/loader-pin-fixture.sh	helper	support	invoked-by-suite	synthetic loader pins for release-cache, release-candidate, preflash-cross-board and flash-remote-guard contract suites
 tests/lib/x86-slot-image-identity.sh	helper	support	invoked-by-suite	real native/container x86 factory p2 identity against OTA, driven by slot-image-identity.test.sh
 tests/lib/kernel-stage-fixture.sh	helper	support	invoked-by-suite	directory-backed slots and real kernel archive for kernel staging
+tests/lib/update-cuts.sh	helper	support	invoked-by-suite	RAUC selection and power-cut continuations across both slots
+tests/lib/update-histories.py	tool	support	invoked-by-suite	bounded slot histories and real writer probes
+tests/lib/boot-scr-sim.sh	helper	support	invoked-by-suite	runs the real boot.scr.cmd over a stand-in FAT directory with U-Boot command stubs for the selector, boot-state and writer suites
+tests/lib/uboot-env-c.py	tool	support	invoked-by-suite	host model of U-Boot env export/import -c (upstream nvedit/hashtable semantics) used by the boot-state record suites
 tests/lib/firmware-closure-patterns.sh	helper	support	invoked-by-suite	final-rootfs module wildcard cases on the real closure CLI and stage
 tests/kernel-stage-contract-fixtures.sh	tool	support	invoked-by-suite	real producer serialization for self-contained consumer fixture copies
 tests/fixtures/kernel-stage-contract/staged-state.json	fixture	support	not-executed	byte-identical real producer staged record for the adopted consumer contract

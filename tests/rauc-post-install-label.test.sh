@@ -46,6 +46,7 @@ run_handler() {
     CERALIVE_UPDATE_STATE_DIR="${work}/state" \
     RAUC_TARGET_SLOTS="$1" RAUC_SLOT_DEVICE_0="${work}/slot-a" \
     RAUC_SLOT_DEVICE_1="${work}/slot-b" RAUC_SLOT_CLASS_0=rootfs RAUC_SLOT_CLASS_1=rootfs \
+    RAUC_IMAGE_CLASS_0=rootfs RAUC_IMAGE_CLASS_1=rootfs \
     LABEL_A="${2:-}" LABEL_B="${3:-}" BLKID_A="${4:-}" BLKID_B="${5:-}" \
     bash "${handler}" post-install
 }

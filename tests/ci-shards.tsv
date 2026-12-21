@@ -56,6 +56,7 @@
 3	tests/rauc-transition-contract.test.sh
 3	tests/verity-bundle.test.sh
 3	tests/rauc-bundle-arch.test.sh
+3	tests/rauc-boot-generation.test.sh
 3	tests/rauc-post-install-label.test.sh
 3	tests/slot-image-identity.test.sh
 3	tests/update-capabilities.test.sh
@@ -132,6 +133,7 @@
 4	tests/slot-sync.test.sh
 4	tests/boot-script-sync.test.sh
 4	tests/kernel-stage.test.sh
+4	tests/kernel-state-mutations.test.sh
 4	tests/kernel-stage-real.test.sh
 4	mkosi/platform/boot/test-fallback.sh
 4	mkosi/platform/x86/test-x86-fallback.sh

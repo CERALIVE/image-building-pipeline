@@ -13,14 +13,27 @@ not an APT downloader or an activation service. CeraUI launches it as:
 
 The inherited descriptor must resolve to the update lock, with a matching
 granted FLOCK WRITE row owned by the parent in `/proc/locks`. The stager never
-acquires this lock. It acquires the booted dpkg frontend flock itself and reuses
-slot-sync's six read-only gates. Booted and primary must agree; target resolution
-uses the other RAUC rootfs slot's PARTLABEL. An armed activation, pending OS
-install or nonterminal kernel transaction refuses staging.
+acquires this lock. It takes the booted dpkg frontend lock and then the activation
+lock, both without waiting. A busy activation lock refuses with `activation_lock_busy`.
+The stager reuses
+slot-sync's read-only gates: its six, connectivity (`network-not-connected`: a saved
+autoconnect station Wi-Fi profile without a usable non-hotspot IPv4 default route) and
+the selector pair (`selector-not-qualified`, `selector-state-invalid`,
+`booted-slot-not-admitted`: `/boot/boot.scr` must import the version-2 boot-state
+record, the record must read as version 2, and it must list the booted slot). Booted
+and primary must agree; target resolution uses the other RAUC rootfs slot's PARTLABEL.
+An armed activation, pending OS install or nonterminal kernel transaction refuses
+staging. Admission checks precede writes for a new attempt. Recovery can revoke
+OTHER and settle an interrupted attempt before refusing the new request.
 
-Before any mirror write, the durable state is `staging`, OTHER is marked bad,
-its mirror receipt and adaptive index are retired, and its overlay becomes
-`invalid`. The shared `ceralive-slot-mirror-lib.sh` owns only copy and dpkg
+The stager-private `kernel-stage-intent.json` beside the journal records
+`{"attempt":"<attempt>","target_write":"pristine"}` before the `staging` journal
+exists, and `possible` before the first target write (the `e2fsck -fy` repair).
+`kernel-state.json` keeps the published schema, which CeraUI parses strictly. Before
+any mirror write, the durable state is `staging` and OTHER is marked bad. The
+record's order, read back, must no longer list OTHER: `bad` alone can mean an
+exhausted slot that is still the selector's last resort. Its mirror receipt and
+adaptive index are retired, and its overlay becomes `invalid`. The shared `ceralive-slot-mirror-lib.sh` owns only copy and dpkg
 verification; slot-sync retains its own locks, mounts, receipt and eligibility.
 The non-recursive source bind exposes ext4 boot files, never the FAT submount.
 
@@ -46,24 +59,130 @@ semantics; staging never upgrades firmware.
 
 After every mount is removed, `findmnt` must prove no target submount or device
 mount remains. The shipped shared ext4 reserve assertion and `e2fsck -fn` precede
-the durable pending overlay, OTHER mark-good, then durable `staged` state, in
-that order. `staged` is the commit point, not proof of a healthy boot.
+the durable pending overlay and then the durable `staged` state.
+**`staged` beside its matching `pending` overlay is the commit point**,
+not proof of a healthy boot, and it is the only way that pair is ever written.
+The commit is durable state, not what the run believes. A run that dies or fails
+after it, including a `staged` rename whose directory sync failed, keeps the
+committed pair. Staging checks the pair and leaves OTHER unlisted. Only
+activation's `set-primary` lists a kernel trial, after checking the pair again
+and verifying that the running slot has attempts left. An abort before the commit revokes OTHER (proven from
+the order), invalidates the overlay, records `failed`, and only then drops the
+marker. Each step waits for the previous one to be durable, so no abort shows
+`staged`. A cut leaves `staging` for the next pass to repeat.
+Both commit and abort compare the journal with the original staging snapshot.
+A changed journal is not overwritten and its intent remains available for recovery.
 
-Startup calls the same guarded helper with `--recover` before admitting another
-attempt. A leftover `staging` record is settled as `failed`/`kernel_interrupted`, OTHER
-is bad, stale owned mounts are cleared, and the overlay remains `invalid`.
-Acknowledgement must not delete these records. A later verified slot-sync
+### `--recover` (producer contract for CeraUI)
+
+```sh
+/usr/bin/flock -n -E 75 -x /run/lock/ceralive-update.lock /usr/lib/ceralive/ceralive-kernel-stage --recover
+```
+
+Under the lock, the helper classifies whatever record is current. Every new attempt
+does the same first. It **exits 0 only when the record is settled**: absent,
+terminal (`failed`/`succeeded`/`rolled_back`), or a committed `staged`/`armed`
+with its matching pending overlay (activatable). It exits 0 after it has itself
+settled an interrupted attempt. Otherwise it **exits 75** with the reason as the
+last stderr line, and rerunning is always safe. Reasons:
+`network-not-connected` (an untouched rollback slot is kept while offline),
+`eligibility_revocation_failed` (the record cannot be read or written, the booted
+slot is not listed, or the selector pair is not qualified), `kernel_identity_mismatch`
+(an unreadable journal, or one whose target is now booted; evidence kept),
+`kernel_activation_pending` (`activating`/`activated` belongs to activation and the
+healthcheck), and the persistence failures `overlay_invalidation_failed`,
+`state_settlement_failed` and `intent_settlement_failed`. A new attempt that had to
+settle a predecessor refuses with `kernel_interrupted`; the stage CLI is unchanged.
+
+With a finished journal, `--recover` and normal staging remove a leftover empty
+`activation-armed` file before flushing the directory. `--recover` keeps a marker
+that names an OS slot. Normal staging and mirroring retire it only after ruling
+out a waiting install. If OS selection preceded RAUC's activation timestamp,
+the first slot in the RK3588 boot order identifies the selection even after
+fallback. The writers save the installation time and count before changing
+that order. They compare these fields for equality, never for recency. Local
+kernel activation may replace the activation time after a clock correction.
+An empty marker alone, without a journal or pending overlay, still blocks staging.
+
+Recovery checks the running overlay first. From a trial or an incomplete copy
+it refuses without revoking the fallback. Before a new write, both staging and
+slot-sync check the running release and installed version against any confirmed
+source overlay. Neither may overwrite an OS install waiting for selection.
+
+Forbidden control bytes (including NUL) never count as valid data. Only the
+verified-source case below can move an inconsistent journal or quarantine
+aside. Otherwise recovery keeps the evidence and refuses with
+`kernel_identity_mismatch`, revoking OTHER when the records cannot vouch for
+it. Failed settlement read-back retains the intent.
+
+| Journal | Marker / overlay / OTHER | Outcome |
+|---|---|---|
+| absent | no marker or `pristine`, overlay absent/confirmed | settled; a stale marker is dropped |
+| absent | `possible`, damaged marker, or overlay pending/invalid/damaged | OTHER unlisted (proven); overlay invalidated when the marker or overlay names a UUID attempt; settled |
+| `staging` with inconsistent entry times | any | refuse and preserve the original anchors |
+| other inconsistent journal or quarantine | no write intent, current healthy source, OTHER overlay absent, confirmed or invalid | keep the inconsistent bytes aside, reload remaining records and apply normal recovery |
+| unreadable | otherwise | OTHER revoked unless a complete confirmed overlay and no `possible` marker vouch for it; refuse `kernel_identity_mismatch`, records kept |
+| terminal | any | unlist an unproven OTHER before settling and dropping the marker |
+| `activating`/`activated` | confirmed or absent target overlay, target listed behind source | the old switch cannot describe this replacement; settle as interrupted without revoking it |
+| `staged`/`armed` | matching pending overlay | committed; settled |
+| `staged`/`armed` | overlay invalid, missing, damaged or of another attempt | quarantined to `failed`/`kernel_staging_failed`; settled |
+| `staging`, target now booted | OTHER's overlay | OTHER revoked unless that overlay is absent or confirmed; refuse `kernel_identity_mismatch` |
+| `staging` | `pristine` marker (or no marker and an absent/confirmed overlay), OTHER listed, overlay absent/confirmed, offline | untouched: refuse `network-not-connected`, nothing written |
+| `staging` | anything else, or online | quarantined to `failed`/`kernel_interrupted`; settled |
+
+Only a complete overlay record vouches for a slot. Required journal and overlay
+members must appear in their defined object, and unknown or duplicate members are
+damage, not evidence. For example, wrapping a terminal journal in another object
+cannot settle the attempt or clear its write marker. A directory or
+symlink at a record path is damage, and the shared atomic writer refuses to move a
+record into a directory. A missing marker is the marker-free base writer's state or a
+lost sidecar: the overlay then decides, because every writer invalidates it before the
+first target write. Recovery never re-admits OTHER: RAUC activation is the only
+readmission. Acknowledgement must not delete these records. A later verified slot-sync
 mirror replaces the target overlay with the booted slot's record or absence.
-Activation/reconciliation and full RAUC overlay retirement are owned by their
-respective helpers, not this transaction; see the
-[activation and recovery contract](ota-activation.md). The capability is advertised
+On RK3588, starting a v2 OS install drops the target's staged or armed kernel
+even if installation later fails. The running image's pre-install handler
+ends the attempt and flushes retirement before RAUC can write. RAUC unlists
+the target before writing, leaving the running slot's attempts unchanged.
+After a failed write, stage the kernel again from a healthy source. A complete
+OS install needs its own arm, not a second install. Certificate rotation does
+not cancel a kernel. Older running images lack this protection until the new
+image boots. See the [activation and recovery contract](ota-activation.md).
+The capability is advertised
 only by images that carry the stager and pin CeraUI at or above the default minimum
 `2026.10.1`; the images that carry it, `2026.10.102` and `2026.11.1`, are published to the beta channel only.
+`kernel-stage-recover` additionally needs the version-2 adapter and this stager, and a
+CeraUI at or above `KERNEL_STAGE_RECOVER_MIN_CERAUI`. CeraUI refuses the whole
+capability file on an unknown feature, and no released CeraUI knows this one, so the
+minimum is unset and the feature is OFF until a release that does is pinned.
+
+### RK3588 power cuts and limits
+
+On RK3588 v2 media with an intact boot record and storage that honors completed
+flushes, the tested power cuts leave a complete slot to start. The destination
+is excluded while being written. A failed trial falls back while the confirmed
+slot has attempts left. The scripts do not restart a refused or cancelled
+update. This does not prevent a new arm request. CeraUI can automatically
+re-arm a cancelled kernel because it is still staged.
+
+Not promised: if faulty storage or a manual restore puts back an older valid
+file, the device may act on it. If the boot record itself is damaged, automatic
+boot stops and needs manual recovery.
+
+Linux flushes the storage cache after writing back the FAT boot record, before
+reporting that OTHER is unlisted. The version-2 `boot.scr` loads no rootfs from a
+missing or damaged record, so a cut or a torn FAT write cannot re-admit OTHER before
+Linux runs (see `mkosi/platform/boot/README.md`). The guarantee holds on fresh or isolated media
+whose roots both carry version 2; legacy-media migration and rollback into a pre-v2
+root are not covered. See [activation limits](ota-activation.md#limits)
+for the exhausted-attempt case and the v3 release gate.
+
+### Staging records and checks
 
 Attempts are UUIDs. State slot fields and overlay filenames use bootnames `A`/`B`. Pending overlays
 retain the actual booted RAUC identity as `base_bundle_identity`:
 `slot` (the RAUC `rootfs.N` name), `bundleHash`, `checksum`, `installedAt` and
-`installedCount`. The booted slot's own confirmed overlay supplies that identity when one
+`installedCount` (1 to 999999999999999). The booted slot's own confirmed overlay supplies that identity when one
 exists, because RAUC's record describes the bytes of the last bundle install; otherwise
 RAUC's slot record does. An unconfirmed, malformed or invalid booted overlay refuses.
 Missing or invalid byte identity refuses before mutation;

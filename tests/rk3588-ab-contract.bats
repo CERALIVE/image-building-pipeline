@@ -140,6 +140,7 @@ build_preflash_fixture_variant() {
       DTB_NAME=rk3588-rock-5b-plus.dtb BOARD_ID=rock-5b-plus \
       COMPATIBLE_STRING=ceralive-rock-5b-plus SINGLE_SLOT_FALLBACK=false \
       bash "$BOOT_DIR/install-boot.sh" rootfs >/dev/null
+    printf 'PARTLABEL=data /data ext4 defaults,noatime,nofail,x-systemd.growfs 0 2\n' >>"$base/rootfs/etc/fstab"
     truncate -s 4096 "$base/fit-payload.bin"
     cat >"$base/fit.its" <<'EOF'
 /dts-v1/;
@@ -331,6 +332,40 @@ build_missing_artifact_image() {
   [[ "$output" == *"[FAIL] Target media capacity"* ]]
 }
 
+@test "Rock preflash rejects a legacy selector beside an unchanged checked record" {
+  require_disk_tools
+  build_preflash_fixture
+  local base="$BATS_FILE_TMPDIR/preflash" image="$BATS_TEST_TMPDIR/mixed.raw"
+  local legacy="$BATS_TEST_TMPDIR/legacy.scr" bytes offset
+  bytes="$(stat -c '%s' "$base/image.raw")"
+  (( bytes >= 15000000000 )) || bytes=15000000000
+  offset=$((32768 * 512))
+  local args=(--bundle "$base/update.raucb" --board rock-5b-plus
+    --keyring "$base/keyring.pem" --target-size-bytes "$bytes")
+
+  run bash "$PREFLASH" --image "$base/image.raw" "${args[@]}"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"[PASS] Boot state: BOOT_ORDER=A B"* ]]
+
+  # Use the legacy text-import/default contract without depending on Git history
+  # in shallow CI; the archived shipped source can also be replayed here.
+  printf '%s\n' 'setenv BOOT_ORDER "A B"' \
+    'if load ${devtype} ${devnum}:1 ${loadaddr} boot_state.txt; then' \
+    '  env import -t ${loadaddr} ${filesize}' 'fi' >"$BATS_TEST_TMPDIR/legacy.cmd"
+  mkimage -A arm64 -O linux -T script -C none -n 'Legacy A/B selector' \
+    -d "${PREFLASH_LEGACY_SELECTOR_SOURCE:-$BATS_TEST_TMPDIR/legacy.cmd}" "$legacy"
+  cp --reflink=auto --sparse=always "$base/image.raw" "$image"
+  mcopy -o -i "$image@@$offset" "$legacy" ::/boot.scr
+  cmp <(mtype -i "$base/image.raw@@$offset" ::/boot_state.txt) \
+    <(mtype -i "$image@@$offset" ::/boot_state.txt)
+
+  run bash "$PREFLASH" --image "$image" "${args[@]}"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"[FAIL] Boot partition:"* ]]
+  [[ "$output" == *"boot.scr is not a verified v2 selector"* ]]
+  [[ "$output" == *"[PASS] Boot state: BOOT_ORDER=A B"* ]]
+}
+
 @test "factory boot marker is required even with a nondefault image size" {
   require_disk_tools
   build_preflash_fixture
@@ -445,7 +480,23 @@ build_missing_artifact_image() {
   corrupt="$BATS_TEST_TMPDIR/stale-state.raw"
   state="$BATS_TEST_TMPDIR/boot_state.txt"
   cp --sparse=always "$base/image.raw" "$corrupt"
-  printf 'BOOT_ORDER=A B\nBOOT_A_LEFT=99\nBOOT_B_LEFT=3\n' >"$state"
+  # Same envelope/CRC algorithm for both inputs. Only A's counter differs.
+  for a in 3 99; do
+    python3 -I "$PIPELINE_DIR/tests/lib/uboot-env-c.py" export 1000 "$state" \
+      BOOT_STATE_VERSION=2 'BOOT_ORDER=A B' "BOOT_A_LEFT=$a" BOOT_B_LEFT=3
+    mcopy -o -i "$corrupt@@16777216" "$state" ::/boot_state.txt
+    run bash "$PREFLASH" \
+      --image "$corrupt" --bundle "$base/update.raucb" \
+      --board rock-5b-plus --keyring "$base/keyring.pem" --target-size-bytes "$bytes"
+    if [[ "$a" == 3 ]]; then
+      [ "$status" -eq 0 ]
+      [[ "$output" == *"[PASS] Boot state"* ]]
+    else
+      [ "$status" -ne 0 ]
+      [[ "$output" == *"[FAIL] Boot state"* && "$output" == *"invalid state fields"* ]]
+    fi
+  done
+  printf 'BOOT_ORDER=A B\nBOOT_A_LEFT=3\nBOOT_B_LEFT=3\n' >"$state"
   mcopy -o -i "$corrupt@@16777216" "$state" ::/boot_state.txt
 
   run bash "$PREFLASH" \
@@ -454,6 +505,7 @@ build_missing_artifact_image() {
     --target-size-bytes "$bytes"
   [ "$status" -ne 0 ]
   [[ "$output" == *"[FAIL] Boot state"* ]]
+  [[ "$output" == *"not a version-2 record"* ]]
 }
 
 @test "blocking v2 gate includes boot fallback rollback real RAUC and preflash negatives" {

@@ -20,6 +20,10 @@
 # compiles of the same selector differ there. Sameness is judged on the bytes after
 # the header; a freshly flashed board therefore never rewrites its own boot.scr.
 #
+# RECORD VERSION: this v2 service only refreshes an already verified pair.
+# A legacy selector can rebuild defaults and re-admit a revoked slot. Never
+# install one, or try to migrate a legacy selector or record in place.
+#
 # Test seams (production uses every default):
 #   CERALIVE_BOOT_SCRIPT_SRC     shipped boot.scr (default /usr/lib/ceralive/boot/boot.scr)
 #   CERALIVE_BOOT_SCRIPT_SUMS    its checksum file (default <src>.sha256)
@@ -30,6 +34,8 @@
 #   CERALIVE_FINDMNT_BIN         findmnt
 #   CERALIVE_BOOT_SCRIPT_CP_BIN  cp used for the new file (default cp)
 #   CERALIVE_BOOT_SCRIPT_MV_BIN  mv used for the rename and the restore (default mv)
+#   CERALIVE_BOOT_STATE_BIN      the record reader (default ceralive-boot-state)
+#   CERALIVE_BOOT_SCRIPT_ABI     source-tree path to the installed selector verifier
 
 set -uo pipefail
 
@@ -42,6 +48,8 @@ LOCK_WAIT="${CERALIVE_ACTIVATION_LOCK_WAIT:-10}"
 FINDMNT_BIN="${CERALIVE_FINDMNT_BIN:-findmnt}"
 CP_BIN="${CERALIVE_BOOT_SCRIPT_CP_BIN:-cp}"
 MV_BIN="${CERALIVE_BOOT_SCRIPT_MV_BIN:-mv}"
+BOOT_STATE_BIN="${CERALIVE_BOOT_STATE_BIN:-ceralive-boot-state}"
+BOOT_SCRIPT_ABI="${CERALIVE_BOOT_SCRIPT_ABI:-/usr/lib/ceralive/boot-script-abi.sh}"
 HEADER_BYTES=64
 
 DST="${BOOT_DIR}/boot.scr"
@@ -84,6 +92,11 @@ options=",${mount_info#* },"
 
 [[ -f "${DST}" ]] || fail "${DST} is absent — refusing to create a boot selector"
 
+CERALIVE_BOOT_STATE_FILE="${BOOT_DIR}/boot_state.txt" "${BOOT_STATE_BIN}" dump >/dev/null \
+  || fail "the boot-state record does not read as version 2 — installing this selector would stop automatic boot"
+bash "${BOOT_SCRIPT_ABI}" "${DST}" && bash "${BOOT_SCRIPT_ABI}" "${SRC}" \
+  || fail "fresh-flash only: cannot verify both v2 selector images"
+
 rm -f -- "${NEW}"
 if same_script "${SRC}" "${DST}"; then
   log "boot.scr is already current ($(sha256sum -- "${DST}" | cut -c1-12))"
@@ -99,6 +112,7 @@ if ! cmp -s -- "${SRC}" "${NEW}"; then
 fi
 "${MV_BIN}" -f -- "${NEW}" "${DST}" || { rm -f -- "${NEW}"; fail "cannot rename ${NEW} over ${DST}"; }
 sync -f -- "${DST}" 2>/dev/null || sync
+sync -- "${DST}" || fail "cannot flush storage for ${DST}"
 
 if ! cmp -s -- "${SRC}" "${DST}"; then
   if cp -f -- "${PREV}" "${NEW}" && "${MV_BIN}" -f -- "${NEW}" "${DST}" && sync \

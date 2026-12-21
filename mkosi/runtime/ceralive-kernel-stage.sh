@@ -4,9 +4,12 @@
 # shellcheck shell=bash
 # allow: SIZE_OK - one device transaction owns the write-ahead and mount lifetime.
 set -uo pipefail
+readonly KERNEL_STAGE_RECOVER_CONTRACT_VERSION=2
+export KERNEL_STAGE_RECOVER_CONTRACT_VERSION
 
-# Reuse slot-sync's exact six gates, identity readers and COPY/VERIFY library.
-# Sourcing does not run its CLI or acquire either lock.
+# Reuse slot-sync's read-only gates (its six, connectivity and the selector pair),
+# identity readers and COPY/VERIFY library. Sourcing does not run its CLI or acquire
+# either lock.
 # shellcheck source=mkosi/runtime/ceralive-slot-sync.sh
 source "${CERALIVE_SLOT_SYNC_LIB:-/usr/libexec/ceralive/ceralive-slot-sync}" || {
   printf 'cannot load slot-sync library\n' >&2
@@ -23,65 +26,60 @@ TARGET_MNT="${CERALIVE_KERNEL_STAGE_TARGET:-/run/ceralive/kernel-stage/target}"
 CAPABILITIES="${CERALIVE_UPDATE_CAPABILITIES:-/usr/lib/ceralive/update-capabilities.json}"
 BOARD_BOOT="${CERALIVE_BOARD_BOOT:-/usr/lib/ceralive/board-boot.json}"
 STATE="${UPDATE_STATE_DIR}/kernel-state.json"
-ARMED="${CERALIVE_ACTIVATION_STATE_DIR:-${UPDATE_STATE_DIR}}/activation-armed"
+# The write marker lives beside the journal: consumers parse kernel-state.json strictly.
+INTENT="${UPDATE_STATE_DIR}/kernel-stage-intent.json"
 BOOT_STAGING="${CERALIVE_KERNEL_BOOT_STAGING:-/usr/lib/ceralive/ceralive-kernel-boot-staging}"
 BOOT_VERIFY="${CERALIVE_KERNEL_BOOT_VERIFY:-/usr/lib/ceralive/verify-boot-artifacts.sh}"
 CHROOT_BIN="${CHROOT_BIN:-chroot}"
 COMMAND_TIMEOUT="${CERALIVE_KERNEL_STAGE_COMMAND_TIMEOUT:-600}"
 ATTEMPT="" DEB="" PACKAGE="" VERSION="" DEB_SHA="" RELEASE=""
 BOOTED_SLOT="" BOOTED_NAME="" BOOTED_SLOT_OBJECT="" TARGET_NAME="" OVERLAY="" BASE_IDENTITY=""
-declare -A STATE_TIMESTAMPS=()
-TRANSACTION=0 COMMITTED=0
+TRANSACTION=0 COMMITTED=0 RECOVERY="" INTENT_STATE="" INTENT_ATTEMPT=""
 CHILD_MOUNTS=()
 
 log() { printf '%s: %s\n' "${PROG}" "$*" >&2; }
 
-write_state() {
-  local state="$1" reason="$2" now reason_json fields="" phase
-  case "${state}" in staging|staged|armed|activating|activated|succeeded|rolled_back|failed) ;; *) return 1 ;; esac
-  reason_json="$(kernel_reason_json "${reason}")" || return 1
+begin_staging() {
+  local now record
   now="$(date -u +%Y-%m-%dT%H:%M:%SZ)" || return 1
-  STATE_TIMESTAMPS["${state}"]="${now}"
-  for phase in staging staged armed activating activated succeeded rolled_back failed; do
-    [[ -n "${STATE_TIMESTAMPS[${phase}]:-}" ]] || continue
-    fields+="${fields:+,}\"${phase}\":\"${STATE_TIMESTAMPS[${phase}]}\""
-  done
-  kernel_atomic_write "${STATE}" "$(printf '{"schema":1,"attempt":"%s","package":"%s","version":"%s","deb_sha256":"%s","target_slot":"%s","booted_slot_at_stage":"%s","boot_id_at_activation":null,"state":"%s","reason":%s,"timestamps":{%s}}' \
-    "${ATTEMPT}" "${PACKAGE}" "${VERSION}" "${DEB_SHA}" "${TARGET_NAME}" "${BOOTED_NAME}" \
-    "${state}" "${reason_json}" "${fields}")"
+  printf -v record '{"schema":1,"attempt":"%s","package":"%s","version":"%s","deb_sha256":"%s","target_slot":"%s","booted_slot_at_stage":"%s","boot_id_at_activation":null,"state":"staging","reason":null,"timestamps":{"staging":"%s"}}' \
+    "${ATTEMPT}" "${PACKAGE}" "${VERSION}" "${DEB_SHA}" "${TARGET_NAME}" "${BOOTED_NAME}" "${now}"
+  kernel_snapshot_matches "${STATE}" "${KERNEL_RECORD}" &&
+    kernel_atomic_write "${STATE}" "${record}" && kernel_load_state "${UPDATE_STATE_DIR}" &&
+    [[ "${KERNEL_RECORD}" == "${record}"$'\n' ]]
 }
 
 write_invalid_overlay() {
-  kernel_atomic_write "${OVERLAY}" "$(printf '{"status":"invalid","attempt":"%s","reason":"kernel_staging"}' \
-    "${ATTEMPT}")"
+  kernel_invalidate_overlay "${OVERLAY}" "${ATTEMPT}"
 }
 
-load_state_timestamps() {
-  local object member pattern compact entry phase stamp
-  local -a entries=()
-  object="$(kernel_json_object "$(<"${STATE}")" timestamps)" || return 1
-  member='"(staging|staged|armed|activating|activated|succeeded|rolled_back|failed)"[[:space:]]*:[[:space:]]*"[0-9TZ:.+-]+"'
-  pattern="^\\{[[:space:]]*(${member}([[:space:]]*,[[:space:]]*${member})*)?[[:space:]]*\\}$"
-  [[ "${object}" =~ ${pattern} ]] || return 1
-  compact="${object//[[:space:]]/}"
-  compact="${compact#\{}"; compact="${compact%\}}"
-  STATE_TIMESTAMPS=()
-  [[ -n "${compact}" ]] || return 0
-  IFS=, read -r -a entries <<<"${compact}"
-  for entry in "${entries[@]}"; do
-    entry="${entry//\"/}"
-    phase="${entry%%:*}"; stamp="${entry#*:}"
-    kernel_utc_timestamp_valid "${stamp}" || return 1
-    [[ -z "${STATE_TIMESTAMPS[${phase}]:-}" ]] || return 1
-    STATE_TIMESTAMPS["${phase}"]="${stamp}"
-  done
+# The sidecar records whether this attempt may already have written OTHER:
+# `pristine` before the journal exists, `possible` before the first target write.
+write_intent() {
+  kernel_atomic_write "${INTENT}" "$(printf '{"attempt":"%s","target_write":"%s"}' "${ATTEMPT}" "$1")"
 }
+
+# read_intent [attempt] — absent (INTENT_STATE empty) or well-formed, and bound to
+# <attempt> when given. Anything else is damaged evidence.
+read_intent() {
+  local record
+  local -A marker=()
+  INTENT_STATE="" INTENT_ATTEMPT=""
+  [[ -e "${INTENT}" || -L "${INTENT}" ]] || return 0
+  kernel_read_document "${INTENT}" record || return $?
+  kernel_json_read_object "${record}" marker 'attempt target_write' || return 1
+  INTENT_STATE="$(kernel_json_unquote "${marker[target_write]:-}")" &&
+    [[ "${INTENT_STATE}" =~ ^(pristine|possible)$ ]] &&
+    INTENT_ATTEMPT="$(kernel_json_unquote "${marker[attempt]:-}")" || return 1
+  kernel_uuid_valid "${INTENT_ATTEMPT}" || { INTENT_ATTEMPT="" INTENT_STATE=""; return 1; }
+  [[ -z "${1:-}" || "${INTENT_ATTEMPT}" == "$1" ]]
+}
+
+settle_intent() { rm -rf -- "${INTENT}" && "${SYNC_BIN}" "${UPDATE_STATE_DIR}"; }
 
 format_base_identity() {
   local hash="$1" digest="$2" stamp="$3" count="$4"
-  [[ "${hash}" =~ ^[a-f0-9]{64}$ && "${digest}" =~ ^[a-f0-9]{64}$ &&
-     "${count}" =~ ^[1-9][0-9]{0,14}$ ]] || return 1
-  kernel_utc_timestamp_valid "${stamp}" || return 1
+  kernel_base_valid "${BOOTED_SLOT}" "${hash}" "${digest}" "${stamp}" "${count}" || return 1
   BASE_IDENTITY="$(printf '{"slot":"%s","bundleHash":"%s","checksum":"%s","installedAt":"%s","installedCount":%s}' \
     "${BOOTED_SLOT}" "${hash}" "${digest}" "${stamp}" "${count}")"
 }
@@ -89,13 +87,11 @@ format_base_identity() {
 # RAUC's record describes the bytes of the last bundle install; once a kernel overlay exists the
 # slot's base identity is the overlay's. Returns 2 when the booted slot has no overlay.
 capture_overlay_base_identity() {
-  local file="${UPDATE_STATE_DIR}/slot-overlay-${BOOTED_NAME}.json" record base count
-  [[ -e "${file}" ]] || return 2
-  record="$(<"${file}")"
-  kernel_json_valid "${record}" || return 1
-  [[ "$(kernel_json_string "${record}" status)" == confirmed ]] || return 1
-  base="$(kernel_json_object "${record}" base_bundle_identity)" || return 1
-  count="$(printf '%s' "${base}" | grep -oP '"installedCount"[[:space:]]*:[[:space:]]*\K[0-9]+(?=[[:space:]]*[,}])')" || return 1
+  local file="${UPDATE_STATE_DIR}/slot-overlay-${BOOTED_NAME}.json" base count
+  [[ -e "${file}" || -L "${file}" ]] || return 2
+  kernel_booted_identity "${BOOTED_NAME}" "" && [[ "${KERNEL_OVERLAY_STATUS}" == confirmed ]] || return 1
+  base="$(kernel_json_object "${KERNEL_OVERLAY_RECORD}" base_bundle_identity)" || return 1
+  count="$(kernel_json_member "${base}" installedCount)" || return 1
   format_base_identity "$(kernel_json_string "${base}" bundleHash)" "$(kernel_json_string "${base}" checksum)" \
     "$(kernel_json_string "${base}" installedAt)" "${count}"
 }
@@ -106,14 +102,13 @@ capture_rauc_base_identity() {
   bundle="$(kernel_json_object "${status}" bundle)" || return 1
   checksum="$(kernel_json_object "${status}" checksum)" || return 1
   installed="$(kernel_json_object "${status}" installed)" || return 1
-  count="$(printf '%s' "${installed}" | grep -oP '"count"[[:space:]]*:[[:space:]]*\K[0-9]+(?=[[:space:]]*[,}])')" || return 1
+  count="$(kernel_json_member "${installed}" count)" || return 1
   format_base_identity "$(kernel_json_string "${bundle}" hash)" "$(kernel_json_string "${checksum}" sha256)" \
     "$(kernel_json_string "${installed}" timestamp)" "${count}"
 }
 
 capture_base_identity() {
   local rc=0
-  [[ "${BOOTED_SLOT}" =~ ^rootfs[.][0-9]+$ ]] || return 1
   capture_overlay_base_identity || rc=$?
   [[ "${rc}" -eq 2 ]] || return "${rc}"
   capture_rauc_base_identity
@@ -142,6 +137,39 @@ stage_cleanup_mounts() {
   return "${rc}"
 }
 
+target_listed() { gate_selector "${BOOTED_NAME}" && [[ " ${SELECTOR_ORDER} " == *" ${TARGET_NAME} "* ]]; }
+target_excluded() { gate_selector "${BOOTED_NAME}" && [[ " ${SELECTOR_ORDER} " != *" ${TARGET_NAME} "* ]]; }
+
+# A failed flush may leave an unlisted order visible in cache even on the next
+# recovery run. Set-state always rewrites and flushes, even if already unlisted.
+revoke_other() {
+  if target_listed && "${RAUC_BIN}" status mark-bad other >/dev/null && target_excluded; then return 0; fi
+  if gate_selector "${BOOTED_NAME}" &&
+    "${BOOT_STATE_BIN}" set-state "${TARGET_NAME}" bad >/dev/null && target_excluded; then return 0; fi
+  log "eligibility_revocation_failed slot=${TARGET_NAME}${REFUSE_REASON:+ ${REFUSE_REASON}}"
+  return 1
+}
+
+# quarantine <reason> — revoke OTHER, invalidate its overlay, run the journal
+# settlement, drop the marker. Each step starts only after the previous one is
+# durable, so a cut leaves the record unsettled and the next pass repeats it all.
+quarantine() {
+  kernel_snapshot_matches "${STATE}" "${KERNEL_RECORD}" || { REFUSE_REASON=state_settlement_failed; return 1; }
+  revoke_other || { REFUSE_REASON=eligibility_revocation_failed; return 1; }
+  write_invalid_overlay || { REFUSE_REASON=overlay_invalidation_failed; return 1; }
+  kernel_transition failed "$1" || { REFUSE_REASON=state_settlement_failed; return 1; }
+  settle_intent || { REFUSE_REASON=intent_settlement_failed; return 1; }
+}
+
+# The commit is durable state, not what this run believes: `staged` for this
+# attempt beside its matching pending overlay. A run that dies after it (or after a
+# rename whose directory sync failed) must never undo it.
+# Probe in a subshell so a foreign record cannot become our abort snapshot.
+attempt_committed() (
+  kernel_load_state "${UPDATE_STATE_DIR}" && [[ "${KERNEL_STATE}" == staged && "${KERNEL_ATTEMPT}" == "${ATTEMPT}" ]] &&
+    kernel_overlay_matches "${OVERLAY}" pending
+)
+
 stage_exit() {
   local rc=$?
   trap - EXIT TERM INT
@@ -151,9 +179,8 @@ stage_exit() {
   fi
   stage_cleanup_mounts || rc=75
   if [[ "${TRANSACTION}" -eq 1 && "${COMMITTED}" -eq 0 ]]; then
-    "${RAUC_BIN}" status mark-bad other >/dev/null || log "mark-bad failed"
-    write_invalid_overlay || log "invalid overlay persistence failed"
-    write_state failed "${REFUSE_REASON:-kernel_staging_failed}" || log "failed-state persistence failed"
+    # Revocation failure leaves `staging` unsettled: the next pass repeats it first.
+    attempt_committed || quarantine "${REFUSE_REASON:-kernel_staging_failed}" || log "${REFUSE_REASON}"
     rc=75
   fi
   exit "${rc}"
@@ -221,8 +248,8 @@ resolve_stage_slots() {
     fi
   done < <(json_slot_names "${json}")
   TARGET_NAME="$(json_field "${OTHER_SLOT_OBJECT}" bootname)"
-  [[ "${count}" -eq 2 && "${BOOTED_NAME}" =~ ^[AB]$ && "${TARGET_NAME}" =~ ^[AB]$ &&
-     "${TARGET_NAME}" != "${BOOTED_NAME}" && "${BOOTED_SLOT}" == "${primary}" ]] || die boot_primary_mismatch
+  kernel_slot_valid "${BOOTED_NAME}" && kernel_slot_valid "${TARGET_NAME}" &&
+    [[ "${count}" -eq 2 && "${TARGET_NAME}" != "${BOOTED_NAME}" && "${BOOTED_SLOT}" == "${primary}" ]] || die boot_primary_mismatch
   [[ "$(json_field "${OTHER_SLOT_OBJECT}" state)" == inactive ]] || die target_not_inactive
   # Resolve through RAUC's configured PARTLABEL, not a guessed block partition.
   [[ "${OTHER_SLOT_DEVICE}" == "${CERALIVE_PARTLABEL_DIR:-/dev/disk/by-partlabel}/${OTHER_SLOT_DEVICE##*/}" &&
@@ -232,26 +259,134 @@ resolve_stage_slots() {
   OVERLAY="${UPDATE_STATE_DIR}/slot-overlay-${TARGET_NAME}.json"
 }
 
-recover_staging() {
-  [[ "$(kernel_json_field "${STATE}" state)" == staging ]] || return 0
-  # Do not let a new request replace the old interrupted attempt's identity.
-  [[ "$(kernel_json_field "${STATE}" target_slot)" == "${TARGET_NAME}" &&
-     "$(kernel_json_field "${STATE}" booted_slot_at_stage)" == "${BOOTED_NAME}" ]] || {
-    log interrupted_target_mismatch
-    die kernel_identity_mismatch
-  }
-  ATTEMPT="$(kernel_json_field "${STATE}" attempt)"
-  PACKAGE="$(kernel_json_field "${STATE}" package)"
-  VERSION="$(kernel_json_field "${STATE}" version)"
-  DEB_SHA="$(kernel_json_field "${STATE}" deb_sha256)"
-  kernel_uuid_valid "${ATTEMPT}" || die interrupted_state_invalid
-  [[ "${PACKAGE}" =~ ^linux-image-[0-9]+[.][0-9]+[.][0-9]+-ceralive-rk3588$ &&
-     "${VERSION}" =~ ^[0-9]+[.][0-9]+[.][0-9]+-ceralive[0-9]+$ && "${DEB_SHA}" =~ ^[0-9a-f]{64}$ ]] \
-    || die interrupted_state_invalid
-  load_state_timestamps || { log interrupted_timestamps_invalid; die kernel_identity_mismatch; }
-  TRANSACTION=1
+# A journal that cannot be read, or whose target is now booted (it names OTHER only
+# as its read-only source), is no authority to settle anything. Revoke OTHER unless
+# its own records prove it untouched; keep every record as evidence. $2: journal|source.
+refuse_untrusted() {
+  local untouched=0
+  case "$1/$2" in
+    confirmed/*|absent/source) untouched=1 ;;
+  esac
+  if [[ "$2" == journal ]] && ! { read_intent && [[ "${INTENT_STATE}" != possible ]]; }; then untouched=0; fi
+  (( untouched )) || revoke_other || true
+  log interrupted_state_invalid
+  die kernel_identity_mismatch
+}
+
+# No journal: only the marker and OTHER's overlay are left. No marker or a pristine
+# one beside an absent/confirmed overlay is no evidence of a write; anything else is,
+# and settling it needs OTHER proven unlisted.
+recover_without_journal() {
+  local intent_dirty=1 acted=0
+  read_intent && [[ "${INTENT_STATE}" != possible ]] && intent_dirty=0
+  if (( ! intent_dirty )) && [[ "$1" == absent || "$1" == confirmed ]]; then
+    settle_intent || die intent_settlement_failed
+    RECOVERY=settled
+    return
+  fi
+  [[ -e "${INTENT}" || -L "${INTENT}" ]] && acted=1
+  if target_listed; then
+    acted=1
+    # With no journal, recovery can precede admission. Preserve selection
+    # before exclusion, without writing on the inconsistent-journal path.
+    (other_slot_clear save) || log 'no OS selection saved before exclusion'
+  fi
   clear_stale_mounts
-  die kernel_interrupted
+  revoke_other || die eligibility_revocation_failed
+  # A pending kernel with no journal can no longer spend its permission.
+  if [[ "$1" == pending ]]; then rm -f -- "${ARMED}" || die intent_settlement_failed; fi
+  # CeraUI requires a UUID attempt on an invalid overlay; never invent one.
+  ATTEMPT="${INTENT_ATTEMPT}"
+  [[ -n "${ATTEMPT}" ]] || ATTEMPT="${KERNEL_OVERLAY_ATTEMPT:-}"
+  if kernel_uuid_valid "${ATTEMPT}" && [[ "$1" != invalid ]]; then
+    write_invalid_overlay || die overlay_invalidation_failed
+    acted=1
+  fi
+  settle_intent || die intent_settlement_failed
+  if (( acted )); then RECOVERY=quarantined; else RECOVERY=settled; fi
+}
+
+# Settle what an earlier attempt left, under the same flock, before anything else:
+# keep a committed attempt for activation, quarantine an uncommitted one, preserve an
+# untouched rollback slot while offline, or refuse with the evidence in place.
+recover_staging() {
+  local overlay=absent untouched=0 own="${UPDATE_STATE_DIR}/slot-overlay-${BOOTED_NAME}.json"
+  # On trial, OTHER is the only proven root. Nothing here may revoke it.
+  if [[ -e "${own}" || -L "${own}" ]] && ! kernel_overlay_valid "${own}" confirmed; then
+    kernel_load_state "${UPDATE_STATE_DIR}" || KERNEL_STATE="" KERNEL_TARGET="" KERNEL_ATTEMPT=""
+    kernel_admit_booted "${BOOTED_NAME}" "$(current_boot_id)" && die kernel_activation_pending
+    die kernel_identity_mismatch
+  fi
+  if [[ -e "${OVERLAY}" || -L "${OVERLAY}" ]]; then
+    if kernel_load_overlay "${OVERLAY}"; then
+      overlay="${KERNEL_OVERLAY_STATUS}"
+    else
+      [[ $? != 2 ]] || refuse_untrusted dirty journal
+      overlay=dirty
+      KERNEL_OVERLAY_ATTEMPT=""
+    fi
+  fi
+  read_intent || [[ $? != 2 ]] || refuse_untrusted dirty journal
+  if ! kernel_load_state "${UPDATE_STATE_DIR}"; then
+    # An interrupted writer with inconsistent entry times needs its original
+    # anchors preserved. A partial decode can veto recovery, never authorize it.
+    [[ "$KERNEL_STATE" != staging ]] || refuse_untrusted "$overlay" journal
+    [[ "$overlay" == absent || "$overlay" == confirmed || "$overlay" == invalid ]] &&
+      gate_healthy_state && [[ "$HEALTHY_SLOT" == "$BOOTED_NAME" ]] &&
+      ( KERNEL_TARGET=""; kernel_booted_identity "$BOOTED_NAME" "" ) &&
+      kernel_retire_inconsistent "$UPDATE_STATE_DIR" "$BOOTED_NAME" || refuse_untrusted "$overlay" journal
+  fi
+  if [[ -z "${KERNEL_STATE}" ]]; then
+    recover_without_journal "${overlay}"
+    return
+  fi
+  case "${KERNEL_STATE}" in
+    failed|succeeded|rolled_back)
+      # A finished journal never vouches for a slot whose own record says unproven.
+      [[ "${overlay}" == absent || "${overlay}" == confirmed ]] || target_excluded || revoke_other || die eligibility_revocation_failed
+      # A finished kernel no longer needs its empty marker. Keep named OS markers.
+      if [[ -f "$ARMED" && ! -L "$ARMED" && ! -s "$ARMED" ]]; then
+        rm -f -- "$ARMED" || die intent_settlement_failed
+      fi
+      settle_intent || die intent_settlement_failed; RECOVERY=settled; return ;;
+    activating|activated)
+      if gate_selector "${BOOTED_NAME}" && kernel_replaced_trial "${BOOTED_NAME}" "${SELECTOR_ORDER}"; then
+        kernel_transition failed kernel_interrupted || die state_settlement_failed
+        RECOVERY=settled
+      else
+        RECOVERY=activation
+      fi
+      return ;;
+  esac
+  # Do not let a new request replace the old interrupted attempt's identity.
+  [[ "${KERNEL_TARGET}" == "${TARGET_NAME}" && "${KERNEL_BOOTED}" == "${BOOTED_NAME}" ]] \
+    || refuse_untrusted "${overlay}" source
+  ATTEMPT="${KERNEL_ATTEMPT}" PACKAGE="${KERNEL_PACKAGE}" VERSION="${KERNEL_VERSION}" DEB_SHA="${KERNEL_SHA}"
+  if [[ "${KERNEL_STATE}" != staging ]]; then
+    if kernel_overlay_matches "${OVERLAY}" pending; then
+      settle_intent || die intent_settlement_failed
+      RECOVERY=committed
+      return
+    fi
+    clear_stale_mounts
+    quarantine kernel_staging_failed || die "${REFUSE_REASON}"
+    RECOVERY=quarantined
+    return
+  fi
+  # Every writer, the marker-free base one included, revokes OTHER and invalidates its
+  # overlay before its first target write; `possible` precedes that write.
+  if read_intent "${ATTEMPT}"; then
+    case "${INTENT_STATE}" in
+      pristine) [[ "${overlay}" == pending ]] || untouched=1 ;;
+      "") [[ "${overlay}" == absent || "${overlay}" == confirmed ]] && untouched=1 ;;
+    esac
+  fi
+  if (( untouched )) && [[ "${overlay}" == absent || "${overlay}" == confirmed ]] && target_listed; then
+    gate_network || die "${REFUSE_REASON}"
+  fi
+  clear_stale_mounts
+  quarantine kernel_interrupted || die "${REFUSE_REASON}"
+  RECOVERY=quarantined
 }
 
 clear_stale_mounts() {
@@ -287,9 +422,14 @@ stage_main() {
   [[ "${COMMAND_TIMEOUT}" =~ ^[1-9][0-9]{0,3}$ ]] || die invalid_timeout
   exec 8>"${LOCK_DPKG_FRONTEND}" || die dpkg_lock_unavailable
   flock -n -x 8 || die dpkg_lock_busy
+  kernel_lock_activation 0 || die activation_lock_busy
   resolve_stage_slots
   recover_staging
-  [[ "${1:-}" != --recover ]] || return 0
+  if [[ "${1:-}" == --recover ]]; then
+    [[ "${RECOVERY}" != activation ]] || die kernel_activation_pending
+    return 0
+  fi
+  [[ "${RECOVERY}" != quarantined ]] || die kernel_interrupted
   while (($#)); do
     [[ $# -ge 2 ]] || die invalid_arguments
     case "$1" in
@@ -299,11 +439,9 @@ stage_main() {
     shift 2
   done
   kernel_uuid_valid "${ATTEMPT}" || die invalid_arguments
-  [[ "${PACKAGE}" =~ ^linux-image-[0-9]+[.][0-9]+[.][0-9]+-ceralive-rk3588$ &&
-     "${DEB_SHA}" =~ ^[0-9a-f]{64}$ ]] || die invalid_arguments
+  kernel_digest_valid "${DEB_SHA}" || die invalid_arguments
+  kernel_identity_valid "${PACKAGE}" "${VERSION}" "${DEB_SHA}" || die invalid_version
   RELEASE="${PACKAGE#linux-image-}"
-  [[ "${VERSION}" =~ ^[0-9]+[.][0-9]+[.][0-9]+-ceralive[1-9][0-9]*$ &&
-     "${VERSION%-ceralive*}" == "${RELEASE%-ceralive-rk3588}" ]] || die invalid_version
   local board_regex dtb size count listing available total free block_size required
   board_regex="$(kernel_json_field "${BOARD_BOOT}" kernel_package_regex)"
   dtb="$(kernel_json_field "${BOARD_BOOT}" dtb_name)"
@@ -315,26 +453,26 @@ stage_main() {
   listing="$(dpkg-deb --fsys-tarfile "${DEB}" | tar -tf -)" || die invalid_deb
   count="$(printf '%s\n' "${listing}" | wc -l)"
   [[ -r "${CAPABILITIES}" ]] && grep -q '"kernel-apt-stage"' "${CAPABILITIES}" || die capability_missing
-  [[ ! -e "${ARMED}" ]] || die activation_armed
-  case "$(kernel_json_field "${STATE}" state)" in
-    staging|staged|armed|activating|activated) die kernel_staged_pending ;;
-  esac
+  [[ ! -e "${ARMED}" || -s "${ARMED}" ]] || die activation_armed
+  [[ "${RECOVERY}" != committed && "${RECOVERY}" != activation ]] || die kernel_staged_pending
   gate_partlabel_guard || die "${REFUSE_REASON}"
   gate_dpkg_audit || die "${REFUSE_REASON}"
   gate_rauc_idle || die "${REFUSE_REASON}"
   gate_other_slot_pending || die "${REFUSE_REASON}"
   gate_hawkbit_idle || die "${REFUSE_REASON}"
   gate_healthy_state || die "${REFUSE_REASON}"
-  [[ "$(kernel_json_field "${HEALTHY_STATE_FILE}" slot)" == "${BOOTED_NAME}" ||
-     "$(kernel_json_field "${HEALTHY_STATE_FILE}" slot)" == "${BOOTED_SLOT}" ]] || die healthy_slot_mismatch
+  [[ "${HEALTHY_SLOT}" == "${BOOTED_NAME}" || "${HEALTHY_SLOT}" == "${BOOTED_SLOT}" ]] || die healthy_slot_mismatch
   capture_base_identity || { log booted_rauc_byte_identity_unavailable; die kernel_identity_mismatch; }
+  gate_network || die "${REFUSE_REASON}"
+  gate_selector "${BOOTED_NAME}" || die "${REFUSE_REASON}"
   require_slot_mirror || die "slot mirror unavailable"
 
   mkdir -p "${UPDATE_STATE_DIR}" || die state_directory_failed
-  STATE_TIMESTAMPS=()
+  write_intent pristine || die intent_persistence_failed
+  begin_staging || die staging_state_failed
   TRANSACTION=1
-  write_state staging "" || die staging_state_failed
   "${RAUC_BIN}" status mark-bad other >/dev/null || die mark_bad_failed
+  target_excluded || die eligibility_revocation_failed
   rm -f -- "${SYNC_RECEIPT_FILE}" || die receipt_retirement_failed
   delete_adaptive_index "${OTHER_SLOT_NAME}" || die index_retirement_failed
   if [[ -d "${RAUC_DATA_DIR}/slot.${OTHER_SLOT_NAME}" ]]; then
@@ -346,6 +484,8 @@ stage_main() {
   # Clear every owned mount from a killed attempt before repairing the target.
   clear_stale_mounts
   assert_unmounted
+  # A repair can change bytes before the read-write mount or any file copy.
+  write_intent possible || die intent_persistence_failed
   stage_worker "${E2FSCK_BIN}" -fy "${OTHER_SLOT_DEVICE}"
   local repair_rc=$?
   [[ "${repair_rc}" -le 1 ]] || die target_repair_failed
@@ -412,13 +552,18 @@ CHROOT
   slot_reserve_assert_ext4 "${OTHER_SLOT_DEVICE}" "${OTHER_SLOT_NAME}" || die slot_reserve_failed
   stage_worker "${E2FSCK_BIN}" -fn "${OTHER_SLOT_DEVICE}" || die final_fsck_failed
 
-  # Eligibility is ordered: overlay, mark-good, staged (the commit point).
-  kernel_atomic_write "${OVERLAY}" "$(printf '{"base_bundle_identity":%s,"kernel":{"package":"%s","version":"%s","deb_sha256":"%s"},"attempt":"%s","status":"pending","reason":null}' \
-    "${BASE_IDENTITY}" \
-    "${PACKAGE}" "${VERSION}" "${DEB_SHA}" "${ATTEMPT}")" || die pending_overlay_failed
-  "${RAUC_BIN}" status mark-good other >/dev/null || die mark_good_failed
-  write_state staged "" || die staged_state_failed
+  # `staged` is the commit point. It permits arming, never booting: only mark-active
+  # lists a trial, so OTHER stays unlisted here.
+  kernel_snapshot_matches "${STATE}" "${KERNEL_RECORD}" || die state_settlement_failed
+  local pending
+  printf -v pending '{"base_bundle_identity":%s,"kernel":{"package":"%s","version":"%s","deb_sha256":"%s"},"attempt":"%s","status":"pending","reason":null}' \
+    "${BASE_IDENTITY}" "${PACKAGE}" "${VERSION}" "${DEB_SHA}" "${ATTEMPT}"
+  kernel_atomic_write "${OVERLAY}" "${pending}" || die pending_overlay_failed
+  kernel_transition staged || die staged_state_failed
   COMMITTED=1
+  kernel_grant_matches "${OVERLAY}" "${pending}"$'\n' && target_excluded || die kernel_identity_mismatch
+  settle_intent || die intent_settlement_failed
+  target_excluded || die eligibility_revocation_failed
 }
 
 trap stage_exit EXIT

@@ -140,6 +140,7 @@ SIM=""
 
 mock_bs()      { CERALIVE_BOOT_STATE_FILE="${SIM}/boot_state.txt" CERALIVE_BOOT_ATTEMPTS="${BOOT_ATTEMPTS}" bash "${BOOT_STATE_SH}" "$@"; }
 mock_adapter() { CERALIVE_BOOT_STATE_FILE="${SIM}/boot_state.txt" CERALIVE_BOOT_ATTEMPTS="${BOOT_ATTEMPTS}" \
+                 CERALIVE_BOOT_DIR="${SIM}" CERALIVE_BOOT_SCRIPT_ABI="${BOOT_DIR}/boot-script-abi.sh" \
                  CERALIVE_BOOT_STATE_BIN="${BOOT_STATE_SH}" bash "${ADAPTER_SH}" "$@"; }
 
 mock_write_stubs() {
@@ -227,6 +228,7 @@ mock_run_healthcheck() {
    MOCK_DPKG_AUDIT_FILE="${SIM}/dpkg-audit" \
    PATH="${SIM}/bin:${PATH}" \
    CERALIVE_HEALTHCHECK_CONF="${SIM}/data/ceralive/update.conf" \
+   CERALIVE_ACTIVATION_LOCK="${SIM}/activation.lock" \
    CERALIVE_HEALTHCHECK_MARKER="${SIM}/data/ceralive/.slot-marked-good" \
    CERALIVE_HEALTHCHECK_BOOT_ID_FILE="${SIM}/boot-id" \
    CERALIVE_HEALTHCHECK_CMDLINE_FILE="${SIM}/cmdline" \
@@ -298,6 +300,8 @@ mock_check_prerequisites() {
 mock_init_board() {
   SIM="$(mktemp -d)"; CLEANUP_DIRS+=("${SIM}")
   mock_write_stubs
+  mkimage -A arm64 -O linux -T script -C none -n 'Rollback selector' \
+    -d "${BOOT_DIR}/boot.scr.cmd" "${SIM}/boot.scr" >/dev/null || exit 1
   mock_bs init >/dev/null                 # BOOT_ORDER="A B", both *_LEFT=BOOT_ATTEMPTS
   printf 'good\n' >"${SIM}/slot_A.bundle"
   printf 'good\n' >"${SIM}/slot_B.bundle"

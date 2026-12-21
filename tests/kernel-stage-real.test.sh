@@ -16,7 +16,7 @@ if [[ "$(id -u)" -ne 0 ]]; then
     CERALIVE_RUN_REAL_KERNEL_STAGE_CONTRACT=required bash "$0"
 fi
 [[ -f "${CERALIVE_KERNEL_STAGE_ROOTFS:?native Debian rootfs export required}" ]]
-for tool in losetup mkfs.ext4 mount umount chroot dpkg-deb rsync e2fsck jq; do command -v "${tool}" >/dev/null; done
+for tool in losetup mkfs.ext4 mount umount chroot dpkg-deb rsync e2fsck jq mkimage; do command -v "${tool}" >/dev/null; done
 source "${HERE}/lib/kernel-stage-fixture.sh"
 WORK="$(mktemp -d)"
 boot_loop="" target_loop=""
@@ -114,8 +114,8 @@ boot_loop="$(losetup --find --show "${FIXTURE}/boot.img")"
 target_loop="$(losetup --find --show "${FIXTURE}/target.img")"
 mount -o ro "${boot_loop}" "${FIXTURE}/booted"
 ln -sfn "${target_loop}" "${FIXTURE}/by-partlabel/rootfs_b"
-printf '{"boot_id":"fixture-boot","slot":"A","build_id":"fixture-build","dpkg_status_sha256":"%s"}\n' \
-  "$(sha256sum "${CERALIVE_DPKG_STATUS_FILE}" | cut -d' ' -f1)" >"${CERALIVE_HEALTHY_STATE_FILE}"
+printf '{"boot_id":"%s","slot":"A","build_id":"fixture-build","dpkg_status_sha256":"%s","recorded_at":"2026-10-01T00:00:00Z"}\n' \
+  "$(<"${CERALIVE_HEALTHCHECK_BOOT_ID_FILE}")" "$(sha256sum "${CERALIVE_DPKG_STATUS_FILE}" | cut -d' ' -f1)" >"${CERALIVE_HEALTHY_STATE_FILE}"
 printf 'BUILD_ID="fixture-build"\n' >"${FIXTURE}/os-release"
 export CERALIVE_OS_RELEASE_FILE="${FIXTURE}/os-release"
 export CERALIVE_KERNEL_BOOT_STAGING="${REPO}/mkosi/runtime/ceralive-kernel-boot-staging.sh"
@@ -133,9 +133,13 @@ chmod +x "${FIXTURE}/firmware-and-boot"
 export CERALIVE_KERNEL_BOOT_STAGING="${FIXTURE}/firmware-and-boot"
 # RAUC stub checks the observed target state. Mounted state is checked with real findmnt.
 before="$(sha256sum "${FIXTURE}/boot.img")"
+# These are independent test installs from the same mounted A. Do not turn
+# the preceding successful install into an orphan by deleting only its journal.
+reset_native_attempt() {
+  rm -f -- "${FIXTURE}/state/"{kernel-state.json,kernel-stage-intent.json,slot-overlay-B.json}
+}
 for tuple in '7.2.0 2' '7.3.0 1'; do
   read -r base revision <<<"${tuple}"
-  rm -f "${FIXTURE}/state/kernel-state.json"
   TEST_PACKAGE="linux-image-${base}-ceralive-rk3588" TEST_VERSION="${base}-ceralive${revision}"
   TEST_DEB="${FIXTURE}/${base}-${revision}.deb"
   TEST_SHA="$(sha256sum "${TEST_DEB}" | cut -d' ' -f1)"
@@ -166,17 +170,21 @@ for tuple in '7.2.0 2' '7.3.0 1'; do
   fi
   umount "${FIXTURE}/inspect"
   [[ "${before}" == "$(sha256sum "${FIXTURE}/boot.img")" ]]
+  reset_native_attempt
 done
-rm -f "${FIXTURE}/state/kernel-state.json"
 TEST_VERSION=7.3.0-ceralive2 TEST_DEB="${FIXTURE}/7.3.0-2.deb"
 TEST_SHA="$(sha256sum "${TEST_DEB}" | cut -d' ' -f1)"
 export TEST_VERSION TEST_DEB TEST_SHA
 set +e
 timeout --kill-after=15 300 flock -n -E 75 -x "${CERALIVE_UPDATE_LOCK_PATH}" "${CERALIVE_STAGE_SCRIPT}" \
-  --attempt cccccccc-cccc-4ccc-8ccc-cccccccccccc --deb "${TEST_DEB}" --package "${TEST_PACKAGE}" --version "${TEST_VERSION}" --sha256 "${TEST_SHA}"
+  --attempt cccccccc-cccc-4ccc-8ccc-cccccccccccc --deb "${TEST_DEB}" --package "${TEST_PACKAGE}" --version "${TEST_VERSION}" --sha256 "${TEST_SHA}" \
+  >"${WORK}/failed-install.log" 2>&1
 rc=$?
 set -e
-[[ "${rc}" -eq 75 && "$(<"${FIXTURE}/eligibility")" == bad ]]
+awk '{print}' "${WORK}/failed-install.log"
+[[ "${rc}" -eq 75 ]]
+grep -Fxq 'ceralive-kernel-stage: dpkg_install_failed' "${WORK}/failed-install.log"
+[[ "$(real_selector get-state B)" == bad && "$(real_selector get-order)" == A ]]
 [[ "$(jq -r .state "${FIXTURE}/state/kernel-state.json")" == failed ]]
 [[ "$(jq -r .status "${FIXTURE}/state/slot-overlay-B.json")" == invalid ]]
 [[ "${before}" == "$(sha256sum "${FIXTURE}/boot.img")" ]]

@@ -24,14 +24,70 @@ The template is not enabled at boot, and the helper accepts only `--arm`,
 `--disarm`, and `--now` (plus its no-argument shutdown mode). Calling the helper
 directly requires root. `--arm` checks RAUC's detailed slot status before writing
 `/data/ceralive/update-state/activation-armed`; a stale/no-pending slot cannot be
-armed. Both `--now` and the shutdown hook require that marker, the absence of
+armed. For OS installs, both `--now` and the shutdown hook require that marker, the absence of
 `/run/ceralive/streaming`, a two-slot system still booted from its current primary,
-and an other-slot installation newer than its last activation. Only then do they
-run **`rauc status mark-active other`** and remove the marker on success. If RAUC
+and an installation on the other slot that has not been selected. Only then do they
+run **`rauc status mark-active other`** and remove the marker on success. An OS
+marker names the target boot slot. OS arming flushes the file before renaming it
+and then flushes the directory. Both `--disarm` and successful selection
+flush the directory after removing the marker. If interrupted after selection, the next
+locked stage or mirror can retire it after ruling out a pending installation.
+The read-only mirror check never removes a marker. If RAUC
 fails, the marker remains for another attempt; if streaming is present, shutdown
 skips activation and `--now` refuses. `--now` changes only the next boot target;
 it does **not** request a reboot. The seven-day timer and notification policy
 belong to CeraUI, not this image helper.
+
+On RK3588, RAUC unlists the destination before installation. Selection puts
+it first in the boot order before RAUC saves its activation time. If interrupted
+there, that slot stays first even when its attempts run out and the previous
+slot starts. The helper does not select it again. Health confirmation records
+selection while the order still proves it, before a direct reinstall can
+unlist the destination. The locked mirror and kernel stage also save each selected OS
+identity in `os-selected-A.json` or `os-selected-B.json`. A direct second
+OS switch also preserves the running installation. These records cannot
+grant attempts. They match the installation timestamp and count exactly.
+Neither is a measure of which operation happened last.
+
+RAUC clears activation when it records a new OS install. A local kernel
+switch changes activation without changing the OS identity. When adopting
+an existing installation, the writers accept a valid activation on a listed
+slot or a slot with a confirmed local overlay. The first slot in the order
+also proves selection when the activation save was interrupted. Native GRUB
+uses the presence of RAUC activation, not the RK3588 order or receipts.
+
+`os_install_decision` in `ceralive-kernel-state-lib.sh` is shared by activation,
+health, mirroring and staging. A completed installation waits until its
+selection is proven. A slot still next to boot is protected even if already
+selected. When RAUC reports an installation status, only `ok` means success.
+`pending` retains the previous identity and `failed` records a new one, but
+neither can be activated. Once idle, a healthy source can replace either.
+A named marker authorizes selection, not a grant of more attempts. The gate
+uses the same rules for A and B. Passing it does not bypass kernel, health,
+RAUC idle or source identity checks.
+
+| Inactive slot history | Mirror and kernel stage |
+|---|---|
+| Factory, no RAUC install, before or after local kernel switches or rollback | Allow with or without an activation time. Local activation is not an OS install. |
+| No install, but an unresolved marker names the inactive slot | Refuse and keep the marker. A marker naming the running slot is spent. |
+| Selected RAUC install after a healthy return | Allow. Preserve its identity before another switch. |
+| Waiting install, or a selected trial still next to boot | Refuse. Keep its opportunity to start. |
+| Interrupted OS selection followed by fallback or a healthy return | Allow after the trial. Do not renew exhausted attempts. |
+| First OS install on factory A after kernel rollback | Protect the install until selection. Allow both writers after A confirms. |
+| First OS install on factory A after two healthy kernel switches | Same protection and release. |
+| Cut while writing factory A, status `pending`, no completed installation | Keep A unlisted. A verified mirror from B can replace the partial copy, then staging can proceed. |
+| Clock steps backward or forward between OS installation and activation | Protect an unselected install. Accept selection in either clock direction. |
+| Clock steps backward or forward around kernel rollback on A or B | Allow both writers after healthy fallback. The saved OS identity still matches. |
+| Clock steps backward or forward across two kernel switches | Local activation does not create a waiting OS install. |
+| Same version reinstalled across either clock step | A different install time or count needs a new selection. |
+| Clock steps backward or forward around interrupted OS selection | Use the order and exact identity, even without an activation timestamp. |
+| Direct reinstall interrupted at unlist, before saving status | The previous selected identity still matches. Allow replacement. An earlier unselected install is still protected. |
+| Direct reinstall interrupted after saving `pending` | Do not select partial content. Once idle, allow the healthy source to replace it. |
+| Reinstall after an exhausted trial, including interrupted selection or a clock change | Health saves the spent identity. Neither a reboot nor unlisting renews it or blocks a later writer. |
+| Kernel selection interrupted, then a cut while rolling back, with or without a prior partial OS install | Record `activated` before unlisting the exhausted target. The remaining marker cannot rearm it. Both writers can continue after recovery. |
+
+The factory tests start with factory A and one RAUC installation on B.
+Kernel staging still requires a known base identity on the running slot.
 
 An install by the dormant hawkBit updater or the manual `ceralive-update` script
 does not create CeraUI's `os-staged.json` receipt or enter its `os-staged` phase.
@@ -47,8 +103,7 @@ and `rauc status mark-active other` as selecting the other slot for the next boo
 [RAUC configuration](https://rauc.readthedocs.io/en/latest/reference.html#activate-installed),
 [RAUC activation](https://rauc.readthedocs.io/en/latest/using.html#manually-switch-to-a-different-slot).
 The helper parses RAUC's `--detailed --output-format=shell` key/value output
-without sourcing it; per-slot installation and activation timestamps establish
-whether an inactive rootfs has a newer staged installation. A shared activation
+without sourcing it. It does not order timestamps. A shared activation
 flock prevents two helper calls from racing. The marker directory is on `/data`
 so an armed installation survives an ordinary boot; the streaming sentinel and
 flock are on `/run` and do not.
@@ -62,6 +117,68 @@ No image containing this work has been built or booted yet. The RAUC 1.15.2
 source pin resolves the former kernel compatibility decision; this test is not
 a hardware shutdown receipt.
 
+## RK3588 boot-generation admission [PARTIAL]
+
+IS-13 v2 is fresh flash only. There is no legacy migration. The signed RK3588 OS
+bundle carries a read-only `install-check` hook and the v2 record reader. The
+hook checks the board compatible string itself because RAUC 1.15.2 uses it
+instead of its built-in compatible check. It checks that the mounted boot FAT
+belongs to the running rootfs disk and contains both a valid v2 selector and a
+valid v2 record. It also requires that record to list the running rootfs.
+Mixed, corrupt, missing or ambiguous media are refused before RAUC marks a
+slot bad or writes it.
+
+Before signing, the bundle builder checks the final ext4 for the approved
+boot-state programs, their executable modes and their RAUC handler bindings.
+If the rootfs ships a selector for boot-script sync, its v2 image must have a
+matching checksum and the approved body for the build's label policy.
+A bundle may omit both selector files, as the rollback probe does, to leave
+the live selector in place.
+On the device, selector sync requires two verified v2 selectors and a readable
+v2 record before it can write anything to the boot FAT. Direct RAUC state
+changes, including activation, also require the live selector to verify as v2.
+
+- `is13_booted_slot_not_admitted`: after a manual recovery boot, boot from a
+  slot already listed by the selector before retrying. If no admitted slot
+  boots, back up settings and reflash. Do not manually mark a slot good.
+- `is13_boot_media_unverified`: another attached CeraLive or Armbian disk
+  with the same `boot` or `rootfs_*` partition labels can make the inventory
+  ambiguous. Power down, remove the extra media, and retry from the intended
+  boot disk. The running root also needs `lsblk` with `PARTN` support (expected
+  on the Trixie images); missing support refuses rather than guessing. Check
+  the column on both fresh board images during qualification.
+
+The v2 root's pre-install handler refuses pre-v2 OS bundles before RAUC writes,
+even when the board matches. Certificate-only rotation remains independent.
+x86 retains its native GRUB path and has neither RK3588 fence. Fresh single-slot
+media pass admission but have no inactive rootfs to receive an OS update.
+
+On RK3588 the **running image** supplies `ceralive-pre-install`. For a v2
+rootfs image it checks that the target bootname is opposite the running one.
+Under the activation lock it ends any live target kernel attempt as `failed`
+with reason `kernel_interrupted`, removes its write intent, drops the arm
+marker and removes the target overlay. It flushes the journal and directory.
+If retirement fails, RAUC stops before writing. This happens before the
+bundle's install-check, so even a later rejection drops a staged kernel.
+An older running image still uses its old handler, including for the install
+that delivers this change. The protection starts after booting the new image.
+
+After admission, RAUC marks the destination bad through the v2 adapter before
+saving `pending` or writing the image. This removes the destination from the
+order without renewing the running slot's attempts. Neither an interrupted
+write nor a saved `failed` result can use the old kernel permission at
+shutdown. Once RAUC saves `ok`, explicit arming works even if power fails
+before the post-install hook. A new install does not inherit an earlier arm.
+
+RAUC's service log carries the refusal reason. The bundle hook also returns its
+reason through RAUC's `LastError`; a configured pre-install handler instead
+reports a generic handler error there. CeraUI can still show its generic
+`rauc_install_failed`; this change adds no UI mapping. English and
+es-419 release docs must tell users to back up settings and fresh-flash the
+board-matched image instead of retrying OTA, downgrading or reinitializing the
+boot record. They must explain the damaged-record boot stop and that single-slot
+OS replacement requires a reflash.
+
 ## Local kernel activation and recovery [PARTIAL]
 
 The kernel lane uses the same arm, disarm, immediate and shutdown interfaces.
@@ -73,16 +190,39 @@ inconsistent records refuse activation rather than falling back to bundle
 timestamps. The streaming sentinel still prevents selection; no helper requests
 a reboot.
 
-`--arm` durably writes `armed` before creating the shared activation marker.
-`--disarm` returns an armed kernel to `staged` and removes the marker, preserving
-its overlay. Before `mark-active other`, the helper writes `activating` with the
-current boot ID; after selector success it writes `activated`. A crash before
-selection is reconciled to `armed` when the same boot still sees another primary.
-Once the target is primary, recovery never re-arms it or resets its attempt
-budget.
+Staging leaves the kernel target unlisted. Only activation lists it.
+`--arm` durably writes `armed` before creating the empty kernel activation marker.
+For a kernel, that journal state suffices even if marker creation was interrupted.
+`--disarm` records `disarmed` in the pending overlay's existing reason field,
+returns the kernel to `staged` and removes the marker. Only explicit rearm
+clears that reason. An older `armed` journal cannot override disarm or select
+an identity in quarantine. Before `mark-active other`, the helper writes `activating` with the
+current boot ID after verifying exclusion. It checks the journal and overlay
+again before selection. Both OS and kernel switches refuse zero remaining
+fallback attempts on the checked selector. After selection the helper clears
+the marker and writes `activated`. An unlisted target with an unspent marker
+in `activating` returns to `armed`, even across reboot. Terminal kernel
+transitions retire permission.
+If the journal disappears, recovery also retires the orphaned permission
+before invalidating a pending kernel. If an older live journal names an
+already confirmed running target, health settles that journal as interrupted
+so the next update can proceed.
+
+Activation holds `/run/lock/ceralive-rauc-activate.lock` from before its first
+journal read through the selector change and the final journal write. Healthcheck
+takes that same lock before reconciliation, including on its fast path. It
+releases the lock during service checks, then reacquires it and compares the
+journal and running overlay byte for byte before mark-good. Contention or a changed snapshot stops
+confirmation. A target that boots with only a `staged` or `armed` journal
+cannot be confirmed. An activation marker alone cannot authorize the switch.
 
 The healthcheck reconciles before its already-confirmed fast exit and before
-mark-good. On a new target boot, `uname -r` must equal the release encoded in
+mark-good. It judges the running slot first. An absent overlay is normal for
+a full install, not a live trial. To settle an older live journal naming
+that OS, the health receipt must match the slot, build and package database.
+An invalid overlay cannot confirm, even on
+a manual boot. A pending overlay needs its matching switch or interrupted
+success. For pending and confirmed overlays, `uname -r` must equal the release encoded in
 the package name and `dpkg-query` must report that exact package installed at the
 expected version. A wrong release, missing package or wrong version never
 marks the target good or publishes healthy-state. The ordinary service,
@@ -95,13 +235,32 @@ already-confirmed fast path. If the system boots elsewhere while the target
 remains primary and has attempts, reconciliation leaves it pending. When the
 target is bad or no longer primary after a different boot, state becomes
 `rolled_back` and its package/version/digest enters quarantine. Reconciliation
-does not write the target filesystem or change its selector counters.
+does not write the target filesystem. A refused trial is unlisted without
+changing fallback retries or removing the last listed slot. Recovery from
+an unproven root cannot revoke the fallback.
 
 ## Durable identity records [EXISTS: host contract]
 
+Slot-sync and the healthcheck fast path read their boot-health receipt from one
+snapshot. All five fields must be valid. Nested or duplicate fields, vertical
+tabs and form feeds cannot certify the current boot. The shared validator
+requires the same release in the package name and version in journals,
+overlays and quarantine. Overlay and RAUC install counts use the same positive
+15-digit maximum. `tests/kernel-state-mutations.test.sh` checks the reader and
+consumer contracts against records from the shipped writers.
+
 All kernel JSON writes share `ceralive-kernel-state-lib.sh`: create a mode-0600
 temporary file beside the destination, fsync it, rename it, then fsync the
-directory. The records live in `/data/ceralive/update-state`:
+directory. The writer then reads the destination and checks every byte, including
+the final newline. Readers accept JSON whitespace and any member order, but
+reject NUL and other forbidden controls. A damaged quarantine blocks activation
+but a previously healthy root can renew if its build and package database
+match the existing health receipt. The same applies to an unreadable journal.
+With no outstanding write intent, health on that same verified slot can move
+an inconsistent regular file aside as `.inconsistent`. Staging recovery can
+also do this with a current boot receipt and no pending or inconsistent target
+overlay. The saved bytes are for inspection only. A retained rollback journal
+restores its quarantine entry. The records live in `/data/ceralive/update-state`:
 
 - `kernel-state.json`: schema 1, `attempt`, `package`, `version`, `deb_sha256`,
   `target_slot`, `booted_slot_at_stage`, `boot_id_at_activation` (null until
@@ -116,6 +275,9 @@ directory. The records live in `/data/ceralive/update-state`:
   `installedAt` and `installedCount`. A write-ahead invalid record contains only
   `status: "invalid"`, `attempt` and `reason`.
 
+The stager also keeps the private `kernel-stage-intent.json` (`attempt`,
+`target_write`), which no consumer reads; see [staging](kernel-staging.md).
+
 CeraUI acknowledgement adds only `acknowledged: true`; it must not remove the
 state, timestamps, identity or slot fields. Terminal reconciliation is
 idempotent: a crash after `succeeded` but before confirming the overlay, or
@@ -124,10 +286,52 @@ including after acknowledgement. A later verified mirror or full RAUC install
 may legitimately have retired the old overlay.
 
 Slot-sync refuses `kernel_staged_pending` for every nonterminal staging or
-activation state. After a verified mirror it durably copies the booted overlay
-or removes the target overlay when the booted slot has none. A full RAUC
-post-install hook clears only the installed rootfs slot's overlay after restoring
-its own GPT label. Cert-only installs do not retire rootfs overlays.
+activation state. A waiting OS install is protected even if RAUC still shows
+an older activation. Both writers retire the receipt and index and invalidate
+the target before repair. After a verified mirror slot-sync durably copies the booted overlay
+or removes the target overlay when the booted slot has none. After restoring
+the installed rootfs label, the post-install hook repeats the target overlay
+removal. Both hooks check the image class: a certificate-only bundle can have
+a rootfs in its target group but must not change that rootfs or its records.
+
+## Limits
+
+### RK3588 power cuts
+
+On RK3588 v2 media with an intact boot record and storage that honors completed
+flushes, the tested power cuts leave a complete slot to start. The destination
+is excluded while being written. A failed trial falls back while the confirmed
+slot has attempts left. The scripts do not restart a refused or cancelled
+update. This does not prevent a new arm request. CeraUI can automatically
+re-arm a cancelled kernel because it is still staged.
+
+Not promised: if faulty storage or a manual restore puts back an older valid
+file, the device may act on it. If the boot record itself is damaged, automatic
+boot stops and needs manual recovery.
+
+Linux flushes the storage cache after writing back the FAT boot record. This
+keeps a refused kernel unlisted and protects the first OS install even when
+RAUC has no previous status file to flush.
+
+No image ships before the separate v3 selector work (ADR-0019). With v2,
+if the trial uses all three attempts and the old system uses its remaining
+attempts before health, the device can stay on the failed trial. A combined
+Linux state record is separate work and cannot protect the boot record before
+Linux starts. Neither change is implemented or qualified here.
+
+These limits remain after v3:
+
+- A damaged quarantine cannot reconstruct earlier history beyond the retained
+  rollback journal. A second inconsistent record or an interrupted write plus
+  an inconsistent journal can still require manual recovery.
+- Kernel overlay checks verify version and release, not changes to valid base
+  installation counts or bundle digests. The separate OS selection record
+  checks both installation time and count.
+- Interrupted confirmation plus a lost overlay and a wrong installed version
+  can confirm the wrong version.
+- A leftover write marker without a journal can unlist a good rollback slot
+  until the next mirror.
+- These records cannot identify a manually started incomplete OS install.
 
 ## Capability release gate [PARTIAL: images on beta only, none on stable]
 
@@ -146,9 +350,39 @@ explicitly empty `KERNEL_STAGE_MIN_CERAUI` turns it OFF. Devices already deploye
 receive the capability only with a RAUC OS update that carries the stager. The base eight capabilities remain
 unchanged.
 
+`kernel-stage-recover` advertises the stager's `--recover` contract (exit 0 only once
+the record is settled) over the version-2 boot-state record. It is emitted only with
+`kernel-apt-stage`, the version-2 `ceralive-boot-state` and that stager installed, and
+the pinned payload at or above `KERNEL_STAGE_RECOVER_MIN_CERAUI`. CeraUI's capability
+reader rejects the whole file on an unknown feature, so the minimum has no default:
+the feature stays OFF until a CeraUI release that knows the token is pinned.
+[`versions.yaml`](../versions.yaml) defines the current CeraUI pin (`CeraUI.pin`).
+Pin the separate CeraUI recovery change only after a paired
+update-path conformance run; the host producer contract is not that receipt.
+
 `tests/kernel-state-machine.bats` drives the real activation and healthcheck
 CLIs against real state files and the real selector core, with only device
 command boundaries stubbed. Named SIGKILL checkpoints cover selection,
-mark-good and terminal-side-effect interruption. The slot-sync and post-install
+mark-good and terminal-side-effect interruption. The handoff cases include
+older arms after disarm and rollback, an older switch on a confirmed OS,
+interrupted OS selection, and inconsistent journal and quarantine recovery.
+The OS cases interrupt selection before RAUC saves status and follow both
+fallback and a healthy return to the original slot. The write-boundary search
+checks 119 original combinations across 20 cases, 125 including selection
+receipt changes, for incomplete destinations, cancelled activations and
+refused kernel trials. These are not separate reboot runs. It does not simulate hardware
+damage or every possible sequence of commands.
+The slot-sync and post-install
 tests cover overlay replacement and retirement. These host tests do not replace
 the two-board kernel drill or privileged loop/chroot acceptance.
+
+`tests/lib/update-histories.py` explores legal command prefixes through depth
+five using the directory-backed RAUC fixture and real pre-install, selector,
+health, activation, mirror and kernel scripts. It includes completed, failed
+and interrupted installs over staged and armed kernels and a cut between
+`ok` and post-install. It branches at recorded flushes,
+including the interval between unlisting and status publication. Clock steps
+change fixture times, not the host clock. Each equivalent prefix carries a
+count; each writer starts from its own copy of the saved state. Counts are
+weighted histories, not separate boots. The search is bounded, not a claim
+about all longer histories, controller failures or physical power cuts.

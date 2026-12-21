@@ -52,6 +52,7 @@ esac
 SH
 cat >"$work/bin/stat" <<'SH'
 #!/bin/bash
+[[ "$*" == '-f -c %b %S %a /data' ]] || exec /usr/bin/stat "$@"
 if [[ ${SMALL_FS:-0} == 1 ]]; then echo '65536 4096 60000'
 elif [[ ${LOW_FREE:-0} == 1 ]]; then echo '440000 4096 60000'
 else echo '440000 4096 300000'; fi
@@ -78,9 +79,10 @@ if SMALL_FS=1 bash "$helper" --finish; then exit 1; fi
 [[ -e "$work/grow.dat" ]]
 bash "$helper"
 # Exercise the actual health consumer at mark_good, with no real RAUC effects.
+install -m644 mkosi/runtime/ceralive-{kernel,healthy}-state-lib.sh "$work/"
 sed '/^if \[\[ "${1:-}" == --partlabel-guard \]\]; then/,$d' mkosi/runtime/ceralive-healthcheck.sh >"$work/health"
 (
-  export CERALIVE_KERNEL_STATE_LIB="$PWD/mkosi/runtime/ceralive-kernel-state-lib.sh"
+  export CERALIVE_ACTIVATION_LOCK="$work/activation.lock"
   source "$work/health"
   partlabel_guard_ok() { return 0; }
   dpkg_integrity_ok() { return 0; }
@@ -119,8 +121,8 @@ for _ in {1..8}; do
   if MEDIA_BYTES=8000000000 bash "$helper" >"$work/capacity-error" 2>&1; then exit 1; else [[ "$?" == 78 ]]; fi
 done
 [[ "$selected" == AAABBBAA ]]
-grep -qx 'BOOT_A_LEFT=0' "$CERALIVE_BOOT_STATE_FILE"
-grep -qx 'BOOT_B_LEFT=0' "$CERALIVE_BOOT_STATE_FILE"
+[[ "$(bs get-left A)" == 0 ]]
+[[ "$(bs get-left B)" == 0 ]]
 ! grep -Eq '^(reboot|restart|reset)( |$)' "$CONTROL_CALLS"
 echo 'capacity boundary, terminal refusal and finite boot-attempt regression pass'
 

@@ -12,6 +12,7 @@ source "${HERE}/real-rauc-fixture-lib.sh"
 WORK="$(mktemp -d "${TMPDIR:-/var/tmp}/ceralive-rauc-contract.XXXXXX")"
 CONF="${WORK}/system.conf"
 BUNDLE="${WORK}/bundle/probe.raucb"
+LEGACY_BUNDLE="${WORK}/bundle/pre-v2.raucb"
 service_pid=""
 client_pid=""
 priority_dir=/dev/disk/by-partlabel
@@ -163,7 +164,7 @@ on_exit() {
   trap - EXIT INT TERM ERR
   if (( rc != 0 )); then
     local log
-    for log in "${WORK}"/{bundle-build,service-interrupted,client-interrupted,service-retry,client-retry,service-gpt,client-gpt,rotation-build,rotation-extract,rotation-sign,service-rotation,client-rotation}.log; do
+    for log in "${WORK}"/{bundle-build,legacy-bundle,service-admission-*,client-admission-*,service-interrupted,client-interrupted,service-retry,client-retry,service-gpt,client-gpt,rotation-build,rotation-extract,rotation-sign,service-rotation,client-rotation}.log; do
       if [[ -s "${log}" ]]; then
         printf 'real RAUC failure context: %s\n' "${log##*/}" >&2
         sed -n '1,80p' "${log}" >&2
@@ -180,7 +181,10 @@ trap 'rc=$?; printf "real RAUC command failed: line=%s status=%s command=%s\n" "
 
 start_service() {
   local log="$1" _
-  run_service() { exec sudo -n env PATH="${WORK}/bin:${PATH}" rauc -d -c "${CONF}" service --override-boot-slot=A; }
+  run_service() { exec sudo -n env PATH="${WORK}/bin:${PATH}" CERALIVE_BOOT_DIR="${WORK}/fat" \
+    CERALIVE_UPDATE_STATE_DIR="${WORK}/data/update-state" CERALIVE_ACTIVATION_LOCK="${WORK}/activation.lock" \
+    CERALIVE_KERNEL_STATE_LIB="${PIPELINE_DIR}/mkosi/runtime/ceralive-kernel-state-lib.sh" \
+    rauc -d -c "${CONF}" service --override-boot-slot=A; }
   run_service >"${log}" 2>&1 &
   service_pid=$!
   for _ in $(seq 1 100); do
@@ -229,7 +233,7 @@ for tool in rauc mkfs.ext4 debugfs findmnt losetup sudo timeout flock openssl bu
   command -v "${tool}" >/dev/null 2>&1 || { printf 'missing real RAUC prerequisite: %s\n' "${tool}" >&2; exit 127; }
 done
 sudo -n true
-mkdir -p "${WORK}"/{bundle,data,pki,slot-a-tree/{etc,sbin},slot-b-tree/{etc,sbin},update-tree/{etc,sbin}}
+mkdir -p "${WORK}"/{bin,bundle,data,pki,slot-a-tree/{etc,sbin},slot-b-tree/{etc,sbin},update-tree/{etc,sbin}}
 mkdir -p "${WORK}/data/certs"
 printf 'cert-slot-initial\n' >"${WORK}/data/certs/.rauc-certs-slot"
 for tree in slot-a-tree slot-b-tree update-tree; do
@@ -253,6 +257,7 @@ cp "${PIPELINE_DIR}/mkosi/platform/boot/ceralive-boot-state.sh" "${WORK}/ceraliv
 # core must be staged with it and named via CERALIVE_BOOT_STATE_CORE at every call.
 cp "${PIPELINE_DIR}/mkosi/platform/boot-state-core.sh" "${WORK}/boot-state-core.sh"
 cp "${PIPELINE_DIR}/mkosi/platform/boot/ceralive-rauc-boot-adapter.sh" "${WORK}/ceralive-rauc-boot-adapter.sh"
+cp "${PIPELINE_DIR}/mkosi/platform/boot/boot-script-abi.sh" "${WORK}/boot-script-abi.sh"
 chmod +x "${WORK}"/ceralive-*.sh
 ln -s "${PIPELINE_DIR}/.dev-keys/dev-root-ca.pem" "${WORK}/pki/root-ca.pem"
 ln -s "${PIPELINE_DIR}/.dev-keys/dev-chain.pem" "${WORK}/pki/chain.pem"
@@ -266,6 +271,7 @@ work="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 printf '%s\n' "$*" >>"${work}/backend.calls"
 CERALIVE_BOOT_STATE_FILE="${work}/boot_state.txt" CERALIVE_BOOT_STATE_BIN="${work}/ceralive-boot-state.sh" \
   CERALIVE_BOOT_STATE_CORE="${work}/boot-state-core.sh" \
+  CERALIVE_BOOT_DIR="${work}/fat" CERALIVE_BOOT_SCRIPT_ABI="${work}/boot-script-abi.sh" \
   CERALIVE_KERNEL_CMDLINE_FILE="${work}/cmdline" CERALIVE_BOOT_ATTEMPTS=3 \
   bash "${work}/ceralive-rauc-boot-adapter.sh" "$@"
 if [[ -f "${work}/interrupt" && "$*" == "set-state B bad" ]]; then
@@ -283,12 +289,17 @@ ROOT="${generated_root}" SERIAL_CONSOLE="ttyS2:1500000" \
   DTB_NAME="rk3588-rock-5b-plus.dtb" BOARD_ID="rock-5b-plus" \
   COMPATIBLE_STRING="ceralive-rock-5b-plus" SINGLE_SLOT_FALLBACK="false" \
   bash "${PIPELINE_DIR}/mkosi/platform/boot/install-boot.sh" rootfs >/dev/null
+cp -a "${generated_root}/." "${WORK}/update-tree/"
+printf 'PARTLABEL=data /data ext4 defaults,noatime,nofail,x-systemd.growfs 0 2\n' >>"${WORK}/update-tree/etc/fstab"
+SERIAL_CONSOLE=ttyS2:1500000 DTB_NAME=rk3588-rock-5b-plus.dtb BOARD_ID=rock-5b-plus \
+  bash "${PIPELINE_DIR}/mkosi/platform/boot/install-boot.sh" boot-partition "${WORK}/fat" >/dev/null
 sed -e "s|^data-directory=/data/ceralive/rauc$|data-directory=${WORK}/data/rauc|" \
   -e "s|^bootloader-custom-backend=.*$|bootloader-custom-backend=${WORK}/backend.sh|" \
   -e "s|^path=/etc/rauc/ceralive-keyring.pem$|path=${WORK}/pki/root-ca.pem|" \
   -e "s|^device=/dev/disk/by-partlabel/rootfs_a$|device=${WORK}/slot-a.ext4|" \
   -e "s|^device=/dev/disk/by-partlabel/rootfs_b$|device=${WORK}/slot-b.ext4|" \
   -e "s|^device=/data/ceralive/certs/.rauc-certs-slot$|device=${WORK}/data/certs/.rauc-certs-slot|" \
+  -e "s|^pre-install=.*$|pre-install=${generated_root}/usr/lib/rauc/ceralive-pre-install|" \
   -e 's|^post-install=/usr/lib/rauc/ceralive-post-install$|post-install=/bin/true|' \
   "${generated_root}/etc/rauc/system.conf" >"${CONF}"
 sudo -n mkdir -p "${WORK}/data/rauc"
@@ -311,6 +322,84 @@ CERALIVE_BOOT_STATE_FILE="${WORK}/boot_state.txt" CERALIVE_BOOT_STATE_CORE="${WO
 COMPATIBLE_STRING=ceralive-rock-5b-plus BUNDLE_VERSION=runtime-contract BUNDLE_OUT_DIR="${WORK}/bundle" \
   BUNDLE_TS=probe CERALIVE_RAUC_PKI_DIR="${WORK}/pki" \
   bash "${PIPELINE_DIR}/lib/build-bundle.sh" rock-5b-plus "${WORK}/update-tree" >"${WORK}/bundle-build.log" 2>&1
+
+# Sign a pre-v2 bundle with the same rootfs payload and board compatible, but
+# with the pre-v2 manifest (no RK hook or generation metadata).
+(
+  export CERALIVE_RAUC_PKI_DIR="${WORK}/pki"
+  # shellcheck source=../lib/build-bundle.sh
+  source "${PIPELINE_DIR}/lib/build-bundle.sh"
+  rauc --keyring="${RAUC_ROOT_CA}" extract "${BUNDLE}" "${WORK}/legacy-content"
+  rm -- "${WORK}/legacy-content/"{install-check.sh,layout-check,boot-script-abi.sh,ceralive-boot-state.sh,boot-state-core.sh}
+  write_manifest "${WORK}/legacy-content/manifest.raucm" ceralive-rock-5b-plus runtime-contract-pre-v2
+  bundle_with_rauc "${WORK}/legacy-content" "${LEGACY_BUNDLE}"
+) >"${WORK}/legacy-bundle.log" 2>&1
+
+# Run the real service and CLI. The actual backing images, persistent RAUC
+# files and both views of the selector must be unchanged, and no boot-backend
+# mutation may have been attempted. The positive install below is the control.
+admission_snapshot() {
+  sudo -n sha256sum "${WORK}/"{slot-a.ext4,slot-b.ext4,boot_state.txt,fat/boot_state.txt,fat/boot.scr} &&
+    sudo -n sh -c 'cd "$1" && find . -type f -print0 | sort -z | xargs -0r sha256sum' _ "${WORK}/data/rauc"
+}
+expect_admission_refusal() {
+  local name="$1" bundle="$2" reason="$3" rc=0 before after status_before status_after last_error cli_reason grep_rc=0
+  local service_log="${WORK}/service-admission-$1.log" client_log="${WORK}/client-admission-$1.log"
+  start_service "${service_log}"
+  status_before="$(rauc -c "${CONF}" status --detailed --output-format=json)"
+  before="$(admission_snapshot)"
+  : >"${WORK}/backend.calls"
+  timeout 60 rauc -c "${CONF}" install "${bundle}" >"${client_log}" 2>&1 || rc=$?
+  [[ "${rc}" == 1 ]]
+  grep -Fq "${reason}" "${service_log}"
+  cli_reason="${reason}"
+  # A configured handler emits the exact reason to the service's status log;
+  # RAUC promotes only the process failure to LastError. A bundle hook instead
+  # propagates its final stderr line into LastError.
+  [[ "${name}" != v2-to-legacy ]] || cli_reason='Pre-install handler error:'
+  grep -Fq "${cli_reason}" "${client_log}"
+  last_error="$(busctl --system --auto-start=no get-property de.pengutronix.rauc / de.pengutronix.rauc.Installer LastError)"
+  [[ "${last_error}" == *"${cli_reason}"* ]]
+  status_after="$(rauc -c "${CONF}" status --detailed --output-format=json)"
+  after="$(admission_snapshot)"
+  [[ "${status_before}" == "${status_after}" && "${before}" == "${after}" ]]
+  grep -qE '^set-(state|primary)([[:space:]]|$)' "${WORK}/backend.calls" || grep_rc=$?
+  case "${grep_rc}" in
+    0) printf 'FAIL %s: boot backend mutation was attempted\n' "${name}" >&2; return 1 ;;
+    1) ;;
+    *) printf 'FAIL %s: cannot read boot backend calls\n' "${name}" >&2; return 1 ;;
+  esac
+  stop_service
+  release_harness_mounts
+  printf 'ADMISSION_REFUSAL=PASS %s %s slots/status/record unchanged\n' "${name}" "${reason}"
+}
+
+cp "${WORK}/fat/boot_state.txt" "${WORK}/fat-v2-record"
+cp "${WORK}/fat/boot.scr" "${WORK}/fat-v2-selector"
+cp "${WORK}/boot_state.txt" "${WORK}/backend-v2-record"
+legacy_conf="${WORK}/system-pre-v2.conf"
+sed '/^pre-install=/d' "${CONF}" >"${legacy_conf}"
+# The CI service uses the modern custom backend for status; only the admission
+# hook's synthetic boot FAT holds the legacy selector and record in this leg.
+printf 'echo legacy selector\n' >"${WORK}/legacy-selector.cmd"
+mkimage -A arm64 -O linux -T script -C none -n 'Legacy admission fixture' \
+  -d "${WORK}/legacy-selector.cmd" "${WORK}/fat/boot.scr" >/dev/null
+printf 'BOOT_ORDER=A B\nBOOT_A_LEFT=3\nBOOT_B_LEFT=3\n' >"${WORK}/fat/boot_state.txt"
+CONF="${legacy_conf}"
+expect_admission_refusal legacy-to-v2 "${BUNDLE}" is13_boot_selector_requires_reflash
+cp "${WORK}/fat-v2-selector" "${WORK}/fat/boot.scr"
+cp "${WORK}/fat-v2-record" "${WORK}/fat/boot_state.txt"
+CONF="${WORK}/system.conf"
+expect_admission_refusal v2-to-legacy "${LEGACY_BUNDLE}" is13_bundle_generation_refused
+
+# The mount inventory and the service say A, but the selector lists only B.
+state set-primary B >/dev/null
+state set-state A bad >/dev/null
+[[ "$(state get-order)" == B ]]
+sudo -n cp "${WORK}/boot_state.txt" "${WORK}/fat/boot_state.txt"
+expect_admission_refusal booted-a-unlisted "${BUNDLE}" is13_booted_slot_not_admitted
+sudo -n cp "${WORK}/backend-v2-record" "${WORK}/boot_state.txt"
+cp "${WORK}/fat-v2-record" "${WORK}/fat/boot_state.txt"
 
 printf 'RAUC_VERSION=%s\n' "$(rauc --version)"
 a_before="$(sha256sum "${WORK}/slot-a.ext4" | cut -d' ' -f1)"

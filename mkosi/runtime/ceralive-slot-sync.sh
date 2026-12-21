@@ -39,7 +39,7 @@
 #      is in progress and must never race a local mirror).
 #   4. the OTHER (non-booted) rootfs-class slot is installed-but-not-activated
 #      (from `rauc status --detailed --output-format=json`: it has an
-#      `installed` timestamp but no `activated` one) — a genuine pending OTA is
+#      installation with no evidence of selection). A pending OTA is
 #      staged there and must never be silently overwritten by a mirror.
 #   5. rauc-hawkbit-updater.service is active (an automatic OTA install may be
 #      staging into the very slot this script is about to overwrite).
@@ -47,12 +47,21 @@
 #      sha256 + build_id (the G3 lagged-mirror gate: only a state that has
 #      already survived a reboot and the boot healthcheck may ever be mirrored
 #      — an absent or stale healthy-state.json refuses closed).
+#   7. network-not-connected: an autoconnect station Wi-Fi profile is saved but
+#      no usable non-hotspot IPv4 default route is up (IS-13: an offline device
+#      keeps its untouched rollback slot).
+#   8. the selector pair is not the qualified one (boot.scr importing the
+#      version-2 record, a record reading as version 2) or the booted slot is not
+#      listed in the record's order, so revoking OTHER could leave nothing to boot.
+# After mark-bad, the record's order must no longer list OTHER before anything
+# writes it: `bad` alone can mean an exhausted slot the selector still boots.
 #
-# LOCK ORDER (run only, both `flock -n`, both held for the whole operation):
+# LOCK ORDER (run only, nonblocking, held for the whole operation):
 #   1. /run/lock/ceralive-update.lock  — the SAME lock /usr/local/bin/ceralive-
 #      update takes, so a local mirror and a real bundle install can never race.
 #   2. /var/lib/dpkg/lock-frontend      — so a concurrent apt/dpkg transaction on
 #      the booted slot cannot mutate package state mid-mirror.
+#   3. /run/lock/ceralive-rauc-activate.lock protects selector and overlay changes.
 #
 # THE NON-RECURSIVE BIND MOUNT (why `mount --bind`, never `--rbind`): the FAT
 # `/boot` partition is mounted OVER an ext4 `/boot` directory that also exists
@@ -109,11 +118,14 @@
 
 set -uo pipefail
 
-# Also sourceable as the shared, read-only six-gate reader for kernel staging.
+# Also sourceable as the shared, read-only gate reader for kernel staging.
 state_lib="$(dirname "${BASH_SOURCE[0]}")/ceralive-kernel-state-lib.sh"
 [[ -f "${state_lib}" ]] || state_lib=/usr/lib/ceralive/ceralive-kernel-state-lib.sh
 # shellcheck source=mkosi/runtime/ceralive-kernel-state-lib.sh
 source "${CERALIVE_KERNEL_STATE_LIB:-${state_lib}}"
+healthy_state_lib="$(dirname "${state_lib}")/ceralive-healthy-state-lib.sh"
+# shellcheck source=mkosi/runtime/ceralive-healthy-state-lib.sh
+source "${healthy_state_lib}"
 
 PROG="ceralive-slot-sync"
 
@@ -123,6 +135,7 @@ LOCK_DPKG_FRONTEND="${CERALIVE_DPKG_LOCK_FRONTEND:-/var/lib/dpkg/lock-frontend}"
 PARTLABEL_FAILURE="${CERALIVE_PARTLABEL_FAILURE:-/run/ceralive/partlabel-guard.failed}"
 DATA_ROOT="${CERALIVE_SLOT_SYNC_DATA_ROOT:-/data}"
 UPDATE_STATE_DIR="${CERALIVE_UPDATE_STATE_DIR:-${DATA_ROOT}/ceralive/update-state}"
+ARMED="${CERALIVE_ACTIVATION_STATE_DIR:-${UPDATE_STATE_DIR}}/activation-armed"
 HEALTHY_STATE_FILE="${CERALIVE_HEALTHY_STATE_FILE:-${UPDATE_STATE_DIR}/healthy-state.json}"
 SYNC_RECEIPT_FILE="${CERALIVE_SYNC_RECEIPT_FILE:-${UPDATE_STATE_DIR}/sync-receipt.json}"
 RAUC_DATA_DIR="${CERALIVE_RAUC_DATA_DIR:-${DATA_ROOT}/ceralive/rauc}"
@@ -140,6 +153,9 @@ HAWKBIT_SERVICE="${CERALIVE_HAWKBIT_SERVICE:-rauc-hawkbit-updater.service}"
 OS_RELEASE_FILE="${CERALIVE_OS_RELEASE_FILE:-/etc/os-release}"
 IMAGE_VERSION_FILE="${CERALIVE_IMAGE_VERSION_FILE:-/etc/ceralive/image-build-commit}"
 OS_RELEASE_VERSION_FILE="${CERALIVE_OS_RELEASE_VERSION_FILE:-/etc/ceralive/os-release-version}"
+BOOT_DIR="${CERALIVE_BOOT_DIR:-/boot}"
+BOOT_SCRIPT_ABI="${CERALIVE_BOOT_SCRIPT_ABI:-/usr/lib/ceralive/boot-script-abi.sh}"
+RAUC_CONF="${CERALIVE_PARTLABEL_RAUC_CONF:-/etc/rauc/system.conf}"
 
 # Test seams: stubbed in the offline proof harness; the real tools on device.
 RAUC_BIN="${RAUC_BIN:-rauc}"
@@ -153,6 +169,7 @@ E2FSCK_BIN="${E2FSCK_BIN:-e2fsck}"
 FINDMNT_BIN="${FINDMNT_BIN:-findmnt}"
 SYNC_BIN="${SYNC_BIN:-sync}"
 SHA256SUM_BIN="${SHA256SUM_BIN:-sha256sum}"
+BOOT_STATE_BIN="${BOOT_STATE_BIN:-ceralive-boot-state}"
 
 readonly EX_REFUSE=75
 
@@ -173,6 +190,7 @@ REFUSE_REASON=""
 HEALTHY_STATE_BOOT_MATCH=0
 HEALTHY_STATE_SHA_MATCH=0
 HEALTHY_STATE_BUILD_MATCH=0
+SELECTOR_ORDER=""
 
 cleanup_mounts() {
   if [[ "${SOURCE_MOUNTED}" -eq 1 ]]; then
@@ -226,14 +244,6 @@ on_sigterm() {
 
 json_str() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'; }
 json_bool() { [[ "${1:-0}" -eq 1 ]] && printf 'true' || printf 'false'; }
-
-# _json_flat_field <file> <field> — a flat "field":"value" string out of a
-# small, non-nested JSON document (healthy-state.json). Absent/malformed -> "".
-_json_flat_field() {
-  local file="$1" field="$2"
-  [[ -f "${file}" ]] || { printf ''; return 0; }
-  sed -n "s/.*\"${field}\"[[:space:]]*:[[:space:]]*\"\\([^\"]*\\)\".*/\\1/p" "${file}" | head -n1
-}
 
 # RAUC emits compact JSON with a slots array of single-key objects. Recursion
 # balances arbitrary object depth (including slot_status.bundle on RAUC 1.15);
@@ -385,12 +395,55 @@ gate_rauc_idle() {
 }
 
 gate_other_slot_pending() {
+  local source details booted
   resolve_other_rootfs_slot || return 1
-  if json_has_object "${OTHER_SLOT_OBJECT}" installed && ! json_has_object "${OTHER_SLOT_OBJECT}" activated; then
-    REFUSE_REASON="other-slot-pending-activation"
-    return 1
+  source="$(booted_rootfs_slot_object)" || return 1
+  booted="$(json_field "$source" bootname)"
+  # Qualify the order before trusting it to persist selection evidence.
+  native_grub_backend || gate_selector "$booted" || return 1
+  other_slot_clear save || return 1
+  # Preserve both identities before the order or activation records change.
+  REFUSE_REASON=kernel_identity_mismatch
+  if ! native_grub_backend && json_has_object "$source" slot_status; then
+    details="$(kernel_json_object "$source" slot_status)" || return 1
+    if json_has_object "$details" installed; then
+      os_install_clear "$details" "$booted" save "$booted" || return 1
+    fi
   fi
-  return 0
+  # Only locked writers retire an OS marker, after ruling out a waiting install.
+  [[ ! -e "$ARMED" ]] || { rm -f -- "$ARMED" && "${SYNC_BIN}" "${ARMED%/*}"; }
+}
+
+other_slot_clear() {
+  local details="$OTHER_SLOT_OBJECT"
+  REFUSE_REASON="other-slot-pending-activation"
+  local target=""
+  [[ ! -L "$ARMED" ]] || return 1
+  if [[ -e "$ARMED" ]]; then
+    [[ -f "$ARMED" ]] && kernel_read_document "$ARMED" target && [[ "$target" =~ ^\"[AB]\"[[:space:]]*$ ]] || return 1
+  fi
+  if json_has_object "$details" slot_status; then
+    ! json_has_object "${details%%\"slot_status\"*}" installed || return 1
+    details="$(kernel_json_object "$details" slot_status)" || return 1
+  fi
+  os_install_clear "$details" "$(json_field "$OTHER_SLOT_OBJECT" bootname)" "${1:-check}" \
+    "$(json_field "$(booted_rootfs_slot_object)" bootname)" "${target%$'\n'}"
+}
+
+os_install_clear() {
+  local installed activated stamp="" count="" activation="" mode=$3
+  if json_has_object "$1" installed; then
+    installed="$(kernel_json_object "$1" installed)" && stamp="$(kernel_json_string "$installed" timestamp)" &&
+      [[ -n $stamp ]] || return 1
+    count="$(kernel_json_member "$installed" count)"
+    if activated="$(kernel_json_object "$1" activated)"; then
+      activation="$(kernel_json_string "$activated" timestamp)" || return 1
+    fi
+  fi
+  if native_grub_backend; then mode=native; fi
+  os_install_decision "$UPDATE_STATE_DIR" "$2" "$4" "$mode" "$stamp" "$count" "$activation" \
+    "$(kernel_json_string "$1" status)" "${5:-}" || return 1
+  os_replaceable
 }
 
 gate_hawkbit_idle() {
@@ -419,31 +472,131 @@ current_build_id() {
   printf '%s' "${id}"
 }
 
+# Reject an unusable mirror source before revoking or writing OTHER.
+gate_mirror_source() {
+  local booted="$1"
+  REFUSE_REASON="healthy-state-mismatch"
+  if [[ "${HEALTHY_SLOT}" != "${booted}" ]]; then
+    kernel_rootfs_valid "${HEALTHY_SLOT}" &&
+      [[ "$(json_field "$(json_slot_object "$(rauc_status_json)" "${HEALTHY_SLOT}")" state)" == booted ]] || return 1
+  fi
+  REFUSE_REASON="invalid booted kernel overlay"
+  kernel_slot_valid "${booted}" || return 1
+  kernel_booted_identity "${booted}" "" || return 1
+  # Copying spreads this record to both slots, so it must also agree with its journal.
+  [[ -z "${KERNEL_OVERLAY_RECORD}" || "${KERNEL_OVERLAY_ATTEMPT}" != "${KERNEL_ATTEMPT}" ]] || kernel_overlay_bound
+}
+
 gate_healthy_state() {
+  HEALTHY_STATE_BOOT_MATCH=0
+  HEALTHY_STATE_SHA_MATCH=0
+  HEALTHY_STATE_BUILD_MATCH=0
   if [[ ! -r "${HEALTHY_STATE_FILE}" ]]; then
     REFUSE_REASON="healthy-state-missing"
     return 1
   fi
-  local hs_boot hs_sha hs_build cur_boot cur_sha cur_build
-  hs_boot="$(_json_flat_field "${HEALTHY_STATE_FILE}" boot_id)"
-  hs_sha="$(_json_flat_field "${HEALTHY_STATE_FILE}" dpkg_status_sha256)"
-  hs_build="$(_json_flat_field "${HEALTHY_STATE_FILE}" build_id)"
+  local cur_boot cur_sha cur_build
+  local -A health=()
+  REFUSE_REASON="healthy-state-mismatch"
+  read_healthy_state "${HEALTHY_STATE_FILE}" health || return 1
+  HEALTHY_SLOT="${health[slot]}"
   cur_boot="$(current_boot_id)"
   cur_sha="$(current_dpkg_status_sha256)"
   cur_build="$(current_build_id)"
 
-  HEALTHY_STATE_BOOT_MATCH=0
-  HEALTHY_STATE_SHA_MATCH=0
-  HEALTHY_STATE_BUILD_MATCH=0
-  [[ -n "${hs_boot}" && "${hs_boot}" == "${cur_boot}" ]] && HEALTHY_STATE_BOOT_MATCH=1
-  [[ -n "${hs_sha}" && "${hs_sha}" == "${cur_sha}" ]] && HEALTHY_STATE_SHA_MATCH=1
-  [[ -n "${hs_build}" && "${hs_build}" == "${cur_build}" ]] && HEALTHY_STATE_BUILD_MATCH=1
+  [[ "${health[boot_id]}" == "${cur_boot}" ]] && HEALTHY_STATE_BOOT_MATCH=1
+  [[ "${health[dpkg_status_sha256]}" == "${cur_sha}" ]] && HEALTHY_STATE_SHA_MATCH=1
+  [[ "${health[build_id]}" == "${cur_build}" ]] && HEALTHY_STATE_BUILD_MATCH=1
 
   if [[ "${HEALTHY_STATE_BOOT_MATCH}" -eq 1 && "${HEALTHY_STATE_SHA_MATCH}" -eq 1 && "${HEALTHY_STATE_BUILD_MATCH}" -eq 1 ]]; then
     return 0
   fi
-  REFUSE_REASON="healthy-state-mismatch"
   return 1
+}
+
+# Profiles, not interface names, distinguish Wi-Fi stations from this device's
+# APs (including Hybrid). Read all saved Wi-Fi settings before allowing a write.
+gate_network() {
+  local nmcli="${NMCLI:-nmcli}" ip="${IP_BIN:-ip}" timeout_bin="${TIMEOUT_BIN:-timeout}"
+  local profiles uuid type device settings autoconnect mode station=0 routes links active
+  local -A non_station=()
+  REFUSE_REASON=network-not-connected
+  profiles="$(LC_ALL=C "${timeout_bin}" 5 "${nmcli}" -t -f UUID,TYPE connection show)" || return 1
+  while IFS=: read -r uuid type; do
+    case "${type}" in 802-11-wireless|wifi) ;; *) continue ;; esac
+    [[ "${uuid}" =~ ^[0-9a-fA-F-]{36}$ ]] || return 1
+    settings="$(LC_ALL=C "${timeout_bin}" 5 "${nmcli}" -g connection.autoconnect,802-11-wireless.mode \
+      connection show uuid "${uuid}")" || return 1
+    autoconnect="${settings%%$'\n'*}"
+    mode="${settings#"${autoconnect}"}"; mode="${mode#$'\n'}"
+    case "${autoconnect}" in yes|no) ;; *) return 1 ;; esac
+    case "${mode}" in
+      infrastructure|''|--) [[ "${autoconnect}" != yes ]] || station=1 ;;
+      ap|mesh|adhoc) ;;
+      *) return 1 ;;
+    esac
+  done <<<"${profiles}"
+  if (( station == 0 )); then
+    REFUSE_REASON=
+    return 0
+  fi
+
+  routes="$(LC_ALL=C "${timeout_bin}" 5 "${ip}" -o -4 route show default)" || return 1
+  routes="$(awk '$1 == "default" && $0 !~ /(^|[[:space:]])linkdown([[:space:]]|$)/ {
+    for (i=2; i<NF; i++) if ($i=="dev") print $(i+1)
+  }' <<<"${routes}")" || return 1
+  [[ -n "${routes}" ]] || return 1
+  active="$(LC_ALL=C "${timeout_bin}" 5 "${nmcli}" -t -f UUID,TYPE,DEVICE connection show --active)" || return 1
+  while IFS=: read -r uuid type device; do
+    case "${type}" in 802-11-wireless|wifi) ;; *) continue ;; esac
+    [[ -n "${device}" && "${device}" != -- ]] || continue
+    [[ "${uuid}" =~ ^[0-9a-fA-F-]{36}$ ]] || return 1
+    settings="$(LC_ALL=C "${timeout_bin}" 5 "${nmcli}" -g connection.autoconnect,802-11-wireless.mode \
+      connection show uuid "${uuid}")" || return 1
+    mode="${settings#*$'\n'}"
+    case "${mode}" in
+      infrastructure|''|--) ;;
+      ap|mesh|adhoc) non_station["${device}"]=1 ;;
+      *) return 1 ;;
+    esac
+  done <<<"${active}"
+
+  while IFS= read -r device; do
+    [[ -n "${device}" && -z "${non_station[${device}]+x}" ]] || continue
+    links="$(LC_ALL=C "${timeout_bin}" 5 "${ip}" -o link show dev "${device}")" || return 1
+    if [[ "${links}" =~ \<([^,\>]+,)*UP([,\>]) &&
+          ! "${links}" =~ \ state\ (DOWN|LOWERLAYERDOWN|DORMANT|NOTPRESENT)([[:space:]]|$) ]]; then
+      REFUSE_REASON=
+      return 0
+    fi
+  done <<<"${routes}"
+  return 1
+}
+
+# Native GRUB's RAUC backend clears OTHER's OK bit; its ORDER need not change.
+native_grub_backend() {
+  awk '
+    /^[[:space:]]*\[/ { in_system = ($0 ~ /^[[:space:]]*\[system\][[:space:]]*$/) }
+    in_system && /^[[:space:]]*bootloader[[:space:]]*=/ {
+      n++; grub = ($0 ~ /=[[:space:]]*grub[[:space:]]*$/)
+    }
+    END { exit !(n == 1 && grub) }
+  ' "${RAUC_CONF}" 2>/dev/null
+}
+
+# gate_selector <booted-bootname> — the RK3588 selector pair both writers rely on: a
+# boot.scr that imports the version-2 record (it loads no rootfs from a damaged one)
+# and a record that reads as version 2, with the booted slot listed in its order.
+# Sets SELECTOR_ORDER, the durable order as read back from the record.
+gate_selector() {
+  SELECTOR_ORDER=""
+  REFUSE_REASON="selector-not-qualified"
+  bash "${BOOT_SCRIPT_ABI}" "${BOOT_DIR}/boot.scr" 2>/dev/null || return 1
+  REFUSE_REASON="selector-state-invalid"
+  SELECTOR_ORDER="$("${BOOT_STATE_BIN}" get-order 2>/dev/null)" || return 1
+  REFUSE_REASON="booted-slot-not-admitted"
+  [[ " ${SELECTOR_ORDER} " == *" $1 "* ]] || return 1
+  REFUSE_REASON=""
 }
 
 # --- dpkg --verify comparison, filtered through prune-paths.list (todo 29) ---
@@ -496,7 +649,7 @@ write_sync_receipt() {
 }
 EOF
   "${SYNC_BIN}" "${tmp}" || die "sync receipt file fsync failed"
-  mv -f "${tmp}" "${SYNC_RECEIPT_FILE}" || die "sync receipt rename failed"
+  mv -fT "${tmp}" "${SYNC_RECEIPT_FILE}" || die "sync receipt rename failed"
   "${SYNC_BIN}" "$(dirname "${SYNC_RECEIPT_FILE}")" || die "sync receipt directory fsync failed"
 }
 
@@ -504,7 +657,7 @@ EOF
 # check — print every gate INPUT as JSON. Read-only: no locks, no mounts.
 # ---------------------------------------------------------------------------
 cmd_check() {
-  local partlabel_bad=0 dpkg_bad=0 rauc_bad=0 other_bad=0 hawkbit_bad=0 healthy_bad=0
+  local partlabel_bad=0 dpkg_bad=0 rauc_bad=0 other_bad=0 hawkbit_bad=0 healthy_bad=0 admission_bad=0
   local other_installed=0 other_activated=0 first_reason=""
 
   gate_partlabel_guard || { partlabel_bad=1; [[ -z "${first_reason}" ]] && first_reason="${REFUSE_REASON}"; }
@@ -515,7 +668,7 @@ cmd_check() {
   if resolve_other_rootfs_slot; then
     json_has_object "${OTHER_SLOT_OBJECT}" installed && other_installed=1
     json_has_object "${OTHER_SLOT_OBJECT}" activated && other_activated=1
-    if [[ "${other_installed}" -eq 1 && "${other_activated}" -eq 0 ]]; then
+    if ! other_slot_clear; then
       other_bad=1
       [[ -z "${first_reason}" ]] && first_reason="other-slot-pending-activation"
     fi
@@ -525,10 +678,15 @@ cmd_check() {
   fi
 
   gate_hawkbit_idle || { hawkbit_bad=1; [[ -z "${first_reason}" ]] && first_reason="${REFUSE_REASON}"; }
-  gate_healthy_state || { healthy_bad=1; [[ -z "${first_reason}" ]] && first_reason="${REFUSE_REASON}"; }
+  gate_healthy_state && gate_mirror_source "$(json_field "$(booted_rootfs_slot_object)" bootname)" ||
+    { healthy_bad=1; [[ -z "${first_reason}" ]] && first_reason="${REFUSE_REASON}"; }
+  # Folded into would_refuse/refuse_reason only: the JSON keys stay as published.
+  gate_network || { admission_bad=1; [[ -z "${first_reason}" ]] && first_reason="${REFUSE_REASON}"; }
+  native_grub_backend || gate_selector "$(json_field "$(booted_rootfs_slot_object)" bootname)" \
+    || { admission_bad=1; [[ -z "${first_reason}" ]] && first_reason="${REFUSE_REASON}"; }
 
   local would_refuse=0
-  if [[ "${partlabel_bad}" -eq 1 || "${dpkg_bad}" -eq 1 || "${rauc_bad}" -eq 1 || "${other_bad}" -eq 1 || "${hawkbit_bad}" -eq 1 || "${healthy_bad}" -eq 1 ]]; then
+  if (( partlabel_bad || dpkg_bad || rauc_bad || other_bad || hawkbit_bad || healthy_bad || admission_bad )); then
     would_refuse=1
   fi
 
@@ -573,7 +731,8 @@ cmd_run() {
     refuse_exit
   fi
 
-  log "locks acquired (${LOCK_UPDATE}, ${LOCK_DPKG_FRONTEND}) — evaluating gates"
+  kernel_lock_activation 0 || { REFUSE_REASON="activation-lock-busy"; refuse_exit; }
+  log "update, dpkg and activation locks acquired; evaluating gates"
 
   gate_partlabel_guard || refuse_exit
   gate_dpkg_audit || refuse_exit
@@ -582,13 +741,29 @@ cmd_run() {
   gate_other_slot_pending || refuse_exit
   gate_hawkbit_idle || refuse_exit
   gate_healthy_state || refuse_exit
+  gate_network || refuse_exit
+  local booted_name other_name grub=0
+  booted_name="$(json_field "$(booted_rootfs_slot_object)" bootname)"
+  gate_mirror_source "${booted_name}" || die "${REFUSE_REASON}"
+  other_name="$(json_field "${OTHER_SLOT_OBJECT}" bootname)"
+  kernel_slot_valid "${other_name}" && [[ "${other_name}" != "${booted_name}" ]] || die "overlay slot identity invalid"
+  local source_overlay="${UPDATE_STATE_DIR}/slot-overlay-${booted_name}.json" expected="${KERNEL_OVERLAY_RECORD}"
+  local target_overlay="${UPDATE_STATE_DIR}/slot-overlay-${other_name}.json" mirrored=""
+  [[ -z "${expected}" ]] || mirrored="${expected%$'\n'}"$'\n'
+  if native_grub_backend; then grub=1; else gate_selector "${booted_name}" || refuse_exit; fi
 
   [[ -n "${OTHER_SLOT_DEVICE}" ]] || die "other slot device could not be resolved from rauc status"
   require_slot_mirror || die "slot mirror unavailable"
   log "all gates passed — mirroring booted slot onto ${OTHER_SLOT_NAME} (${OTHER_SLOT_DEVICE})"
 
   "${RAUC_BIN}" status mark-bad other >/dev/null || die "rauc status mark-bad other failed"
-  log "other slot (${OTHER_SLOT_NAME}) marked bad — beginning destructive mirror"
+  if (( grub )); then
+    log "other slot (${OTHER_SLOT_NAME}) marked bad by GRUB — beginning destructive mirror"
+  else
+    gate_selector "${booted_name}" && [[ " ${SELECTOR_ORDER} " != *" ${other_name} "* ]] \
+      || die "${other_name} is still listed in the boot order after mark-bad (${REFUSE_REASON:-order ${SELECTOR_ORDER}}) — refusing to write it"
+    log "other slot (${OTHER_SLOT_NAME}) marked bad and unlisted — beginning destructive mirror"
+  fi
 
   # From here on, SIGTERM must unmount and leave the slot bad rather than the
   # shell's default (immediate, no-cleanup) termination.
@@ -607,6 +782,13 @@ cmd_run() {
     *) die "cannot determine whether target ${OTHER_SLOT_DEVICE} is mounted (findmnt rc=${mount_rc})" ;;
   esac
 
+  # Retire everything that vouches for OTHER before its first byte can change.
+  rm -f -- "${SYNC_RECEIPT_FILE}" && "${SYNC_BIN}" "${UPDATE_STATE_DIR}" || die "receipt retirement failed"
+  delete_adaptive_index "${OTHER_SLOT_NAME}" || die "index retirement failed"
+  if [[ -d "${RAUC_DATA_DIR}/slot.${OTHER_SLOT_NAME}" ]]; then
+    "${SYNC_BIN}" "${RAUC_DATA_DIR}/slot.${OTHER_SLOT_NAME}" || die "index retirement sync failed"
+  fi
+  kernel_invalidate_overlay "${target_overlay}" "$(< /proc/sys/kernel/random/uuid)" || die "overlay invalidation failed"
   log "repairing unmounted target: e2fsck -fy ${OTHER_SLOT_DEVICE}"
   set -m
   "${E2FSCK_BIN}" -fy "${OTHER_SLOT_DEVICE}" &
@@ -652,12 +834,13 @@ cmd_run() {
   [[ "${fsck_rc}" -eq 0 ]] || die "e2fsck -fn ${OTHER_SLOT_DEVICE} reported errors (rc=${fsck_rc})"
   log "e2fsck -fn clean"
 
-  delete_adaptive_index "${OTHER_SLOT_NAME}"
-
+  kernel_grant_matches "${source_overlay}" "${expected}" || die "source overlay or journal changed during mirror"
   mirror_slot_overlay
   write_sync_receipt "${state_sha256}" "${OTHER_SLOT_NAME}"
   log "wrote sync receipt: ${SYNC_RECEIPT_FILE}"
 
+  kernel_snapshot_matches "${source_overlay}" "${expected}" &&
+    kernel_grant_matches "${target_overlay}" "${mirrored}" || die "overlay or journal changed before mirror grant"
   "${RAUC_BIN}" status mark-good other >/dev/null || die "rauc status mark-good other failed"
   log "slot-sync complete: ${OTHER_SLOT_NAME} mirrored and marked good"
   return 0
@@ -669,12 +852,13 @@ mirror_slot_overlay() {
   local booted other source target
   booted="$(json_field "$(booted_rootfs_slot_object)" bootname)"
   other="$(json_field "${OTHER_SLOT_OBJECT}" bootname)"
-  [[ "${booted}" =~ ^[AB]$ && "${other}" =~ ^[AB]$ && "${booted}" != "${other}" ]] \
+  kernel_slot_valid "${booted}" && kernel_slot_valid "${other}" && [[ "${booted}" != "${other}" ]] \
     || die "overlay slot identity invalid"
   source="${UPDATE_STATE_DIR}/slot-overlay-${booted}.json"
   target="${UPDATE_STATE_DIR}/slot-overlay-${other}.json"
-  if [[ -f "${source}" ]]; then
-    kernel_atomic_write "${target}" "$(<"${source}")" || die "overlay mirror failed"
+  if [[ -e "${source}" || -L "${source}" ]]; then
+    kernel_overlay_valid "${source}" confirmed || die "invalid booted kernel overlay"
+    kernel_atomic_write "${target}" "${KERNEL_OVERLAY_RECORD%$'\n'}" || die "overlay mirror failed"
   else
     rm -f -- "${target}" || die "overlay removal failed"
   fi

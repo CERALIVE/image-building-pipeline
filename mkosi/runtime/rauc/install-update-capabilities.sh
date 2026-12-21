@@ -38,6 +38,7 @@ kernel_pins="${CERALIVE_KERNEL_STAGE_PIN_FILE:-${BASH_SOURCE[0]%/*}/../first-par
 if [[ -n "${KERNEL_STAGE_MIN_CERAUI}" && -r "${kernel_pins}" &&
       -x "$root/usr/lib/ceralive/ceralive-kernel-stage" &&
       -r "$root/usr/lib/ceralive/ceralive-kernel-state-lib.sh" &&
+      -r "$root/usr/lib/ceralive/ceralive-healthy-state-lib.sh" &&
       -r "$root/usr/lib/ceralive/ceralive-slot-mirror-lib.sh" &&
       -x "$root/usr/libexec/ceralive/ceralive-slot-sync" &&
       -x "$root/usr/lib/ceralive/ceralive-kernel-boot-staging" &&
@@ -51,6 +52,20 @@ if [[ -n "${KERNEL_STAGE_MIN_CERAUI}" && -r "${kernel_pins}" &&
     kernel_feature=',"kernel-apt-stage"'
   fi
 fi
-printf '{"schema":1,"features":["rauc-verity-streaming","rauc-activate-on-shutdown","slot-sync","origin-protection","apt-all-packages","reprune-hook","apt-credentials","transport-uidrange"%s],"ota_uid":%s,"apt_uid":%s}\n' \
-  "$kernel_feature" "$ota_uid" "$apt_uid" >"$dest"
+# kernel-stage-recover: the stager's `--recover` contract (exit 0 only once the attempt
+# is settled) over the version-2 boot-state record. CeraUI validates features against a
+# closed list and refuses the whole file on an unknown one, so this also needs a
+# minimum CeraUI that knows the token. No released CeraUI does yet: unset stays OFF.
+KERNEL_STAGE_RECOVER_MIN_CERAUI="${KERNEL_STAGE_RECOVER_MIN_CERAUI-}"
+recover_feature=""
+if [[ -n "${kernel_feature}" && -n "${KERNEL_STAGE_RECOVER_MIN_CERAUI}" ]] &&
+  grep -Fxqs 'BOOT_STATE_RECORD_VERSION=2' "$root/usr/bin/ceralive-boot-state" &&
+  grep -Fxqs 'readonly KERNEL_STAGE_RECOVER_CONTRACT_VERSION=2' \
+    "$root/usr/lib/ceralive/ceralive-kernel-stage" &&
+  dpkg --validate-version "${KERNEL_STAGE_RECOVER_MIN_CERAUI}" >/dev/null 2>&1 &&
+  dpkg --compare-versions "${pinned}" ge "${KERNEL_STAGE_RECOVER_MIN_CERAUI}"; then
+  recover_feature=',"kernel-stage-recover"'
+fi
+printf '{"schema":1,"features":["rauc-verity-streaming","rauc-activate-on-shutdown","slot-sync","origin-protection","apt-all-packages","reprune-hook","apt-credentials","transport-uidrange"%s%s],"ota_uid":%s,"apt_uid":%s}\n' \
+  "$kernel_feature" "$recover_feature" "$ota_uid" "$apt_uid" >"$dest"
 chmod 0644 "$dest"

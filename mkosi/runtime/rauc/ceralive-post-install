@@ -19,6 +19,8 @@ for slot in ${RAUC_TARGET_SLOTS}; do
   class="${!class_var:-}"
   [[ -n "${class}" ]] || { printf 'missing class for RAUC target slot %s\n' "${slot}" >&2; exit 1; }
   [[ "${class}" == rootfs ]] || continue
+  image_var="RAUC_IMAGE_CLASS_${slot}"
+  [[ "${!image_var:-}" == rootfs ]] || continue
   device="${!device_var:-}"
   [[ -n "${device}" ]] || { printf 'missing device for RAUC target slot %s\n' "${slot}" >&2; exit 1; }
 

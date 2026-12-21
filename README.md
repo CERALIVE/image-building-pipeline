@@ -1375,12 +1375,24 @@ mirror function or a failed mirror stops both transactions before mark-good.
 The [kernel stager](docs/kernel-staging.md) [PARTIAL: host contract, not board
 qualification] prepares a new kernel only in the other slot. It requires the
 `kernel-apt-stage` capability and CeraUI's parent flock, leaves the running slot
-unchanged, and commits eligibility only after boot, firmware and filesystem
-verification. Capability emission and activation reconciliation are separate
+unchanged, and keeps the target out of boot order even after verification.
+Only activation lists a kernel trial. A switch requires fallback attempts.
+Both writers invalidate the target before repair or copy. A refused trial
+leaves the list without spending the running system's retries.
+Capability emission and activation reconciliation are separate
 release gates; this helper alone does not enable kernel updates.
 The [activation lifecycle](docs/ota-activation.md#local-kernel-activation-and-recovery-partial)
 now reconciles kernel boot identity, outcomes and quarantine before health
 confirmation, and retires overlays on verified mirror or full OS install.
+Kernel and health records share validation. Activation and health confirmation
+use the same lock, so a healthcheck cannot mistake a live switch for a crash.
+Kernel writers check the running release and installed version when a confirmed
+overlay exists. They recheck the records before granting eligibility. Recovery
+from a trial cannot revoke the fallback. An interrupted switch can resume from
+`armed`. An older arm does not override a disarmed overlay or a completed
+quarantine. Health can settle an older switch on an already confirmed OS.
+On RK3588, the boot order identifies an OS selection interrupted before RAUC
+saved its activation time. See [limits](docs/ota-activation.md#limits).
 Host crash-boundary tests cover these helpers; images that carry the stager and pin a
 CeraUI payload at or above the default minimum `2026.10.1` advertise `kernel-apt-stage`.
 Images that carry it (`2026.10.102`, then `2026.11.1`) are published to the beta channel only; no OS image is on stable. Kernels are published to the stable APT channel only: the kernel-only path was bench-drilled on both boards with `7.2.0-ceralive3` (2026-11-02, which reached only the beta APT) and `7.2.0-ceralive4` (2026-11-03), and `7.2.0-ceralive4` is on the stable APT.
