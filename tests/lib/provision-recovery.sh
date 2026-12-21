@@ -118,6 +118,13 @@ stub_recovery_radios() {
     'esac'
 }
 
+interrupt_writer() {
+  [[ "$(<"$1")" == *$'\npsk=fixture-only-pass\n'* ]] || exit 1
+  : >"${FIXTURE_JOBS}/interrupted"
+  kill -"${STUB_SIGNAL}" "${PPID}"
+  exit 1
+}
+
 # File-backed subset of NM used by recovery. "base" is the fallback for legacy
 # probes not involved in the new paths; mutations update actual fixture state.
 recovery_nm() {
@@ -255,6 +262,7 @@ recovery_nm() {
       local byte
       local -a bytes
       [[ $# == 3 && -f "$3" ]] || exit 0
+      if [[ "${STUB_INTERRUPT:-}" == load ]]; then interrupt_writer "$3"; fi
       stat -c '%a %u' -- "$3" >"${FIXTURE_NM}/keyfile-mode"
       if [[ "${STUB_ADD_RC:-0}" != 0 ]]; then
         echo "Error: failed to modify wifi-sec.psk: $(sed -n 's/^psk=//p' "$3")" >&2
@@ -266,6 +274,13 @@ recovery_nm() {
       auto="$(sed -n 's/^autoconnect=//p' "$3")" ssid=''
       IFS=';' read -ra bytes <<<"$(sed -n 's/^ssid=//p' "$3")"
       for byte in "${bytes[@]}"; do printf -v byte '%02x' "${byte}"; printf -v byte '%b' "\\x${byte}"; ssid+="${byte}"; done
+      if [[ -n "${STUB_JOIN_CASE:-}" && "${STUB_JOIN_CASE}" != plain ]]; then
+        # These seven forms use plain ASCII. Check the actual settings at load,
+        # not the display name or a copy of the password in the call log.
+        [[ "${ssid}" == "PrivateNet-333-${STUB_JOIN_CASE}" &&
+           "$(sed -n '/^\[wifi-security\]$/,/^$/s/^psk=//p' "$3")" == "PrivateKey-333-${STUB_JOIN_CASE}" ]] || exit 1
+        : >"${FIXTURE_NM}/credentials-verified"
+      fi
       (set -o noclobber; printf '%s\n' "${ssid}" "${pin:-*}" no "${auto/false/no}" >"${FIXTURE_NM}/${uuid}")
       if [[ "${STUB_ADD_LOST_REPLY:-}" == 1 ]]; then exit 1; fi
       # Stand-in output: the socket tests check that nmcli stdout never leaks.

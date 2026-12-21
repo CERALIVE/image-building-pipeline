@@ -301,11 +301,11 @@ HTML
 # Builtins write the network name and password into a 0600 keyfile, named by
 # UUID, in NM's runtime directory; only the path reaches nmcli. The settings
 # match `nmcli connection add type wifi ifname '*' save no autoconnect no`.
-# NM owns the file once loaded. nmcli exits 0 even when NM rejects the file,
+# The handler owns the file until the join is queued. nmcli can exit 0 on rejection,
 # so only a listed UUID counts as loaded; otherwise the file is removed.
 # stdout is the client socket. Discard stderr too: diagnostics can echo form values.
 write_user_profile() {
-  local uuid="$1" ssid="$2" psk="$3" bytes byte list='' file temp profiles rc=0
+  local uuid="$1" ssid="$2" psk="$3" bytes byte list='' profiles rc=0
   bytes="$(printf '%s' "${ssid}" | od -An -v -tu1)" || return 1
   for byte in ${bytes}; do list+="${byte};"; done
   psk="${psk//\\/\\\\}"
@@ -313,22 +313,27 @@ write_user_profile() {
   psk="${psk//$'\r'/\\r}"
   psk="${psk//$'\t'/\\t}"
   [[ "${psk}" != ' '* ]] || psk="\\s${psk:1}"
-  file="${NM_RUNTIME_DIR}/${uuid}.nmconnection"
-  mkdir -p -- "${NM_RUNTIME_DIR}" && temp="$(mktemp "${NM_RUNTIME_DIR}/.portal.XXXXXX")" || return 1
+  # One request per process. Keep both paths in scope until EXIT, including
+  # while rendering the response and asking systemd to queue the join.
+  PROFILE_FILE="${NM_RUNTIME_DIR}/${uuid}.nmconnection"
+  [[ ! -e "${PROFILE_FILE}" && ! -L "${PROFILE_FILE}" ]] || return 1
+  mkdir -p -- "${NM_RUNTIME_DIR}" && PROFILE_TEMP="$(mktemp "${NM_RUNTIME_DIR}/.portal.XXXXXX")" || return 1
+  trap 'rm -f -- "${PROFILE_TEMP}" "${PROFILE_FILE}"' EXIT
+  trap 'exit 143' TERM
+  trap 'exit 130' INT
   if ! {
+      printf '# ceralive-portal %s\n' "${uuid}"
       printf '[connection]\nid=%s\nuuid=%s\ntype=wifi\nautoconnect=false\n\n' "${USER_CON_NAME}" "${uuid}"
       printf '[wifi]\nmode=infrastructure\nssid=%s\n\n' "${list}"
       if [[ -n "${psk}" ]]; then printf '[wifi-security]\nkey-mgmt=wpa-psk\npsk=%s\n\n' "${psk}"; fi
       printf '[ipv4]\nmethod=auto\n\n[ipv6]\naddr-gen-mode=default\nmethod=auto\n\n[proxy]\n'
-    } >"${temp}" || ! mv -fT -- "${temp}" "${file}"; then
-    rm -f -- "${temp}"
+    } >"${PROFILE_TEMP}" || ! mv -fT -- "${PROFILE_TEMP}" "${PROFILE_FILE}"; then
     return 1
   fi
-  "${NMCLI}" connection load "${file}" >/dev/null 2>&1 || rc=$?
+  "${NMCLI}" connection load "${PROFILE_FILE}" >/dev/null 2>&1 || rc=$?
   if (( rc == 0 )); then
     profiles="$("${NMCLI}" -g UUID connection show 2>/dev/null)" && grep -qxF -- "${uuid}" <<<"${profiles}" || rc=1
   fi
-  if (( rc != 0 )); then rm -f -- "${file}"; fi
   return "${rc}"
 }
 
@@ -394,6 +399,7 @@ handle_post() {
 
   response="$(render_connecting "${ssid}")"
   if trigger_connect "${uuid}" "${ap_uuid}"; then
+    trap - EXIT TERM INT
     send_response "200 OK" "${response}"
   else
     "${NMCLI}" connection delete uuid "${uuid}" >/dev/null 2>&1 ||
