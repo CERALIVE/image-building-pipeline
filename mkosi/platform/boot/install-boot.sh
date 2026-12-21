@@ -156,7 +156,7 @@ send-headers=boot-id;transaction-id
 # implementation was dead forward-compat code; on 1.11+ it is live. No change
 # was needed — it was written for exactly this — but do not delete it as unused.
 # BOOT_ORDER and per-slot attempt counters live on the FAT boot partition
-# because the staged vendor U-Boot has no persistent fw_setenv (decision D3).
+# because the pinned loaders share no saved environment (decision D3).
 bootloader-custom-backend=/usr/lib/rauc/ceralive-rauc-boot-adapter
 pre-install=/usr/lib/rauc/ceralive-pre-install
 post-install=/usr/lib/rauc/ceralive-post-install

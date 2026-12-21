@@ -4,7 +4,7 @@
 #
 # RK3588 and x86 run the same A/B + bootcount MODEL (BOOT_ORDER + per-slot
 # BOOT_<name>_LEFT countdown), the same RAUC custom-backend surface and the same
-# CLI. The PERSISTENCE differs: RK3588's vendor U-Boot is built ENV_IS_NOWHERE so
+# CLI. The PERSISTENCE differs: RK3588's loaders share no saved environment, so
 # its state is a CRC-guarded record on the FAT boot partition, while x86's GRUB has
 # a real persistent environment block. Only the RK3588 record also stores one
 # BOOT_<name>_OK bit per slot: 1 once that slot has proven itself healthy. Everything

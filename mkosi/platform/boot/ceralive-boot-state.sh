@@ -9,13 +9,13 @@
 # ONLY what U-Boot forces to be different: a checksum-protected record on the FAT
 # boot partition.
 #
-# WHY THAT STORAGE (decision D3): the staged RK3588 vendor U-Boot is built
-# ENV_IS_NOWHERE — `fw_setenv` does not persist, so
-# RAUC's stock `bootloader=uboot` adapter (which drives BOOT_ORDER / bootcount via
-# fw_setenv) CANNOT work. The chosen approach is RAUC `bootloader=custom` with the
-# boot state kept in a file on the FAT `boot` partition (PARTLABEL=boot, mounted
-# /boot). The same file is read and written by the in-U-Boot selector script
-# (`boot.scr`) and by userspace (RAUC adapter, this script).
+# WHY THAT STORAGE (decision D3): RAUC's stock `bootloader=uboot` adapter drives
+# BOOT_ORDER / bootcount via fw_setenv, and the pinned loaders share no saved
+# environment: the Orange Pi 5 Plus has none (ENV_IS_NOWHERE), and the Rock 5B+ keeps
+# its own in SPI flash, outside the card. The chosen approach is RAUC
+# `bootloader=custom` with the boot state kept in two files on the FAT `boot` partition
+# (PARTLABEL=boot, mounted /boot). The in-U-Boot selector script (`boot.scr`) and
+# userspace (RAUC adapter, this script) read and write the same two files.
 #
 # RECORD FORMAT, version 3. Two copies, <state file>.1 and <state file>.2, each
 # exactly what U-Boot writes with

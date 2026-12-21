@@ -3088,7 +3088,7 @@ RK3588 and x86 run the SAME A/B + bootcount model (`BOOT_ORDER` + per-slot
 | Layer | File | Holds |
 |---|---|---|
 | shared core | `mkosi/platform/boot-state-core.sh` | `VALID_SLOTS`, `slot_partlabel`, `is_valid_slot`, the counter accessors, every `cmd_*` subcommand (including `boot-select`), and `boot_state_main` |
-| RK3588 adapter | `mkosi/platform/boot/ceralive-boot-state.sh` | the version-3 record, kept twice as `boot_state.1` and `boot_state.2` (U-Boot `env export -c` blocks, no defaults), on the FAT boot partition (U-Boot is `ENV_IS_NOWHERE`, decision D3) |
+| RK3588 adapter | `mkosi/platform/boot/ceralive-boot-state.sh` | the version-3 record, kept twice as `boot_state.1` and `boot_state.2` (U-Boot `env export -c` blocks, no defaults), on the FAT boot partition (the pinned loaders share no saved environment: none on the Orange Pi 5 Plus, SPI flash on the Rock 5B+; decision D3) |
 | x86 adapter | `mkosi/platform/x86/x86-boot-state.sh` | the `grubenv` block on the ESP, `grub-editenv` with a self-contained bash fallback |
 
 An adapter sets `BOOT_STATE_TOOL`, `BOOT_ATTEMPTS`, `BOOT_STATE_KEEP_LAST_SLOT` and

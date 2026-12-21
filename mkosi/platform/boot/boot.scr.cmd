@@ -1,8 +1,9 @@
 # CeraLive A/B boot selector — U-Boot script SOURCE (compiled to boot.scr with
 # mkimage; see install-boot.sh). Runs on the board's staged RK3588 U-Boot.
 #
-# WHY a boot.scr and not fw_setenv/extlinux alone (decision D3): the vendor U-Boot
-# is ENV_IS_NOWHERE — `fw_setenv` does not persist, so RAUC's stock BOOT_ORDER/
+# WHY a boot.scr and not fw_setenv/extlinux alone (decision D3): the pinned loaders
+# share no saved environment. The Orange Pi 5 Plus has none (ENV_IS_NOWHERE) and the
+# Rock 5B+ keeps its own in SPI flash, outside the card, so RAUC's stock BOOT_ORDER/
 # bootcount cannot live in U-Boot env. Instead the A/B state is a checksum-protected
 # record on this FAT boot partition, kept twice (boot_state.1 and boot_state.2), which
 # this script reads with `env import -c`, mutates, and writes back with

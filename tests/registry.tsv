@@ -198,7 +198,7 @@ tests/ci-shards.tsv	fixture	support	not-executed	File ownership for the hosted u
 tests/workflow-security-contract.test.sh	shell	unit	default-shell	fork-safe workflow triggers, runners, permissions, credentials and immutable third-party actions
 tests/orchestrate-build-lock.test.sh	shell	integration	default-shell	per-board flock serialises staging, different boards stay parallel
 tests/boot-script-sanitize.test.sh	shell	unit	default-shell	the A/B selector against absent setexpr and an undefined loadaddr
-tests/boot-record-pair.test.sh	shell	unit	default-shell	bounded exhaustive check of the two-copy boot record against the real selector and state tool
+tests/boot-record-pair.test.sh	shell	unit	default-shell	two-copy boot record within stated bounds, against the real selector and state tool
 tests/deb-lib.test.sh	shell	unit	default-shell	the one Debian control reader/identity asserter/extractor
 tests/versions-lib.test.sh	shell	unit	default-shell	the one versions.yaml pin reader
 tests/apt-lib.test.sh	shell	unit	default-shell	the one apt transport and signed-index module, no silent || true

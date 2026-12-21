@@ -6,11 +6,12 @@ layer because it is board-specific (console / DTB / board_id come from the manif
 and the platform layer is the only arch-specific layer (see `../../LAYER-MAP.md`).
 
 > **Why custom and not the stock RAUC `bootloader=uboot` adapter — decision D3.**
-> The Rock 5B+ package currently staged by the pipeline reports **U-Boot 2026.04**.
-> The contract is capability-based: this vendor build uses `ENV_IS_NOWHERE`, so
-> `fw_setenv` does **not** persist across reboot. RAUC's
-> standard uboot adapter drives `BOOT_ORDER` + per-slot `BOOT_<name>_LEFT` bootcount
-> via `fw_setenv`, so it **cannot work** on this branch. We keep RAUC's exact A/B +
+> RAUC's standard uboot adapter drives `BOOT_ORDER` + per-slot `BOOT_<name>_LEFT` bootcount
+> via `fw_setenv`, which needs a saved U-Boot environment. The two pinned loaders do not
+> share one. The Orange Pi 5 Plus loader (**U-Boot 2026.01**) is built `ENV_IS_NOWHERE` and
+> saves nothing. The Rock 5B+ loader (**U-Boot 2026.04**) keeps its environment in SPI flash,
+> which belongs to the board and not to the card, so it does not follow the system it
+> describes. (Read from `u-boot-config-target-1` in the pinned 26.11.6 packages.) We keep RAUC's exact A/B +
 > bootcount *model* but change the *storage*: the state is a checksummed record, kept
 > twice on the FAT `boot` partition, read+written by both a U-Boot script and userspace.
 
@@ -84,8 +85,14 @@ block-cache read-back are unproven until a board run.
 
 - **In place, one copy at a time.** A write overwrites the copy not in use, flushes it and
   reads it back, then does the same with the copy in use. A power cut therefore leaves one
-  good copy. The files are never renamed or recreated: both share one partition, and that
-  would rewrite the file table both depend on.
+  good copy. The files are never renamed: both share one partition, and that would rewrite
+  the file table both depend on. The file table changes only when a write recreates a
+  missing copy or corrects the length of one that was cut short.
+- **A failed selection starts nothing new.** If a selection cannot reach both copies, the old
+  record is put back above the new one before the command returns its error. If that write
+  fails too, the error says that the selection can still take effect. A removal that reached
+  only one copy also returns an error, but it stays: the slot may be half written, and
+  listing it again would be worse.
 - **A skipped number.** If one copy cannot be read, the next write raises the generation by
   two, so a copy that comes back later cannot tie with it.
 - **No defaults.** When neither copy is a valid record (missing, unreadable, wrong size, bad
@@ -191,8 +198,8 @@ VBE, PXE). `-b` scans only partitions flagged bootable, and the assembled GPT fl
 of `rootfs_a`/`rootfs_b`. The FAT p1 carries only `boot.scr`, `recovery.scr`,
 `cera_board.env` and the two `boot_state` copies: no `boot.scr.uimg`, `extlinux/`, `EFI/` or
 `ubootefi.var`, and no bootmeth loads `recovery.scr` by name. When `boot.scr` stops,
-the scan moves to other media, and on the Rock 5B+ a saved SPI-flash environment
-could override `bootcmd`. None of this is board-proven.
+the scan moves to other media. On the Rock 5B+ an environment saved in SPI flash can
+override `bootcmd`, so check it before you read a board result. None of this is board-proven.
 
 ### Legacy media and rollback [PARTIAL]
 
@@ -297,7 +304,7 @@ last-resort boots A.
 | `install-boot.sh` | build-time installer (`rootfs`, `boot-partition` and `boot-payload` targets) |
 | `test-fallback.sh` | offline proof of decrement→rollback + backend + render (no HW/root) |
 | `tests/boot-script-sanitize.test.sh` | faithful execution of the actual selector source with malformed imported state |
-| `tests/boot-record-pair.test.sh` | every record a writer can leave, with one bad copy, through the real selector and the real state tool |
+| `tests/boot-record-pair.test.sh` | the two-copy record with bad copies and failed writes, through the real selector and the real state tool; bounds below |
 | `lib/verify-boot-artifacts.sh` | asserts a built rootfs carries what the selector loads, on either kernel path |
 | `tests/boot-artifacts.bats` | `/boot` contract for BOTH kernel paths + the producing mechanisms |
 
@@ -343,15 +350,24 @@ malformed, the selector loads no rootfs and writes nothing. It also proves that 
 failed, lost or torn write of both copies starts only a proven slot, and that the factory
 seed and Linux-written records interoperate both ways.
 
-`boot-record-pair.test.sh` is the bounded exhaustive check. Its model in
+`boot-record-pair.test.sh` checks the two copies within fixed bounds. Its model in
 `tests/lib/boot_record_pair.py` states the reading rule and four invariants: never start an
 unlisted or half-written slot, never lose the last proven slot, one bad copy never stops
-boot, and the next update is not blocked. It runs the real selector and the real
-`ceralive-boot-state` over every order, counter and bit pattern a writer can leave, with
-either copy missing, damaged, older, one attempt behind or unwritable, and after every cut
-of every write. `tests/lib/update-histories.py` checks the same invariants at every
-recorded flush of the real update scripts. The simulator runs the script in Bash, so it
-does not prove how the boards' own script interpreter runs it.
+boot, and the next update is not blocked. What it covers:
+
+- **The selector:** every order, counter and bit pattern that lists a proven slot, with two
+  good copies, with either copy missing, older or one attempt behind, and in every state that
+  a cut of its own writes leaves. Damaged bytes: 20 kinds, on one record. Its own write
+  failing, lost or torn: 30 records.
+- **The Linux tool:** all six commands on every such record whose counters are 0, 1 or 3,
+  including every flush. Three records with a bad copy, and three with a write that fails, is
+  lost, is torn or is never flushed.
+
+It does not cover records outside those lists with two faults at once. `update-histories.py`
+runs the real update scripts through up to five commands and checks the same invariants at
+every recorded flush. There, repeated starts and most bad copies go through the model, and
+each distinct state gets one kind of damage, not all. The simulator runs the script in Bash,
+so none of this proves how the boards' own script interpreter, FAT driver or card behaves.
 
 `boot-artifacts.bats` proves the `/boot` contract holds for the Armbian vendor
 layout (`Image`/`dtb` symlinks, versioned initrd) AND the source-built layout (real

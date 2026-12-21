@@ -10,8 +10,8 @@
 # ../boot-state-core.sh. This file adds ONLY the grubenv storage.
 #
 # WHY THIS EXISTS (task 33, decision D1 platform = x86; analogous to D3 on RK3588):
-# x86 boots via UEFI -> GRUB. Unlike the staged RK3588 vendor U-Boot
-# ENV_IS_NOWHERE — no working fw_setenv, hence the RK text-file backend), GRUB has
+# x86 boots via UEFI -> GRUB. Unlike the RK3588 loaders, which share no
+# saved environment (hence their record on the FAT boot partition), GRUB has
 # FULL persistent-env support through the `grubenv` block + `grub-editenv`. So the
 # A/B state lives in the grubenv file on the EFI System Partition, written by BOTH
 # the in-GRUB selector (`grub.cfg`, via load_env/save_env) AND userspace (the RAUC

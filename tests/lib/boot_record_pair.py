@@ -1,4 +1,4 @@
-"""Boot record version 3: the reading rule and a bounded exhaustive check of it.
+"""Boot record version 3: the reading rule, and a check of it within stated bounds.
 
 The record is stored twice. The rule below says what every reader must decide from
 the two copies. It is written from the design (ADR-0019), not from boot.scr.cmd or
@@ -10,9 +10,14 @@ Invariants. update-histories.py repeats them over the real update scripts.
   3. One bad copy never stops boot: missing, damaged, stale, cut or unwritable.
   4. The next update is not blocked once a write reaches both copies again.
 
-Bounds. Every record a writer can leave: 4 orders, 4 counters per slot and 4 bit
-pairs, with a proven slot listed. For each, both copies good, either one missing,
-older or one attempt behind, and every cut of every selector write from there.
+Bounds. Selector: 4 orders, 4 counters per slot and 4 bit pairs, with a proven slot
+listed. For each, both copies good, either one missing, older or one attempt behind,
+and every cut of every selector write from there. Damaged bytes: 20 kinds on one
+record. Failed selector writes: 30 records.
+Linux tool: all six commands and every flush, on those records whose counters are 0, 1
+or 3; then three records with a bad copy, and three with a write that does not hold.
+Not covered: other records with two faults at once, and anything the simulator cannot
+show (U-Boot's shell, its FAT driver, the card).
 """
 import os
 import struct

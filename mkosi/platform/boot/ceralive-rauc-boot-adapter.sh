@@ -8,8 +8,8 @@
 #   [handlers]
 #   bootloader-custom-backend=/usr/lib/rauc/ceralive-rauc-boot-adapter
 #
-# WHY custom (decision D3): the staged RK3588 vendor U-Boot (ENV_IS_NOWHERE) has
-# no working `fw_setenv`, so RAUC's stock `bootloader=uboot` backend cannot persist
+# WHY custom (decision D3): the pinned RK3588 loaders share no saved environment (none
+# on the Orange Pi, SPI flash on the Rock), so RAUC's stock `bootloader=uboot` backend cannot persist
 # BOOT_ORDER / bootcount. We keep that exact A/B+bootcount model in a checked record
 # on the FAT `boot` partition instead of U-Boot env — see ceralive-boot-state.sh.
 #
