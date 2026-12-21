@@ -20,7 +20,9 @@ Linux tool: all six commands and every flush, on those records whose counters ar
 or 3; then three records with a bad copy, and three with a write that does not hold;
 then one selection with faults scheduled through a third write to catch an unsafe restore.
 Only two writes may run (25 distinct sequences, at most two faults).
-Not covered: two faults at once in other records or commands, and anything the simulator cannot
+Also cut both writes of a same-boot cancel or retry after a failed flush, in both
+copy orders, and fail the repair again before confirmation.
+Not covered: arbitrary fault sequences or anything the simulator cannot
 show (U-Boot's shell, its FAT driver, the card).
 """
 import os
@@ -406,6 +408,67 @@ def check_undo(work, sequence):
     return ran
 
 
+def check_next_write(work, selector, verb, use):
+    """A failed selection, then a cancel or retry without a restart or writeback."""
+    old = Record(10, "A", (3, 0), (1, 0))
+    trial = change(old, "primary", "B", False)
+    final = change(trial, verb, "B", False)
+    with tempfile.TemporaryDirectory(dir=work) as folder:
+        base = Path(folder)
+        fat = base / "fat"
+        fat.mkdir()
+        (base / "log").mkdir()
+        save(fat, (encode(old._replace(gen=old.gen - use)), encode(old)))
+        env = tool_env(work, base, put((None, None), SLOTS[use], "noflush"))
+        run = subprocess.run(["bash", str(TOOL), "set-primary", "B"], env=env,
+                             capture_output=True, text=True, timeout=60)
+        assert run.returncode == 1 and "can take effect at the next start" in run.stderr, run.stderr
+        cache = load(fat)
+        assert cache == (encode(trial),) * 2
+        media = list(cache)
+        media[use] = torn(encode(old), cache[use])
+        check_selector(selector, tuple(media))
+        assert read(media) == (1 - use, trial)
+
+        # The sync shim snapshots both cached files. Only the file whose final
+        # sync completed is durable. Tear each actual overwrite before that sync.
+        log = base / "next"
+        log.mkdir()
+        env = {**tool_env(work, base), "FLUSH_LOG": str(log)}
+        subprocess.run(["bash", str(TOOL), *arguments(verb, "B")], env=env, check=True, timeout=60)
+        assert load(fat) == (encode(final),) * 2
+        for step, expected in enumerate((trial, final)):
+            image = load(log / str(2 * step + 1))
+            (i,) = [j for j in range(2) if image[j] != cache[j]]
+            cut = list(media)
+            cut[i] = torn(media[i], image[i])
+            result = selector(tuple(cut))[0]
+            assert read(cut) == (1 - i, expected), (verb, use, step, i, result)
+            assert result.split("|")[0] == expected.slots()[0], (verb, use, step, result)
+            media[i], cache = image[i], image
+
+
+def check_repeated_failure(work):
+    """A newer cached cancellation must not let confirmation overwrite the durable trial."""
+    with tempfile.TemporaryDirectory(dir=work) as folder:
+        base = Path(folder)
+        fat = base / "fat"
+        fat.mkdir()
+        (base / "log").mkdir()
+        save(fat, (encode(Record(10, "A", (3, 0), (1, 0))),) * 2)
+        env = tool_env(work, base, ("noflush", None))
+        trial = encode(Record(11, "B A", (3, 3), (1, 0)))
+        for verb, slot in (("primary", "B"), ("bad", "B"), ("good", "A")):
+            run = subprocess.run(["bash", str(TOOL), *arguments(verb, slot)], env=env,
+                                 capture_output=True, text=True, timeout=60)
+            assert run.returncode == 1 and "boot_state.1 did not read back" in run.stderr, run.stderr
+            assert load(fat)[1] == trial, (verb, "overwrote the last flushed copy")
+        assert {p.name for p in (base / "log").iterdir()} == {"0", "1"}
+        subprocess.run(["bash", str(TOOL), "set-state", "B", "bad"], env=tool_env(work, base),
+                       check=True, timeout=60)
+        assert load(fat) == (encode(Record(14, "A", (3, 0), (1, 0))),) * 2
+
+
 def check_tool(work, pair, verb, slot):
     """One real ceralive-boot-state command: exit status, bytes, order and every cut."""
     readable = tuple(None if data == "dead" else data for data in pair)
@@ -536,6 +599,10 @@ def main():
             jobs += [pool.submit(check_selector, selector, *case) for case in faulty]
             jobs += [pool.submit(check_tool, work, *case) for case in equal + shaped]
             jobs += [pool.submit(check_tool_faults, work, *case) for case in stuck]
+            followups = [pool.submit(check_next_write, work, selector, verb, use)
+                         for verb, use in product(("bad", "primary"), (0, 1))]
+            jobs += followups
+            jobs.append(pool.submit(check_repeated_failure, work))
             undo_jobs = [pool.submit(check_undo, work, sequence) for sequence in undo]
             jobs += undo_jobs
             failures = [str(job.exception()) for job in jobs if job.exception()]
@@ -545,7 +612,7 @@ def main():
     print(f"boot record: selector {len(pairs)} copies, {len(broken_pairs)} damaged, {len(faulty)} write faults; "
           f"tool {len(equal)} commands, {len(shaped)} with one bad copy, {len(stuck)} write faults, "
           f"{len(undo)} fault schedules of a selection ({len(ran)} distinct, at most {most} faults); "
-          f"{len(failures)} failed")
+          f"{2 * len(followups)} same-boot cuts, repeated repair failure; {len(failures)} failed")
     for failure in failures[:5]:
         print("FAIL", failure)
     return bool(failures)

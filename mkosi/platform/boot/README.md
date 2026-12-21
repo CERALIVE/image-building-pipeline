@@ -65,8 +65,8 @@ then no copy is used.
 
 **What a write must reach.** Removing a slot (`set-state bad`) and selecting one
 (`set-primary`) succeed only when both copies read back as written. Until then the caller
-must not touch that slot. Confirming a healthy slot (`set-state good`) succeeds with one
-good copy, so a damaged file cannot use up a healthy system's attempts. No command may leave
+must not touch that slot. Confirming a healthy slot (`set-state good`) needs one
+verified write, subject to the same-boot repair rule below. No command may leave
 a record without a listed, proven slot: selecting an update or dropping a slot is refused
 when it would. To undo a selection before restarting, mark the other slot bad
 (`rauc status mark-bad other`). Selecting the running slot again is refused, because
@@ -91,9 +91,9 @@ block-cache read-back are unproven until a board run.
 
 ### Writes and corruption safety
 
-- **In place, one copy at a time.** A write overwrites the copy not in use, flushes it and
-  reads it back, then does the same with the copy in use. A power cut therefore leaves one
-  good copy. The files are never renamed: both share one partition, and that would rewrite
+- **In place, one copy at a time.** Normally Linux writes the spare first, flushes it
+  and reads it back, then does the same with the copy in use.
+  The files are never renamed: both share one partition, and that would rewrite
   the file table both depend on. The file table changes only when a write recreates a
   missing copy or corrects the length of one that was cut short.
 - **An activation error can still lead to a trial.** If `set-primary` fails on the
@@ -105,6 +105,16 @@ block-cache read-back are unproven until a board run.
   part of the record. Rewriting the spare could then destroy the last good copy.
   At the next restart the new slot can start as a normal trial. The old slot stays
   listed with its attempts and proven bit, so a bad update still falls back.
+- **Another command before restart.** Linux locks the boot directory while changing
+  the record. Before each overwrite it notes the suspect copy and the protected
+  record in `/run/ceralive-boot-state.suspect`. If a write fails, the next command
+  repairs the suspect copy first, even when both cached files look identical.
+  If repair fails, even confirmation stops before touching the protected copy.
+  The hint changes only write order, never the chosen record or its generation.
+  A successful pair write or restore clears it. A restart clears it with the cache.
+  A missing hint or one that no longer matches the protected record gives the
+  normal order. Do not delete it during a boot: Linux cannot tell from cached
+  bytes alone which copy reached the card.
 - **A removal that reaches only one copy** returns an error but leaves the slot
   unlisted, so there is no fallback until the next successful mirror.
 - **A skipped number.** If one copy cannot be read, the next write raises the generation by
@@ -405,8 +415,10 @@ boot, and the next update is not blocked. What it covers:
   faults on a third write that must never run. The 25 distinct sequences each write twice:
   first the spare, then either a restore on the spare or the copy in use. If the second
   copy never flushes, the test also checks that a cut leaving it torn preserves the trial.
+  Eight more cuts cover both writes of a cancel and a retry in both copy orders
+  before restart. Another case fails repair again before confirmation.
 
-Two faults at once are covered only in that selection, not for other records or commands. `update-histories.py`
+These cases do not cover arbitrary sequences of faults. `update-histories.py`
 runs the real update scripts through up to five commands and checks the same invariants at
 every recorded flush. There, repeated starts and most bad copies go through the model, and
 each distinct state gets one kind of damage, not all. The simulator runs the script in Bash,
