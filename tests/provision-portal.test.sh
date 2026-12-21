@@ -340,6 +340,12 @@ grep -qF 'Could not save' <<<"${OUT}" && grep -qxF -- '-t ceralive-portal -- nmc
 
 echo "== Interrupted and refused submissions leave no credential file =="
 make_stub mv \
+  'if [[ "$4" == "${CERALIVE_PROVISION_ACTIVE_FLAG%/*}/submission" && -n "${STUB_PAIR_SIGNAL:-}" ]]; then' \
+  '  if [[ "$STUB_PAIR_POINT" != before ]]; then /usr/bin/mv "$@" || exit 1; fi' \
+  '  kill -"$STUB_PAIR_SIGNAL" "$PPID" || exit 1' \
+  '  : >"$FIXTURE_JOBS/pair-signalled"' \
+  '  [[ "$STUB_PAIR_POINT" == after ]]; exit' \
+  'fi' \
   'if [[ "${STUB_INTERRUPT:-}" == rename && "$3" == "$CERALIVE_NM_RUNTIME_DIR"/.portal.* ]]; then' \
   '  source "$RECOVERY_FIXTURE"; interrupt_writer "$3"' \
   'fi' \
@@ -365,6 +371,32 @@ for boundary in rename load; do
     bash "${PROVISION}" start >/dev/null &&
     [[ "$(ls -A "${CERALIVE_NM_RUNTIME_DIR}")" == "${unrelated##*/}" ]] &&
     pass "start cleans only the interrupted ${boundary} file" || fail "start cleans only the interrupted ${boundary} file"
+done
+second=69303e4c-1f04-4bfb-9355-fc3817aad90c
+for point in before after after-failed-mv; do
+  for signal in TERM INT; do
+    reset_state
+    setup_recovery_ap && recovery_post >/dev/null && [[ -f "${FIXTURE_JOBS}/queued-worker" ]] || exit 1
+    first_pair="$(<"${RUN}/submission")"
+    printf '%s\n' "${second}" >"${CERALIVE_UUID_FILE}"
+    : >"${CALL_LOG}"
+    form='ssid=SecondNet&psk=second-fixture'
+    rc=0
+    printf 'POST / HTTP/1.1\r\nContent-Length: %s\r\n\r\n%s' "${#form}" "${form}" |
+      STUB_PAIR_POINT="${point}" STUB_PAIR_SIGNAL="${signal}" bash "${PORTAL}" serve >/dev/null || rc=$?
+    printf '%s\n' "${SUBMISSION}" >"${CERALIVE_UUID_FILE}"
+    [[ -e "${FIXTURE_JOBS}/pair-signalled" && "${rc}" == "$((128 + $(kill -l "${signal}")))" &&
+       "$(<"${RUN}/submission")" == "${first_pair}" && -f "${KEYFILE}" &&
+       ! -e "${CERALIVE_NM_RUNTIME_DIR}/${second}.nmconnection" ]] &&
+      ! called "job async start ceralive-provision-connect.service" ||
+      fail "${signal} ${point} submission rename preserves the first pair (handler rc=${rc})"
+    worker_rc=0
+    run_queued_worker >/dev/null 2>&1 || worker_rc=$?
+    [[ "${worker_rc}" == 0 && "$(<"${FIXTURE_NM}/station-wlP2p33s0")" == "${SUBMISSION}" &&
+       "$(<"${FIXTURE_NM}/${SUBMISSION}")" == $'HomeNet\n*\nyes\nyes' ]] &&
+      pass "${signal} ${point} submission rename keeps HomeNet" ||
+      fail "${signal} ${point} submission rename keeps HomeNet (worker rc=${worker_rc})"
+  done
 done
 rm "${BIN}/mv"
 reset_state

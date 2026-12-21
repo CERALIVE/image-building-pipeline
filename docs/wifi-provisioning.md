@@ -175,8 +175,9 @@ request:
 2. The handler publishes the UUID pair by rename before asking systemd to start
    the fixed join unit. Only form writers share a short directory lock.
    For completed forms the last complete pair before drain is used. Publication
-   precedes acknowledgment. A competing interrupted writer can require
-   resubmission. On launch failure the handler tries to restore the prior pair
+   precedes acknowledgment. If SIGTERM or SIGINT interrupts the rename, the
+   handler restores the prior pair under the lock and does not queue the new
+   join. On launch failure the handler tries to restore the prior pair
    and discard the temporary profile. Connecting is not proof of a join.
 3. `connect` lets the response flush, rechecks the pair, stops the page, reads
    the submission, verifies the AP and switches only that UUID down. It checks

@@ -345,26 +345,31 @@ write_user_profile() {
 # form writes, never a lifecycle job. A refused second POST leaves the first
 # accepted submission in place. The worker drains handlers before reading.
 trigger_connect() {
-  local temp previous=''
+  local temp previous='' interrupted=0 published=0
   flock -w 2 9 || return 1
   [[ -f "${SOCKET_DROPIN}" && "$(sed -n 's/^ap_uuid=//p' "${ACTIVE_FLAG}")" == "$2" ]] || return 1
   if [[ -f "${SUBMISSION_FILE}" ]]; then previous="$(<"${SUBMISSION_FILE}")"; fi
   temp="$(mktemp "${SUBMISSION_FILE}.XXXXXX")" || return 1
-  if ! printf '%s %s\n' "$1" "$2" >"${temp}" || ! mv -fT -- "${temp}" "${SUBMISSION_FILE}"; then
-    rm -f -- "${temp}"
-    return 1
-  fi
+  # A previous join may already be queued. If interrupted, let mv finish
+  # and undo a successful rename under the lock before that worker reads it.
+  trap 'interrupted=143' TERM
+  trap 'interrupted=130' INT
+  printf '%s %s\n' "$1" "$2" >"${temp}" && mv -fT -- "${temp}" "${SUBMISSION_FILE}" && published=1
   # Remove the keyfile iff the join was not accepted. A signal can arrive
   # after systemd queues the job but before systemctl returns. Ignore it
   # until this same shell has disarmed cleanup or rolled back the pair.
   trap '' TERM INT
-  if "${SYSTEMCTL}" --no-block --job-mode=fail start ceralive-provision-connect.service >/dev/null 2>&1; then
+  if (( published && interrupted == 0 )) &&
+    "${SYSTEMCTL}" --no-block --job-mode=fail start ceralive-provision-connect.service >/dev/null 2>&1; then
     trap - EXIT TERM INT
     return 0
   fi
-  if [[ -n "${previous}" ]]; then printf '%s\n' "${previous}" >"${SUBMISSION_FILE}"
+  # mv itself can be stopped after the rename but before reporting success.
+  if [[ -e "${temp}" ]]; then rm -f -- "${temp}"
+  elif [[ -n "${previous}" ]]; then printf '%s\n' "${previous}" >"${SUBMISSION_FILE}"
   else rm -f -- "${SUBMISSION_FILE}"; fi
   arm_profile_cleanup
+  (( interrupted == 0 )) || exit "${interrupted}"
   return 1
 } 9<"${RUN_DIR}"
 
