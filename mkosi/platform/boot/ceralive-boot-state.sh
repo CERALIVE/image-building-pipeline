@@ -227,9 +227,10 @@ load_state() {
   STATE_SUSPECT=""
   if [[ -n "${state_lock:-}" && -f "${SUSPECT_FILE}" ]]; then
     local hint
-    hint="$(<"${SUSPECT_FILE}")" || die "cannot read ${SUSPECT_FILE}"
-    if [[ -n "${two}" && "${hint}" == "1|${two}" ]]; then STATE_SUSPECT=1; fi
-    if [[ -n "${one}" && "${hint}" == "2|${one}" ]]; then STATE_SUSPECT=2; fi
+    while IFS= read -r hint; do
+      if [[ -n "${two}" && "${hint}" == "1|${two}" ]]; then STATE_SUSPECT=1; fi
+      if [[ -n "${one}" && "${hint}" == "2|${one}" ]]; then STATE_SUSPECT=2; fi
+    done <"${SUSPECT_FILE}" || die "cannot read ${SUSPECT_FILE}"
   fi
   [[ -n "${one}${two}" ]] || die "no usable boot state: ${STATE_FILE}.1 ${error1}; ${STATE_FILE}.2 ${error2}"
   IFS='|' read -r g1 o1 k1 a1 b1 <<<"${one}"
@@ -268,15 +269,21 @@ store_state() {
   mkdir -p "$(dirname "${STATE_FILE}")"
   # Record the destination before writing, including if this process dies.
   # Never truncate a live hint until the suspect copy has been verified.
-  if [[ -n "${STATE_LOADED}" && -z "${STATE_SUSPECT}" ]]; then
+  if [[ -n "${STATE_SUSPECT}" ]]; then
+    : >>"${SUSPECT_FILE}" || die "cannot write ${SUSPECT_FILE}"
+  elif [[ -n "${STATE_LOADED}" ]]; then
     printf '%s|%s\n' "${spare}" "${STATE_LOADED}" >"${SUSPECT_FILE}" || die "cannot write ${SUSPECT_FILE}"
   fi
   for n in "${spare}" "$(( 3 - spare ))"; do
     if (( n != spare )) && [[ -n "${STATE_LOADED}" ]]; then
-      # A one-copy confirmation can succeed on the second file alone.
-      # In that case the first file is still the one to repair next time.
       copy_fields now
-      printf '%s|%s\n' "$(( good ? n : spare ))" "${now}" >"${SUSPECT_FILE}" || break
+      if (( good )); then
+        printf '%s|%s\n' "${n}" "${now}" >"${SUSPECT_FILE}" || break
+      else
+        # The spare failed. Keep the old match if the second write is lost,
+        # and add the new one now in case we stop just after it flushes.
+        printf '%s|%s\n' "${spare}" "${now}" >>"${SUSPECT_FILE}" || break
+      fi
     fi
     if write_copy "${STATE_FILE}.${n}"; then
       good=$(( good + 1 ))
