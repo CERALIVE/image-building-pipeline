@@ -385,17 +385,19 @@ for point in before after after-failed-mv; do
     printf 'POST / HTTP/1.1\r\nContent-Length: %s\r\n\r\n%s' "${#form}" "${form}" |
       STUB_PAIR_POINT="${point}" STUB_PAIR_SIGNAL="${signal}" bash "${PORTAL}" serve >/dev/null || rc=$?
     printf '%s\n' "${SUBMISSION}" >"${CERALIVE_UUID_FILE}"
+    # Check before the worker can sweep files left by the second handler.
+    pair_ok=0
     [[ -e "${FIXTURE_JOBS}/pair-signalled" && "${rc}" == "$((128 + $(kill -l "${signal}")))" &&
        "$(<"${RUN}/submission")" == "${first_pair}" && -f "${KEYFILE}" &&
-       ! -e "${CERALIVE_NM_RUNTIME_DIR}/${second}.nmconnection" ]] &&
-      ! called "job async start ceralive-provision-connect.service" ||
-      fail "${signal} ${point} submission rename preserves the first pair (handler rc=${rc})"
+       "$(ls -A "${CERALIVE_NM_RUNTIME_DIR}")" == "${KEYFILE##*/}" ]] &&
+      ! compgen -G "${RUN}/submission.*" >/dev/null &&
+      ! called "job async start ceralive-provision-connect.service" && pair_ok=1
     worker_rc=0
     run_queued_worker >/dev/null 2>&1 || worker_rc=$?
-    [[ "${worker_rc}" == 0 && "$(<"${FIXTURE_NM}/station-wlP2p33s0")" == "${SUBMISSION}" &&
+    [[ "${pair_ok}" == 1 && "${worker_rc}" == 0 && "$(<"${FIXTURE_NM}/station-wlP2p33s0")" == "${SUBMISSION}" &&
        "$(<"${FIXTURE_NM}/${SUBMISSION}")" == $'HomeNet\n*\nyes\nyes' ]] &&
       pass "${signal} ${point} submission rename keeps HomeNet" ||
-      fail "${signal} ${point} submission rename keeps HomeNet (worker rc=${worker_rc})"
+      fail "${signal} ${point} submission rename keeps only HomeNet (handler rc=${rc}, pair_ok=${pair_ok}, worker rc=${worker_rc})"
   done
 done
 rm "${BIN}/mv"
