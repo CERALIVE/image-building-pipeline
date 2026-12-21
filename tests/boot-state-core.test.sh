@@ -177,7 +177,7 @@ ok "invalid: every slot-taking verb refuses a slot outside {A,B}, on both backen
 # is the leg that stops a typo becoming a boot argument.
 if bash -c '
   set -euo pipefail
-  BOOT_STATE_TOOL=probe BOOT_ATTEMPTS=3 BOOT_STATE_KEEP_LAST_SLOT=1
+  BOOT_STATE_TOOL=probe BOOT_ATTEMPTS=3 BOOT_STATE_OK_BITS=1
   load_state() { :; }; store_state() { :; }
   boot_state_dump_backend() { :; }; boot_state_usage() { :; }
   # shellcheck disable=SC1090

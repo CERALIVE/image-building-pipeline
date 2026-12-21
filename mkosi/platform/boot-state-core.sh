@@ -21,11 +21,6 @@
 # ── What an adapter MUST provide before sourcing this file ──────────────────
 #   BOOT_STATE_TOOL             name used in diagnostics ("ceralive-boot-state")
 #   BOOT_ATTEMPTS               the per-slot attempt budget
-#   BOOT_STATE_KEEP_LAST_SLOT   1 to keep a `set-state bad` slot as the sole
-#                               BOOT_ORDER entry when it was the last one, 0 to
-#                               allow an empty BOOT_ORDER (the two platforms
-#                               differ here today; making them agree is a
-#                               behaviour change, not an extraction)
 #   BOOT_STATE_OK_BITS          1 when the record stores the BOOT_<name>_OK bits:
 #                               the last resort is then the first listed slot with
 #                               its bit set, never merely the head of BOOT_ORDER
@@ -174,8 +169,7 @@ cmd_get_state() {
 # set-state <slot> good|bad — good: reset attempts (slot proved itself this boot).
 # It also clears the other slot's OK bit if that slot has no attempts left: it failed
 # since it last passed a health check, so it is no longer a last resort.
-# bad: zero attempts AND remove from BOOT_ORDER so the selector skips it. A slot kept
-# because it is the only one also keeps its OK bit: it is still the last resort.
+# bad: drop the slot. With OK bits, refuse before writing if no proven slot remains.
 cmd_set_state() {
   local slot="${1:?set-state needs a slot}" state="${2:?set-state needs good|bad}"
   is_valid_slot "${slot}" || die "invalid slot '${slot}'"
@@ -191,14 +185,14 @@ cmd_set_state() {
       store_state confirm
       ;;
     bad)
+      if [[ "${BOOT_STATE_OK_BITS}" == 1 && "${BOOT_ORDER}" == "${slot}" ]]; then
+        die "cannot remove ${slot}: it is the only listed slot; refusing to leave BOOT_ORDER without a slot confirmed healthy"
+      fi
       set_left "${slot}" 0
       local rest="" s
       for s in ${BOOT_ORDER}; do [[ "${s}" == "${slot}" ]] || rest+="${s} "; done
       BOOT_ORDER="$(printf '%s' "${rest}" | tr -s ' ')"; BOOT_ORDER="${BOOT_ORDER% }"
-      if [[ "${BOOT_STATE_KEEP_LAST_SLOT}" == "1" ]]; then
-        [[ -n "${BOOT_ORDER}" ]] || BOOT_ORDER="${slot}"
-      fi
-      in_order "${slot}" || set_ok "${slot}" 0
+      set_ok "${slot}" 0
       require_last_resort
       store_state
       ;;

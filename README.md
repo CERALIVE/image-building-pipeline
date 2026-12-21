@@ -1387,7 +1387,8 @@ from a trial cannot revoke the fallback. An interrupted switch can resume from
 `armed`. An older arm does not override a disarmed overlay or a completed
 quarantine. Health can settle an older switch on an already confirmed OS.
 On RK3588, the boot order identifies an OS selection interrupted before RAUC
-saved its activation time. See [limits](docs/ota-activation.md#limits).
+saved its activation time. Even if activation reports an error, the next restart
+can try the new slot with the old slot as fallback. See [limits](docs/ota-activation.md#limits).
 Host crash-boundary tests cover these helpers; images that carry the stager and pin a
 CeraUI payload at or above the default minimum `2026.10.1` advertise `kernel-apt-stage`.
 Images that carry it (`2026.10.102`, then `2026.11.1`) are published to the beta channel only; no OS image is on stable. Kernels are published to the stable APT channel only: the kernel-only path was bench-drilled on both boards with `7.2.0-ceralive3` (2026-11-02, which reached only the beta APT) and `7.2.0-ceralive4` (2026-11-03), and `7.2.0-ceralive4` is on the stable APT.

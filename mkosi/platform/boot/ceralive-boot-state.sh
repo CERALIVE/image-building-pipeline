@@ -45,15 +45,16 @@
 # `init` is a hard error, so no mutation can be built on fabricated state, and
 # boot.scr refuses to load any rootfs.
 #
-# WRITES overwrite each copy in place, the copy in use last, and read it back before
-# the other one is touched: a power cut leaves one good copy. The file table that both
+# WRITES normally overwrite the copy in use last. After a failed write, repair the
+# suspect copy first even if it looks complete in cache. The file table that both
 # copies depend on is rewritten only to recreate a missing copy or correct its length.
-# Removing or selecting a slot succeeds only in both copies. When a selection fails, the
-# old record is put back above the new one, so it never starts the new slot, unless
-# restoring would risk both copies: when the failed write damaged the copy in use, the
-# spare is the last good one and is left holding the selection. Two write faults in one
-# command are outside the one-fault bound. A removal that reached one copy stays: the
-# slot may be half written, and must not be listed again. Confirming a healthy slot succeeds with one copy, so a bad copy cannot
+# Removing or selecting a slot succeeds only in both copies. If selection fails on
+# the spare, try to restore the old record there. If the second write fails, leave
+# the flushed spare alone. Even after an activation error the new slot can start
+# as a normal trial at the next restart. The old slot stays listed with its attempts
+# and proven bit, so a bad update still falls back. A removal that reached one copy
+# stays: the slot may be half written, and must not be listed again.
+# Confirming a healthy slot succeeds with one copy, so a bad copy cannot
 # use up a healthy system's attempts. The CRC is the gzip trailer
 # CRC-32 — the same algorithm as U-Boot's crc32() — because gzip ships everywhere this
 # runs (`cksum -a crc32b` needs coreutils 9.6).
@@ -77,15 +78,16 @@ set -euo pipefail
 # State file location (without the copy number) + attempt budget are env-overridable
 # (the test points them at a tmp file); NEVER hardcode a board specific here.
 STATE_FILE="${CERALIVE_BOOT_STATE_FILE:-/boot/boot_state}"
+# The device keeps this hint off the boot partition. Offline fixtures have their
+# own state path and must not share the device's hint or each other's.
+SUSPECT_FILE=/run/ceralive-boot-state.suspect
+if [[ "${STATE_FILE}" != /boot/boot_state ]]; then SUSPECT_FILE="${STATE_FILE}.suspect"; fi
 BOOT_ATTEMPTS="${CERALIVE_BOOT_ATTEMPTS:-3}"
 # The record layout boot.scr imports; capability installers grep this exact line.
 BOOT_STATE_RECORD_VERSION=3
 BOOT_STATE_RECORD_SIZE=4096
 
 BOOT_STATE_TOOL="ceralive-boot-state"
-# A `set-state bad` that would empty BOOT_ORDER keeps the slot as the sole entry:
-# an empty order would leave the U-Boot selector's last resort nothing to boot at all.
-BOOT_STATE_KEEP_LAST_SLOT=1
 BOOT_STATE_OK_BITS=1
 
 # The shared core: beside this file in the repo tree, or at its installed device
@@ -112,6 +114,7 @@ BOOT_GENERATION=""
 STATE_COPY=2       # the copy in use; init has none and writes copy 1 first
 STATE_UNREADABLE=0 # 1 while the other copy cannot be read
 STATE_LOADED=""    # the record in use as loaded
+STATE_SUSPECT=""   # write order only, never a vote on which record to load
 COPY_ERROR=""
 
 # record_data — the 4092 data bytes: the KEY=VALUE entries in U-Boot's export order
@@ -219,6 +222,16 @@ load_state() {
   error1="${COPY_ERROR}"
   if read_copy "${STATE_FILE}.2"; then copy_fields two; fi
   error2="${COPY_ERROR}"
+  # Bind the hint to the copy we protected. A stale hint must not redirect
+  # a write after that copy was replaced or damaged.
+  STATE_SUSPECT=""
+  if [[ -n "${state_lock:-}" && -f "${SUSPECT_FILE}" ]]; then
+    local hint
+    while IFS= read -r hint; do
+      if [[ -n "${two}" && "${hint}" == "1|${two}" ]]; then STATE_SUSPECT=1; fi
+      if [[ -n "${one}" && "${hint}" == "2|${one}" ]]; then STATE_SUSPECT=2; fi
+    done <"${SUSPECT_FILE}" || die "cannot read ${SUSPECT_FILE}"
+  fi
   [[ -n "${one}${two}" ]] || die "no usable boot state: ${STATE_FILE}.1 ${error1}; ${STATE_FILE}.2 ${error2}"
   IFS='|' read -r g1 o1 k1 a1 b1 <<<"${one}"
   IFS='|' read -r g2 o2 k2 a2 b2 <<<"${two}"
@@ -247,33 +260,52 @@ write_copy() {
 }
 
 store_state() {
-  local purpose="${1:-}" n good=0 need=2 spare=$(( 3 - STATE_COPY )) now
+  local purpose="${1:-}" n good=0 need=2 spare="${STATE_SUSPECT:-$(( 3 - STATE_COPY ))}" now
   case "${purpose}" in confirm|spend) need=1 ;; esac
   if [[ "${purpose}" != "spend" ]]; then
     BOOT_GENERATION=$(( ${BOOT_GENERATION:-0} + 1 + STATE_UNREADABLE ))
   fi
   state_fields_valid || die "refusing to write invalid state to ${STATE_FILE}"
   mkdir -p "$(dirname "${STATE_FILE}")"
-  for n in "${spare}" "${STATE_COPY}"; do
+  # Record the destination before writing, including if this process dies.
+  # Never truncate a live hint until the suspect copy has been verified.
+  if [[ -n "${STATE_SUSPECT}" ]]; then
+    : >>"${SUSPECT_FILE}" || die "cannot write ${SUSPECT_FILE}"
+  elif [[ -n "${STATE_LOADED}" ]]; then
+    printf '%s|%s\n' "${spare}" "${STATE_LOADED}" >"${SUSPECT_FILE}" || die "cannot write ${SUSPECT_FILE}"
+  fi
+  for n in "${spare}" "$(( 3 - spare ))"; do
+    if (( n != spare )) && [[ -n "${STATE_LOADED}" ]]; then
+      copy_fields now
+      if (( good )); then
+        printf '%s|%s\n' "${n}" "${now}" >"${SUSPECT_FILE}" || break
+      else
+        # The spare failed. Keep the old match if the second write is lost,
+        # and add the new one now in case we stop just after it flushes.
+        printf '%s|%s\n' "${spare}" "${now}" >>"${SUSPECT_FILE}" || break
+      fi
+    fi
     if write_copy "${STATE_FILE}.${n}"; then
       good=$(( good + 1 ))
     else
       printf '%s: %s.%s did not read back as written\n' "${BOOT_STATE_TOOL}" "${STATE_FILE}" "${n}" >&2
-      # Stop before the copy in use: the old record then still stands.
-      (( need == 1 )) || break
+      # Even confirmation must not touch the protected copy if repair failed.
+      [[ "${need}" == 1 && -z "${STATE_SUSPECT}" ]] || break
     fi
   done
+  if (( good == 2 )); then rm -f -- "${SUSPECT_FILE}"; fi
   (( good < need )) || return 0
-  # A failed selection must not change what starts next, but the spare may hold the new
-  # record, and it would speak. Put the old record back there, above it. A failed removal
-  # stays: taking a slot off the list is safe, and putting it back may not be.
   if [[ "${purpose}" == "select" ]]; then
+    # After the second write fails, a read can return cached bytes. The spare
+    # may be the only good copy on the card. Restore only if we never touched
+    # the copy in use.
+    (( good == 0 )) ||
+      die "only the spare was verified; the failed selection can take effect at the next start"
     n=$(( BOOT_GENERATION + 1 ))
-    # Rewrite the spare only while the copy in use is still a record: it may be the last one.
-    read_copy "${STATE_FILE}.${STATE_COPY}" ||
-      die "${STATE_FILE}.${STATE_COPY} is damaged; the failed selection can take effect at the next start"
     use_fields "${STATE_LOADED}"; BOOT_GENERATION="${n}"
-    if ! write_copy "${STATE_FILE}.${spare}"; then
+    if write_copy "${STATE_FILE}.${spare}"; then
+      rm -f -- "${SUSPECT_FILE}"
+    else
       # Read both copies again, as the next start will, and say if the old record is not it.
       now="$(load_state 2>/dev/null && copy_fields now && printf '%s' "${now}")" || now=""
       [[ "${now#*|}" == "${STATE_LOADED#*|}" ]] ||
@@ -299,4 +331,10 @@ boot_state_usage() {
   } >&2
 }
 
+# Serialize the read, hint and writes even for direct calls outside RAUC.
+case "${1:-}" in
+  set-primary|set-state|mark-good|boot-select)
+    exec {state_lock}<"$(dirname "${STATE_FILE}")"
+    flock -x "${state_lock}" ;;
+esac
 boot_state_main "$@"

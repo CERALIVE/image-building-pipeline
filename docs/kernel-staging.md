@@ -161,7 +161,7 @@ minimum is unset and the feature is OFF until a release that does is pinned.
 On RK3588 v3 media with storage that honors completed
 flushes, the tested power cuts leave a complete slot to start. The destination
 is excluded while being written. A failed kernel trial falls back to the confirmed slot,
-even after that slot's own attempts run out. The scripts do not restart a refused or
+even after that slot's own attempts run out. The scripts do not restart a rejected trial or
 cancelled update. This does not prevent a new arm request. CeraUI can automatically
 re-arm a cancelled kernel because it is still staged.
 
@@ -173,8 +173,12 @@ mirror copies it onto A, the broken B is the last resort at every start
 ([when the bit goes](../mkosi/platform/boot/README.md#how-rollback-happens)).
 
 The boot record is stored twice, and one bad copy does not stop boot. Staging needs
-both copies writable: OTHER counts as unlisted only when neither copy lists it. If
-both copies are damaged at once, automatic boot stops and needs manual recovery.
+both copies writable: staging may write OTHER only after both copies exclude it.
+During activation, `set-primary` attempts to restore the old record only if writing
+the spare fails. If the second write fails, the flushed spare keeps the selection.
+Even after an error the next restart can try the new kernel, with the old slot
+still listed for fallback. If both copies are damaged at once, automatic boot stops
+and needs manual recovery.
 
 Linux flushes the storage cache after writing each copy, before
 reporting that OTHER is unlisted. The version-3 `boot.scr` uses the copy with the higher
