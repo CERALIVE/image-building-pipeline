@@ -35,7 +35,8 @@
 #       Print "good" or "bad" for <bootname>.
 #   set-state    <bootname> <good|bad>
 #                               -> ceralive-boot-state set-state <bootname> <...>
-#       Mark <bootname> good (healthy; reset attempts, set its proven bit) or bad
+#       Mark <bootname> good (healthy; reset attempts, set its proven bit, and clear the
+#       other slot's bit if it has no attempts left) or bad
 #       (faulty; drop it from both copies of the record, or return an error). The only
 #       listed slot is the exception: it stays listed with its bit, and this succeeds.
 #

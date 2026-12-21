@@ -29,8 +29,9 @@
 #   then           NUL padding to 4096 bytes in total
 # A slot is ADMITTED while it is listed in BOOT_ORDER; its *_LEFT counter only
 # bounds the retries (3->2->1->0). Its *_OK bit is 1 once it passed its health check,
-# is a verified copy of a slot that did, or is the factory system; only such a slot
-# may be the last resort. `get-state` keeps RAUC's u-boot-adapter meaning ("good" =
+# is a verified copy of a slot that did, or is the factory system, and goes back to 0
+# when the other slot is confirmed while it has no attempts left. Only a slot with the
+# bit may be the last resort. `get-state` keeps RAUC's u-boot-adapter meaning ("good" =
 # listed with attempts left), so "bad" does NOT prove a slot is excluded — writers
 # prove exclusion with `get-order`.
 #

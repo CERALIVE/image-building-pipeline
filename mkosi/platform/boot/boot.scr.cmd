@@ -188,9 +188,8 @@ if test "${cera_slot}" != ""; then
 fi
 
 # --- no attempt to spend or no way to record one -> last resort: the first listed
-#     slot whose OK bit is set. A new OS or kernel update has none until it is healthy.
-#     The bit says the slot was healthy ONCE: a package update that breaks it later
-#     leaves the bit set (README.md, "Known gap").
+#     slot whose OK bit is set. A new OS or kernel update has none until it is healthy,
+#     and a slot that used up its attempts loses it when the other slot is confirmed.
 if test "${cera_slot}" = ""; then
   for s in ${cera_order}; do
     if test "${cera_slot}" = ""; then

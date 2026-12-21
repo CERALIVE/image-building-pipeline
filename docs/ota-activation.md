@@ -338,11 +338,12 @@ slot, even after that slot's own attempts run out before it is healthy again. Th
 do not restart a refused or cancelled update. This does not prevent a new arm request. CeraUI can automatically
 re-arm a cancelled kernel because it is still staged.
 
-One gap remains. The record keeps a bit for a slot that was healthy once. A package update
-that later breaks that slot does not clear it. If the other slot then takes over and its
-next three starts are all interrupted before it is healthy, the device can start the broken
-slot every time and needs manual recovery. See the
-[known gap](../mkosi/platform/boot/README.md#how-rollback-happens).
+The same holds for a confirmed slot that a package update broke later. Once its attempts are
+used up and the other slot is confirmed, it is no longer a last resort, even if the other
+slot's next starts are all interrupted. One narrower case remains: if power cuts used up the
+attempts of a working slot A, B is then confirmed, and a package update breaks B before the
+mirror copies it onto A, the broken B is the last resort at every start
+([when the bit goes](../mkosi/platform/boot/README.md#how-rollback-happens)).
 
 The boot record is stored twice. One copy that is missing, damaged, older or cut
 short does not stop boot, and the next write repairs it. A copy that cannot be
