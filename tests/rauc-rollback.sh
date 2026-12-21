@@ -5,7 +5,7 @@
 # THE LIVE COUNTERPART of platform/boot/test-fallback.sh. Where test-fallback.sh
 # proves the boot-state ENGINE offline (87 assertions, no HW), this harness proves
 # the SAME contract end-to-end against a RUNNING RK3588 board over SSH — the actual
-# `rauc install` → reboot → bootcount → fallback / healthcheck → mark-good path.
+# `rauc install` → activate → reboot → bootcount → fallback / healthcheck → mark-good path.
 #
 # It runs TWO scripted, repeatable test cases:
 #
@@ -24,7 +24,7 @@
 # ---------------------------------------------------------------------------
 #
 #   LIVE mode  — BOARD_IP set. Real SSH to a booted RK3588. `rauc install` the
-#                pre-built bundles from BUNDLE_DIR, `systemctl reboot`, poll SSH
+#                pre-built bundles from BUNDLE_DIR, activate the other slot, reboot, poll SSH
 #                back, read the booted slot from /proc/cmdline (root=PARTLABEL=
 #                rootfs_a|b) + rauc status, query `ceralive-boot-state get-state`,
 #                and run the on-device `ceralive-healthcheck.service`. THIS is the
@@ -351,7 +351,7 @@ board_service_active() {
 board_rauc_install() {
   local bundle="$1" slot="$2" health="$3"
   if [[ "${MODE}" == "mock" ]]; then
-    # RAUC install activates the target slot via the custom backend `set-primary`
+    # RAUC activates the target slot via the custom backend `set-primary`
     # (moves it to the head of BOOT_ORDER + resets its bootcount), then the OTA
     # wrapper (ceralive-update) clears the shared-/data marker so the new slot must
     # RE-PROVE health (CROSS-SLOT brick #2, task 29). Model both.
@@ -365,6 +365,9 @@ board_rauc_install() {
     || { bad "scp ${base} to board failed"; return 1; }
   ssh_run "rauc install /tmp/${base}" \
     || { bad "rauc install ${base} failed on board"; return 1; }
+  # With activate-installed=false, installing the bundle does not select it for boot.
+  ssh_run "rauc status mark-active other" \
+    || { bad "rauc status mark-active other failed on board"; return 1; }
   # Mimic ceralive-update: clear the shared marker so slot B re-confirms on boot.
   ssh_run "rm -f /data/ceralive/.slot-marked-good" || true
 }
