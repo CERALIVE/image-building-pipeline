@@ -318,7 +318,8 @@ if bs set-state A bad 2>"${WORK}/last-slot.log"; then
   bad "removed the only listed slot or reported success without removing it"
 else
   assert_eq "refuses to remove the only listed slot" \
-    "ceralive-boot-state: refusing to leave BOOT_ORDER without a slot confirmed healthy" "$(<"${WORK}/last-slot.log")"
+    "ceralive-boot-state: cannot remove A: it is the only listed slot; refusing to leave BOOT_ORDER without a slot confirmed healthy" \
+    "$(<"${WORK}/last-slot.log")"
 fi
 if boot_record_same "${STATE}" "${WORK}/before-bad"; then ok "refusal leaves both copies unchanged"
 else bad "refusal changed the boot record"; fi

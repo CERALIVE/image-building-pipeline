@@ -185,6 +185,9 @@ cmd_set_state() {
       store_state confirm
       ;;
     bad)
+      if [[ "${BOOT_STATE_OK_BITS}" == 1 && "${BOOT_ORDER}" == "${slot}" ]]; then
+        die "cannot remove ${slot}: it is the only listed slot; refusing to leave BOOT_ORDER without a slot confirmed healthy"
+      fi
       set_left "${slot}" 0
       local rest="" s
       for s in ${BOOT_ORDER}; do [[ "${s}" == "${slot}" ]] || rest+="${s} "; done
