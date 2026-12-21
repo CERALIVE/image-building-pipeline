@@ -275,7 +275,7 @@ with the operation as `$1` and the slot `bootname` (A/B) as the trailing argumen
 
 | RAUC op | CeraLive action |
 |---|---|
-| `get-current` | read the running slot from the required kernel argument `rauc.slot=A|B`; fail closed if absent |
+| `get-current` | read the running slot from the required kernel argument `rauc.slot=A\|B`; fail closed if absent |
 | `get-primary` | first slot in `BOOT_ORDER` with attempts left, else the last resort (the one that boots next) |
 | `set-primary <name>` | move `<name>` to the head of `BOOT_ORDER`, reset its attempts, clear its proven bit (activate a freshly-installed slot); refused if no proven slot would remain listed |
 | `get-state <name>` | `good` / `bad` |

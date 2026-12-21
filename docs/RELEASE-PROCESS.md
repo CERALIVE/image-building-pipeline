@@ -493,9 +493,9 @@ the running slot, `O` is the other one, and a "good record" means that `record` 
 | 7 | Flash `new.raw` again, start it, wait for `healthy` and copy both bundles to `/data`. Then `rauc install /data/new.raucb && record && activate && systemctl reboot`. After the start, load the helpers, then `healthy; record; mirror; record`. | After the install: `BOOT_ORDER=R` only. After `activate`: `BOOT_ORDER=O R`, 3 attempts and `OK=0` for `O`. The next start is `booting slot O`. When healthy, its `OK` bit is 1. `mirror` prints `slot-sync complete`, and `/data/ceralive/update-state/sync-receipt.json` is new. |
 | 8 | `rauc install /data/new.raucb && break_other && activate && cp /boot/boot_state.1 /data/active && systemctl reboot`. Do not touch the board. When it is back: `healthy; record`. Then `cp /data/active /boot/boot_state.1 && sync && systemctl reboot`, and `healthy; record` once more. | Three times: `booting slot O`, `FATAL /boot/Image missing in slot O`, `resetting to spend the next attempt`. Then `booting slot R` without help. The record has 0 attempts and `OK=0` for `O`, which stays listed. The old copy does not bring `O` back: the last start is `booting slot R` too. |
 | 9 | `mirror && rauc install /data/new.raucb && break_other && activate && systemctl reboot`. Pull the power as soon as the log prints `booting slot R`, before Linux is healthy. Start again, and pull the power twice more at the same line. Then start and leave it alone. | The three interrupted starts show `R` with 3, 2 and 1 attempts and `O` with 0. The last one shows 0 for both, then `last-resort booting confirmed slot R`. It starts, and `healthy; record` shows 3 attempts for `R`. |
-| 10 | Cut the power during a write of the record, 60 counted cuts for each of three writers, as described below the table. | After every counted cut the next start says `booting slot R`, never `no slot is booted`. After `healthy`, a good record. |
+| 10 | Cut the power while the record is being updated, 60 counted cuts for each of three writers, as described below the table. | After every counted cut the next start says `booting slot R`, never `no slot is booted`. After `healthy`, a good record. |
 | 11 | `rauc status mark-bad other && sed -i 's#^\(PARTLABEL=x\?boot /boot vfat \)rw,#\1ro,#' /etc/fstab`, then restart eight times. Then `sha256sum "$dev" /boot/boot_state* >/data/before && { rauc install /data/new.raucb; echo "install exit $?"; } && sha256sum -c /data/before`. To undo: `mount -o remount,rw /boot`, change `ro,` back to `rw,`, restart, `healthy; mirror`. | Starts 1 to 3 show `booting slot R` with 3, 2 and 1 attempts. Starts 4 to 8 show 0 attempts and `last-resort booting confirmed slot R`. The health check stays failed, because Linux cannot write. `install exit 1`, `journalctl -u rauc` says `cannot persist boot state: 0 of 2 copies`, and `sha256sum -c` prints `OK` for every file. |
-| 12 | On the card with `new.raw`: `hashes >/data/before && { rauc install /data/old.raucb; echo "install exit $?"; } && hashes >/data/after && cmp /data/before /data/after && echo unchanged`. Then flash `old.raw`, start it, copy `new.raucb` to `/data`, and run the same line with that bundle. After each, `journalctl -b -u rauc | grep -o 'is13_[a-z0-9_]*' | tail -1`. | Both runs print `install exit 1` and `unchanged`. The reason is `is13_bundle_generation_refused` on the new image and `is13_boot_selector_requires_reflash` on the old one. `is13_boot_media_unverified` on the old one means its `lsblk` lacks the `PARTN` column: record it, it is not a pass. |
+| 12 | On the card with `new.raw`: `hashes >/data/before && { rauc install /data/old.raucb; echo "install exit $?"; } && hashes >/data/after && cmp /data/before /data/after && echo unchanged`. Then flash `old.raw`, start it, copy `new.raucb` to `/data`, and run the same line with that bundle. After each, `journalctl -b -u rauc \| grep -o 'is13_[a-z0-9_]*' \| tail -1`. | Both runs print `install exit 1` and `unchanged`. The reason is `is13_bundle_generation_refused` on the new image and `is13_boot_selector_requires_reflash` on the old one. `is13_boot_media_unverified` on the old one means its `lsblk` lacks the `PARTN` column: record it, it is not a pass. |
 
 **Test 11, write-protected storage (optional).** The `fstab` change stops Linux only. U-Boot
 still writes, so the log must not show a write error there. If you have storage with a
@@ -515,17 +515,21 @@ setenv cera_recovery_slot A
 load mmc <n>:1 0x00c00000 recovery.scr; source 0x00c00000
 ```
 
-**Test 10, power cuts.** A cut counts only when the serial log shows that a write of the
-record had started and not finished. Cut from a script that reads the serial log, after a
-random delay of 0 to 30 ms from the trigger line. Write down the last lines before each cut
-and the `good=` value of the next start. Between counted cuts, let one start finish with
-`healthy`, so that no slot runs out of attempts.
+**Test 10, power cuts.** A cut counts only when it interrupted an update of the record: the
+serial log must show that a write could have been in progress, and the next start must show
+that a copy changed. A cut before the first write changes nothing and does not count. Cut
+from a script that reads the serial log, after a random delay of 0 to 30 ms from the trigger
+line. Write down the last lines before each cut and the next start's `boot state copies` and
+`BOOT_ORDER=` lines. Between counted cuts, let one start finish with `healthy`, so that no
+slot runs out of attempts.
 
 *U-Boot.* After the `BOOT_ORDER=` line, U-Boot prints three lines for each copy it writes:
 `4096 bytes written in <n> ms`, `4096 bytes read in <n> ms` and `Total of 4096 byte(s) were
-the same`, then `CeraLive: booting slot R`. Trigger on the `BOOT_ORDER=` line. A cut counts
-when the last line is `BOOT_ORDER=...` (the first write had not finished) or the first `Total
-of 4096 byte(s) were the same` (the second write had not finished).
+the same`, then `CeraLive: booting slot R`. Trigger on the `BOOT_ORDER=` line and note the
+attempts it shows for `R`. The last line before the cut must be that `BOOT_ORDER=` line or the
+first `Total of 4096 byte(s) were the same` after it. The cut counts if the next start shows
+`good=01` or `good=10`, or `R` with one attempt fewer. With `good=11` and the same attempts,
+the cut came before the first write.
 
 *Linux.* Linux prints nothing while it writes, so add a witness on the test card only. These
 two files come first in the `PATH` of every service, print one line on the serial console
@@ -546,18 +550,21 @@ EOF
 chmod 0755 /usr/local/sbin/dd /usr/local/sbin/sync
 ```
 
-A Linux cut counts when the last witness line is `witness: writing boot_state.<n>` with no
-`witness: flushed boot_state.<n>` after it. A line takes under 1 ms on the 1,500,000-baud
-console, so a cut within 1 ms after a flush can still count.
+The last witness line before the cut must be `witness: writing boot_state.<n>`, with no
+`witness: flushed boot_state.<n>` after it. The cut counts if the next start shows `good=01`
+or `good=10`, or a higher `generation=` than before the command. With `good=11` and the same
+generation, nothing reached the card.
 
-| Writer | How to run it | Trigger |
-|---|---|---|
-| Linux, confirming | Restart and do nothing. The health check confirms the running slot once per start. | the first `witness: writing` after `booting slot R` |
-| Linux, removing | `mirror` must print `slot-sync complete`. Then `rauc status mark-bad other`. | the first `witness: writing` after the command |
+| Writer | How to run it | Generation before | Trigger |
+|---|---|---|---|
+| Linux, confirming | Restart and do nothing. The health check confirms the running slot once per start. | `generation=` in this start's `boot state copies` line | the first `witness: writing` after `booting slot R` |
+| Linux, removing | `mirror` must print `slot-sync complete`. Then `record && rauc status mark-bad other`. | `BOOT_GENERATION` printed by `record` | the first `witness: writing` after the command |
 
 Repeat `mirror` before every removal cut: only a listed slot gives a real removal.
-`good=01` or `good=10` at the next start shows that the cut left one copy torn. If none of
-the 60 shows it for a writer, say so in the record: the cuts then did not test a torn copy.
+`good=01` or `good=10` at the next start shows that the cut fell inside a write and left a
+copy torn. `good=11` with fewer attempts or a higher generation shows that it fell after the
+first copy was written. Record how many of each. If none of the 60 is torn for a writer, say
+so in the record: the cuts then did not test a torn copy.
 Sixty counted cuts without a failure only show a failure rate below about 5% for that
 writer, board and card. About 300 are needed for 1%.
 
