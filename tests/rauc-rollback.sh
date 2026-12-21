@@ -363,6 +363,22 @@ board_rauc_install() {
   local base; base="$(basename "${bundle}")"
   scp "${SSH_BASE_OPTS[@]}" -P "${SSH_PORT}" "${bundle}" "${SSH_USER}@${BOARD_IP}:/tmp/${base}" >/dev/null \
     || { bad "scp ${base} to board failed"; return 1; }
+  # After rollback, CeraUI can start a mirror that holds the activation lock.
+  # RAUC won't wait for it. The oneshot service stays activating while it copies.
+  ssh_run 'timeout 600 sh -s' <<'EOF'
+while :; do
+  state=$(systemctl show -p ActiveState --value ceralive-slot-sync.service) || exit 1
+  case "$state" in
+    inactive|failed) exit 0 ;;
+    *) sleep 5 ;;
+  esac
+done
+EOF
+  case $? in
+    0) ;;
+    124) die "Timed out after 10 minutes waiting for ceralive-slot-sync.service before installing ${base}" ;;
+    *) die "Could not check ceralive-slot-sync.service before installing ${base}" ;;
+  esac
   ssh_run "rauc install /tmp/${base}" \
     || { bad "rauc install ${base} failed on board"; return 1; }
   # With activate-installed=false, installing the bundle does not select it for boot.
