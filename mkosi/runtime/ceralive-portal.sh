@@ -16,13 +16,14 @@
 #                      from the pre-AP scan cache (single radio can't scan in AP mode)
 #                      and free-text entry is always allowed. A prior failed attempt is
 #                      shown as an error banner (read from the last-error marker).
-#   POST /           → validate ssid/passphrase, add an in-memory NM profile via nmcli
-#                      (the scripts never write credentials to a file),
-#                      publish the submission, then request the fixed join unit.
+#   POST /           → validate ssid/passphrase, load an in-memory NM profile from a
+#                      root-only runtime keyfile, publish the submission, then
+#                      request the fixed join unit.
 #                      The worker drains handlers before switching radio modes.
 #
-# Credentials are passed to nmcli as quoted argv (no shell string), so there is no
-# injection path; nmcli treats the SSID/PSK literally.
+# Credentials never become process arguments, which any local process can read.
+# The SSID is written as a keyfile byte list and the password with keyfile
+# escapes, so neither can add a line or a setting to the profile.
 #
 # shellcheck shell=bash
 
@@ -39,6 +40,8 @@ NMCLI="${NMCLI:-nmcli}"
 SYSTEMCTL="${SYSTEMCTL:-systemctl}"
 USER_CON_NAME="${CERALIVE_USER_CON_NAME:-ceralive-wifi}"
 UUID_FILE="${CERALIVE_UUID_FILE:-/proc/sys/kernel/random/uuid}"
+# NM keeps profiles in its runtime directory in memory only, as for `save no`.
+NM_RUNTIME_DIR="${CERALIVE_NM_RUNTIME_DIR:-/run/NetworkManager/system-connections}"
 
 ACTIVE_FLAG="${CERALIVE_PROVISION_ACTIVE_FLAG:-/run/ceralive/provision/portal-active}"
 RUN_DIR="${ACTIVE_FLAG%/*}"
@@ -293,35 +296,82 @@ HTML
 }
 
 # --- credential handoff -------------------------------------------------------
-# The display name is not ownership. Add a fresh, in-memory NM profile and hand
+arm_profile_cleanup() {
+  trap 'rm -f -- "${PROFILE_TEMP}" "${PROFILE_FILE}"' EXIT
+  trap 'exit 143' TERM
+  trap 'exit 130' INT
+}
+
+# The display name is not ownership. Load a fresh, in-memory NM profile and hand
 # its UUID and the serving AP identity to the worker.
+# Builtins write the network name and password into a 0600 keyfile, named by
+# UUID, in NM's runtime directory; only the path reaches nmcli. The settings
+# match `nmcli connection add type wifi ifname '*' save no autoconnect no`.
+# The handler owns the file until the join is queued. nmcli can exit 0 on rejection,
+# so only a listed UUID counts as loaded; otherwise the file is removed.
 # stdout is the client socket. Discard stderr too: diagnostics can echo form values.
 write_user_profile() {
-  local uuid="$1" ssid="$2" psk="$3"
-  local -a security=()
-  [[ -z "${psk}" ]] || security=(wifi-sec.key-mgmt wpa-psk wifi-sec.psk "${psk}")
-  "${NMCLI}" connection add type wifi con-name "${USER_CON_NAME}" ifname '*' \
-    ssid "${ssid}" save no autoconnect no connection.uuid "${uuid}" "${security[@]}" >/dev/null 2>&1
+  local uuid="$1" ssid="$2" psk="$3" bytes byte list='' profiles rc=0
+  bytes="$(printf '%s' "${ssid}" | od -An -v -tu1)" || return 1
+  for byte in ${bytes}; do list+="${byte};"; done
+  psk="${psk//\\/\\\\}"
+  psk="${psk//$'\n'/\\n}"
+  psk="${psk//$'\r'/\\r}"
+  psk="${psk//$'\t'/\\t}"
+  [[ "${psk}" != ' '* ]] || psk="\\s${psk:1}"
+  # One request per process. Keep both paths in scope until EXIT, including
+  # while rendering the response and asking systemd to queue the join.
+  PROFILE_FILE="${NM_RUNTIME_DIR}/${uuid}.nmconnection"
+  [[ ! -e "${PROFILE_FILE}" && ! -L "${PROFILE_FILE}" ]] || return 1
+  mkdir -p -- "${NM_RUNTIME_DIR}" && PROFILE_TEMP="$(mktemp "${NM_RUNTIME_DIR}/.portal.XXXXXX")" || return 1
+  arm_profile_cleanup
+  if ! {
+      printf '# ceralive-portal %s\n' "${uuid}"
+      printf '[connection]\nid=%s\nuuid=%s\ntype=wifi\nautoconnect=false\n\n' "${USER_CON_NAME}" "${uuid}"
+      printf '[wifi]\nmode=infrastructure\nssid=%s\n\n' "${list}"
+      if [[ -n "${psk}" ]]; then printf '[wifi-security]\nkey-mgmt=wpa-psk\npsk=%s\n\n' "${psk}"; fi
+      printf '[ipv4]\nmethod=auto\n\n[ipv6]\naddr-gen-mode=default\nmethod=auto\n\n[proxy]\n'
+    } >"${PROFILE_TEMP}" || ! mv -fT -- "${PROFILE_TEMP}" "${PROFILE_FILE}"; then
+    return 1
+  fi
+  "${NMCLI}" connection load "${PROFILE_FILE}" >/dev/null 2>&1 || rc=$?
+  if (( rc == 0 )); then
+    profiles="$("${NMCLI}" -g UUID connection show 2>/dev/null)" && grep -qxF -- "${uuid}" <<<"${profiles}" || rc=1
+  fi
+  return "${rc}"
 }
 
 # Publish a complete pair before asking the manager. Serialize only competing
 # form writes, never a lifecycle job. A refused second POST leaves the first
 # accepted submission in place. The worker drains handlers before reading.
-trigger_connect() (
-  local temp previous='' fd
-  exec {fd}<"${RUN_DIR}" && flock -w 2 "${fd}" || return 1
+trigger_connect() {
+  local temp previous='' interrupted=0 published=0
+  flock -w 2 9 || return 1
   [[ -f "${SOCKET_DROPIN}" && "$(sed -n 's/^ap_uuid=//p' "${ACTIVE_FLAG}")" == "$2" ]] || return 1
   if [[ -f "${SUBMISSION_FILE}" ]]; then previous="$(<"${SUBMISSION_FILE}")"; fi
   temp="$(mktemp "${SUBMISSION_FILE}.XXXXXX")" || return 1
-  if ! printf '%s %s\n' "$1" "$2" >"${temp}" || ! mv -fT -- "${temp}" "${SUBMISSION_FILE}"; then
-    rm -f -- "${temp}"
-    return 1
+  # A previous join may already be queued. If interrupted, let mv finish
+  # and undo a successful rename under the lock before that worker reads it.
+  trap 'interrupted=143' TERM
+  trap 'interrupted=130' INT
+  printf '%s %s\n' "$1" "$2" >"${temp}" && mv -fT -- "${temp}" "${SUBMISSION_FILE}" && published=1
+  # Remove the keyfile iff the join was not accepted. A signal can arrive
+  # after systemd queues the job but before systemctl returns. Ignore it
+  # until this same shell has disarmed cleanup or rolled back the pair.
+  trap '' TERM INT
+  if (( published && interrupted == 0 )) &&
+    "${SYSTEMCTL}" --no-block --job-mode=fail start ceralive-provision-connect.service >/dev/null 2>&1; then
+    trap - EXIT TERM INT
+    return 0
   fi
-  "${SYSTEMCTL}" --no-block --job-mode=fail start ceralive-provision-connect.service >/dev/null 2>&1 && return 0
-  if [[ -n "${previous}" ]]; then printf '%s\n' "${previous}" >"${SUBMISSION_FILE}"
+  # mv itself can be stopped after the rename but before reporting success.
+  if [[ -e "${temp}" ]]; then rm -f -- "${temp}"
+  elif [[ -n "${previous}" ]]; then printf '%s\n' "${previous}" >"${SUBMISSION_FILE}"
   else rm -f -- "${SUBMISSION_FILE}"; fi
+  arm_profile_cleanup
+  (( interrupted == 0 )) || exit "${interrupted}"
   return 1
-)
+} 9<"${RUN_DIR}"
 
 handle_post() {
   local body="$1" ssid psk uuid profiles ap_uuid response

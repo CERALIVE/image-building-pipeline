@@ -74,6 +74,7 @@ die()  { log "FATAL: $*"; exit 1; }
 
 # --- config / test seams (overridable for the offline proof harness) ----------
 NMCLI="${NMCLI:-nmcli}"
+NM_RUNTIME_DIR="${CERALIVE_NM_RUNTIME_DIR:-/run/NetworkManager/system-connections}"
 IP_BIN="${IP_BIN:-ip}"
 SYSTEMCTL="${SYSTEMCTL:-systemctl}"
 TIMEOUT_BIN="${TIMEOUT_BIN:-timeout}"   # set empty to skip the outer hard-timeout wrapper
@@ -168,8 +169,19 @@ profile_storage() {
 }
 
 remove_leftovers() {
-  local rows uuid type path name mode
+  local rows uuid type path name mode header
+  # A killed handler may never have reached NM. Only the portal's temporary
+  # names and marked UUID files belong to us, not every runtime connection.
+  rm -f -- "${NM_RUNTIME_DIR}"/.portal.?????? || return 1
   rows="$(inventory)" || return 1
+  for path in "${NM_RUNTIME_DIR}"/*.nmconnection; do
+    [[ -f "${path}" && ! -L "${path}" ]] || continue
+    uuid="${path##*/}"
+    uuid="${uuid%.nmconnection}"
+    [[ "${uuid}" =~ ${UUID_RE} && $'\n'"${rows}" != *$'\n'"${uuid}:"* ]] || continue
+    IFS= read -r header <"${path}" && [[ "${header}" == "# ceralive-portal ${uuid}" ]] || continue
+    rm -f -- "${path}" || return 1
+  done
   while IFS=: read -r uuid type path name; do
     [[ "${type}" == 802-11-wireless && "${uuid}" =~ ${UUID_RE} &&
        ( -z "${path}" || "${path}" == /run/* ) ]] || continue

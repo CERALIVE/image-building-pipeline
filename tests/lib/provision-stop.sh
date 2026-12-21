@@ -58,9 +58,15 @@ stub_provision_jobs() {
     '        start:ceralive-provision-connect.service)' \
     '          echo "job $mode $verb $target" >>"$CALL_LOG"' \
     '          [[ -e "$CERALIVE_PROVISION_ACTIVE_FLAG" && ! -e "$FIXTURE_JOBS/stopping" && ! -e "$FIXTURE_JOBS/parent-stopped" ]] || exit 1' \
+    '          if [[ "${STUB_QUEUE_RC:-0}" == 0 ]]; then' \
+    '            cp "$RUNTIME/$target" "$FIXTURE_JOBS/manager"' \
+    '            : >"$FIXTURE_JOBS/queued-worker"' \
+    '          fi' \
+    '          if [[ -n "${STUB_QUEUE_SIGNAL:-}" ]]; then' \
+    '            kill -"$STUB_QUEUE_SIGNAL" "$FIXTURE_PROCESS" && : >"$FIXTURE_JOBS/signalled"' \
+    '          fi' \
     '          [[ "${STUB_QUEUE_RC:-0}" == 0 ]] || exit "$STUB_QUEUE_RC"' \
-    '          cp "$RUNTIME/$target" "$FIXTURE_JOBS/manager"' \
-    '          : >"$FIXTURE_JOBS/queued-worker"; [[ "${STUB_LOST_QUEUE:-}" != 1 ]]; exit ;;' \
+    '          [[ "${STUB_LOST_QUEUE:-}" != 1 ]]; exit ;;' \
     '        restart:ceralive-provision.service)' \
     '          echo "job $mode $verb $target" >>"$CALL_LOG"' \
     '          [[ "$job_mode" == fail && "$mode" == async && ! -e "$FIXTURE_JOBS/stopping" ]] || exit 1' \
