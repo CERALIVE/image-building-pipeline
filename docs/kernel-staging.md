@@ -167,7 +167,9 @@ re-arm a cancelled kernel because it is still staged.
 
 The same holds for a confirmed slot that a package update broke later. Once its attempts are
 used up and the other slot is confirmed, it is no longer a last resort, even if the other
-slot's next starts are all interrupted. The rule has one narrower limit of its own
+slot's next starts are all interrupted. One narrower case remains: if power cuts used up the
+attempts of a working slot A, B is then confirmed, and a package update breaks B before the
+mirror copies it onto A, the broken B is the last resort at every start
 ([when the bit goes](../mkosi/platform/boot/README.md#how-rollback-happens)).
 
 The boot record is stored twice, and one bad copy does not stop boot. Staging needs

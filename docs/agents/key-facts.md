@@ -3261,7 +3261,10 @@ kernel update has no bit until it is healthy, and `ceralive-boot-state` refuses 
 slot when no slot with the bit would remain listed. Version 2 and older chose the head of
 `BOOT_ORDER`, even an update that never worked. Confirming a slot also clears the other
 slot's bit when that slot has no attempts left, so a confirmed slot that a package update
-broke later is not the last resort either
+broke, and that then used up its attempts while the other slot passed, is not the last resort
+either. One narrower case remains: if power cuts used up the attempts of a working slot and a
+package update breaks the other slot after it passed and before the mirror runs, that broken
+slot is the last resort
 ([when the bit goes](../../mkosi/platform/boot/README.md#how-rollback-happens)). What still cannot happen automatically: if the slot
 with the bit has itself become unbootable, no other slot is tried. The A/B safety net
 therefore still requires **a confirmed-good, bootable other slot**. The executable proof is

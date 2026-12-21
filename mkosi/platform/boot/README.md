@@ -169,9 +169,12 @@ when the next mirror copies the confirmed slot onto it.
 attempts of A although A still works. B starts and is confirmed, which clears A's bit. A
 package update then breaks B before the mirror copies B onto A. B fails three starts, and B,
 the only slot with the bit, is the last resort at every start, although A would still work.
-Without the rule A kept its bit and was the last resort. This needs power cuts before B is
-confirmed and a breaking package update before the next mirror, so it is less likely than
-the sequence above. `tests/boot-script-sanitize.test.sh` runs both.
+Without the rule A kept its bit and was the last resort. So a slot that passed its health
+check can still be broken and remain the last resort. This is less likely than the sequence
+above because CeraUI starts the mirror on its first idle check after B passes its health
+check, before any kernel or package work (`update-orchestrator/runtime.ts` in CeraUI), so a
+package update rarely lands between B's confirmation and the mirror, while power cuts can
+come at any time. `tests/boot-script-sanitize.test.sh` runs both.
 
 ### The decrement in step 4 uses NO arithmetic command
 
