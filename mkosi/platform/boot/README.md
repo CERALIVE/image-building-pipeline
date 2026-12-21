@@ -68,9 +68,17 @@ then no copy is used.
 must not touch that slot. Confirming a healthy slot (`set-state good`) succeeds with one
 good copy, so a damaged file cannot use up a healthy system's attempts. No command may leave
 a record without a listed, proven slot: selecting an update or dropping a slot is refused
-when it would. A single-slot device keeps its only slot listed, with its bit. To undo a
-selection before restarting, mark the other slot bad (`rauc status mark-bad other`).
-Selecting the running slot again is refused, because neither slot would then be proven.
+when it would. To undo a selection before restarting, mark the other slot bad
+(`rauc status mark-bad other`). Selecting the running slot again is refused, because
+neither slot would then be proven.
+
+**One exception: the only listed slot.** `set-state <slot> bad` on the only slot left in
+`BOOT_ORDER` returns success but does not remove it. The slot stays listed with 0 attempts
+and keeps its bit, so it starts as the last resort at every start. This comes from the
+earlier formats. It applies to a single-slot device, and to A/B media once the other slot is
+unlisted. The update scripts never reach it: RAUC, the mirror and the kernel stager mark only
+the other slot bad, and only while the running slot is listed. A manual
+`rauc status mark-bad booted` does. `test-fallback.sh` checks the result.
 
 The layout was checked offline against upstream U-Boot v2026.01 and v2026.04
 (`cmd/nvedit.c`, `lib/hashtable.c`) and both shipped edge configs (`ENV_REDUNDANT`
@@ -270,7 +278,7 @@ with the operation as `$1` and the slot `bootname` (A/B) as the trailing argumen
 | `get-primary` | first slot in `BOOT_ORDER` with attempts left, else the last resort (the one that boots next) |
 | `set-primary <name>` | move `<name>` to the head of `BOOT_ORDER`, reset its attempts, clear its proven bit (activate a freshly-installed slot); refused if no proven slot would remain listed |
 | `get-state <name>` | `good` / `bad` |
-| `set-state <name> good\|bad` | `good`: reset attempts + set its proven bit; `bad`: zero attempts, clear the bit and drop it from `BOOT_ORDER` in both copies, or return an error |
+| `set-state <name> good\|bad` | `good`: reset attempts + set its proven bit; `bad`: zero attempts, clear the bit and drop it from `BOOT_ORDER` in both copies, or return an error. The only listed slot is kept with its bit and the command succeeds (see above) |
 
 Debian bookworm's RAUC 1.8 reads `rauc.slot=` natively and invokes the four
 state/primary operations. RAUC 1.11+ prefers the optional `get-current` operation,

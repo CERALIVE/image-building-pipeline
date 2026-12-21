@@ -36,7 +36,8 @@
 #   set-state    <bootname> <good|bad>
 #                               -> ceralive-boot-state set-state <bootname> <...>
 #       Mark <bootname> good (healthy; reset attempts, set its proven bit) or bad
-#       (faulty; drop it from both copies of the record, or return an error).
+#       (faulty; drop it from both copies of the record, or return an error). The only
+#       listed slot is the exception: it stays listed with its bit, and this succeeds.
 #
 # `bootname` is the RAUC slot bootname from system.conf (A or B), identical to the
 # slot identifiers ceralive-boot-state uses — no translation needed.
