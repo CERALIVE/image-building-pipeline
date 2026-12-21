@@ -356,7 +356,8 @@ expect_admission_refusal() {
   # A configured handler emits the exact reason to the service's status log;
   # RAUC promotes only the process failure to LastError. A bundle hook instead
   # propagates its final stderr line into LastError.
-  [[ "${name}" != v3-to-legacy ]] || cli_reason='Pre-install handler error:'
+  # A v3 root asks the bundle hook from its handler, so its refusals end there.
+  [[ "${name}" == legacy-to-v3 ]] || cli_reason='Pre-install handler error:'
   grep -Fq "${cli_reason}" "${client_log}"
   last_error="$(busctl --system --auto-start=no get-property de.pengutronix.rauc / de.pengutronix.rauc.Installer LastError)"
   [[ "${last_error}" == *"${cli_reason}"* ]]

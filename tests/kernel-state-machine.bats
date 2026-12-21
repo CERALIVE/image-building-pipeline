@@ -2205,6 +2205,7 @@ replace_kernel() {
   bash "$ROOT/mkosi/platform/boot/rauc-pre-install"
   bash "$ROOT/mkosi/runtime/rauc/ceralive-post-install"
   export RAUC_IMAGE_CLASS_1=rootfs RAUC_META_CERALIVE_BOOT_STATE_VERSION=3
+  export RAUC_SYSTEM_CONFIG=/dev/null RAUC_BUNDLE_MOUNT_POINT="$FIXTURE/tools"
   run env RAUC_SLOT_BOOTNAME_1=A bash "$ROOT/mkosi/platform/boot/rauc-pre-install"
   [ "$status" = 1 ]
   run env RAUC_CURRENT_BOOTNAME=B RAUC_SLOT_BOOTNAME_1=A bash "$ROOT/mkosi/platform/boot/rauc-pre-install"

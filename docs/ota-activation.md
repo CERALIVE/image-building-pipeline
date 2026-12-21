@@ -162,18 +162,20 @@ x86 retains its native GRUB path and has neither RK3588 fence. Fresh single-slot
 media pass admission but have no inactive rootfs to receive an OS update.
 
 On RK3588 the **running image** supplies `ceralive-pre-install`. For a v3
-rootfs image it checks that the target bootname is opposite the running one.
-Under the activation lock it ends any live target kernel attempt as `failed`
-with reason `kernel_interrupted`, removes its write intent, drops the arm
+rootfs image it checks that the target bootname is opposite the running one, then
+runs the bundle's own `install-check`. RAUC runs that check only after this handler, so
+asking it first means that a bundle it refuses changes nothing: an update already
+waiting on that slot stays armed.
+For an accepted bundle, under the activation lock, it ends any live target kernel attempt
+as `failed` with reason `kernel_interrupted`, removes its write intent, drops the arm
 marker and removes the target overlay. It flushes the journal and directory.
 Dropping the marker also cancels the arm of an OS update already waiting on that slot,
-even if the new bundle is then rejected. The waiting update stays complete and can be
-armed again.
+even if RAUC then stops before it writes, for example because an image does not fit. The
+waiting update then stays complete and can be armed again.
 If retirement fails, RAUC stops before writing. The handler also refuses the install
 while another process holds the activation lock, while the running slot is an
 unconfirmed kernel trial, or when the kernel journal cannot be read. Retry after a
-healthy boot. Each refusal prints one line with its reason. This happens before the
-bundle's install-check, so even a later rejection drops a staged kernel.
+healthy boot. Each refusal prints one line with its reason.
 An older running image still uses its old handler, including for the install
 that delivers this change. The protection starts after booting the new image.
 
@@ -186,10 +188,10 @@ write nor a saved `failed` result can use the old kernel permission at
 shutdown. Once RAUC saves `ok`, explicit arming works even if power fails
 before the post-install hook. A new install does not inherit an earlier arm.
 
-RAUC's service log carries the refusal reason. The bundle hook also returns its
-reason through RAUC's `LastError`; a configured pre-install handler instead
-reports a generic handler error there. CeraUI can still show its generic
-`rauc_install_failed`; this change adds no UI mapping. English and
+RAUC's service log carries the refusal reason. On a v3 root every refusal comes from the
+pre-install handler, and RAUC's `LastError` then shows only a generic handler error. On
+an older root the bundle hook refuses, and `LastError` carries its reason. CeraUI can
+still show its generic `rauc_install_failed`; this change adds no UI mapping. English and
 es-419 release docs must tell users to back up settings and fresh-flash the
 board-matched image instead of retrying OTA, downgrading or reinitializing the
 boot record. They must explain the damaged-record boot stop and that single-slot

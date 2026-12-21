@@ -75,6 +75,7 @@ field() {
 snapshot() {
   ( cd "${work}/media" && find . -type f -print0 | sort -z | xargs -0 sha256sum )
 }
+waiting() { ( cd "${work}/state" && find . -printf '%P %y %m\n' | sort && find . -type f -print0 | sort -z | xargs -0 sha256sum ); }
 
 # This models RAUC 1.15.2 dispatch: configured pre-install, then install-check
 # OR builtin-compatible. The three writes below are model sentinels, not RAUC I/O.
@@ -91,6 +92,10 @@ dispatch() {
   export RAUC_IMAGE_CLASS_1='' RAUC_IMAGE_CLASS_2=''
   if [[ -n "$(field "${content}/manifest.raucm" image.rootfs filename)" ]]; then RAUC_IMAGE_CLASS_1=rootfs; fi
   if [[ -n "$(field "${content}/manifest.raucm" image.certs filename)" ]]; then RAUC_IMAGE_CLASS_2=certs; fi
+  export RAUC_SYSTEM_CONFIG="${work}/dispatch.conf" RAUC_BUNDLE_MOUNT_POINT="${content}"
+  printf '[system]\ncompatible=%s\n' "${sys}" >"${RAUC_SYSTEM_CONFIG}"
+  export RAUC_META_CERALIVE_COMPATIBLE
+  RAUC_META_CERALIVE_COMPATIBLE="$(field "${content}/manifest.raucm" meta.ceralive compatible)"
   if [[ -n "${pre}" ]]; then
     "${root}${pre}" || return $?
   fi
@@ -293,9 +298,19 @@ else
   bad 'pre-v3 rootfs was not refused before signing'
 fi
 
+pre_journal() { # <state> <target slot> <running slot>
+  local kernel=linux-image-7.2.0-ceralive-rk3588 id=11111111-1111-4111-8111-111111111111
+  rm -rf -- "${pre_state}"; mkdir "${pre_state}"
+  printf '{"schema":1,"attempt":"%s","package":"%s","version":"7.2.0-ceralive2","deb_sha256":"%064d","target_slot":"%s","booted_slot_at_stage":"%s","boot_id_at_activation":"%s","state":"%s","reason":null,"timestamps":{"staging":"2026-10-01T00:00:00Z","staged":"2026-10-01T00:00:01Z"}}\n' \
+    "${id}" "${kernel}" 0 "$2" "$3" "${id}" "$1" >"${pre_state}/kernel-state.json"
+}
+
+# With a fourth argument the case runs on a v3 root, where an armed kernel and its
+# records already wait on slot B. A refused bundle must leave all of them alone.
 run_case() {
-  local name="$1" layout="$2" expected="$3" root="${work}/old" content="${work}/rk.content"
+  local name="$1" layout="$2" expected="$3" pending="${4:-}" root="${work}/old" content="${work}/rk.content"
   local before after rc sys="${COMPATIBLE_STRING}"
+  if [[ -n "${pending}" ]]; then root="${work}/${layout}/root"; fi
   rm -f -- "${CERALIVE_BOOT_DIR}/"*
   cp -a -- "${work}/${layout}/fat/." "${CERALIVE_BOOT_DIR}/"
   export TEST_FAT='179:1 vfat /' TEST_ROOT='179:2'
@@ -347,9 +362,16 @@ run_case() {
     fresh) root="${work}/${layout}/root" ;;
   esac
   before="$(snapshot)"
+  if [[ -n "${pending}" ]]; then
+    pre_state="${work}/state" pre_journal armed B A
+    : >"${work}/state/activation-armed"
+    printf '{"status":"pending"}\n' >"${work}/state/slot-overlay-B.json"
+    before+="$(waiting)"
+  fi
   dispatch "${root}" "${content}" "${sys}" >"${work}/verdict" 2>&1; rc=$?
   unset TEST_NO_PARTN
   after="$(snapshot)"
+  if [[ -n "${pending}" ]]; then after+="$(waiting)"; name="waiting update, ${name}"; fi
   if [[ -z "${expected}" ]]; then
     [[ "${rc}" == 0 && "${before}" != "${after}" && -f "${CERALIVE_BOOT_DIR}/slot" ]] \
       && ok "${name}/${layout}: passes admission" || bad "${name}/${layout}: rc=${rc} $(cat "${work}/verdict")"
@@ -390,13 +412,36 @@ for name in production-bundle-on-bench bench-bundle-on-production undeclared-lab
   [[ "$(wc -l <"${work}/verdict")" == 1 ]] && ok "${name}: one reason line" || bad "${name}: $(<"${work}/verdict")"
 done
 
+# The same refusals on a v3 root, with an update already waiting there.
+while read -r name code; do
+  run_case "${name}" ab "${code}" pending
+  [[ "$(grep -c '^<< error ' "${work}/verdict")/$(wc -l <"${work}/verdict")" == 1/1 ]] \
+    && ok "waiting update, ${name}: one reason line" || bad "waiting update, ${name}: $(<"${work}/verdict")"
+done <<'EOF'
+production-bundle-on-bench is13_bundle_partition_labels_mismatch
+bench-bundle-on-production is13_bundle_partition_labels_mismatch
+undeclared-labels is13_bundle_partition_labels_mismatch
+wrong-board is13_bundle_incompatible
+legacy-selector is13_boot_selector_requires_reflash
+missing-record is13_boot_record_requires_reflash
+no-mount is13_boot_media_unverified
+unlisted-a is13_booted_slot_not_admitted
+wrong-geometry Unsupported
+old-bundle is13_bundle_generation_refused
+EOF
+run_case fresh ab '' pending
+[[ ! -e "${work}/state/activation-armed" && ! -e "${work}/state/slot-overlay-B.json" ]] &&
+  grep -q '"state":"failed"' "${work}/state/kernel-state.json" \
+  && ok 'an accepted bundle retires the waiting update' || bad 'the waiting update outlived an accepted bundle'
+
 # Every pre-install refusal prints exactly one line on RAUC's handler channel: why.
 pre_state="${work}/pre-state"
 pre_install() {
   env RAUC_META_CERALIVE_BOOT_STATE_VERSION=3 RAUC_TARGET_SLOTS=1 RAUC_SLOT_CLASS_1=rootfs \
     RAUC_IMAGE_CLASS_1=rootfs RAUC_SLOT_BOOTNAME_1=B RAUC_CURRENT_BOOTNAME=A \
     CERALIVE_UPDATE_STATE_DIR="${pre_state}" CERALIVE_ACTIVATION_LOCK="${work}/pre.lock" \
-    CERALIVE_KERNEL_STATE_LIB="${repo}/mkosi/runtime/ceralive-kernel-state-lib.sh" "$@" \
+    CERALIVE_KERNEL_STATE_LIB="${repo}/mkosi/runtime/ceralive-kernel-state-lib.sh" \
+    RAUC_SYSTEM_CONFIG="${work}/dispatch.conf" RAUC_BUNDLE_MOUNT_POINT="${work}/accept" "$@" \
     bash "${repo}/mkosi/platform/boot/rauc-pre-install"
 }
 pre_refusal() {
@@ -405,13 +450,11 @@ pre_refusal() {
   [[ "${rc}" == 1 && "${out}" == "<< error ${reason}"* && "${out}" != *$'\n'* ]] \
     && ok "pre-install ${name}: one reason line" || bad "pre-install ${name}: rc=${rc} ${out} $(<"${work}/pre.err")"
 }
-pre_journal() { # <state> <target slot> <running slot>
-  local kernel=linux-image-7.2.0-ceralive-rk3588 id=11111111-1111-4111-8111-111111111111
-  rm -rf -- "${pre_state}"; mkdir "${pre_state}"
-  printf '{"schema":1,"attempt":"%s","package":"%s","version":"7.2.0-ceralive2","deb_sha256":"%064d","target_slot":"%s","booted_slot_at_stage":"%s","boot_id_at_activation":"%s","state":"%s","reason":null,"timestamps":{"staging":"2026-10-01T00:00:00Z","staged":"2026-10-01T00:00:01Z"}}\n' \
-    "${id}" "${kernel}" 0 "$2" "$3" "${id}" "$1" >"${pre_state}/kernel-state.json"
-}
+mkdir "${work}/accept"
+printf '#!/bin/sh\n' >"${work}/accept/install-check.sh"; chmod +x "${work}/accept/install-check.sh"
 pre_refusal wrong-target 'The bundle targets are not the slots of this device.' RAUC_SLOT_BOOTNAME_1=A
+pre_refusal no-bundle-check '' RAUC_BUNDLE_MOUNT_POINT="${work}/nothing"
+pre_refusal no-system-config 'The RAUC system configuration cannot be read.' RAUC_SYSTEM_CONFIG="${work}/nothing"
 pre_refusal older-bundle is13_bundle_generation_refused RAUC_META_CERALIVE_BOOT_STATE_VERSION=2
 ln -s "${work}" "${pre_state}"
 pre_refusal state-directory 'The update state directory on /data is not available.'

@@ -257,10 +257,12 @@ stage_rk_boot_admission() {
   install -m 0755 "${boot}/rauc-install-check" "${content}/install-check.sh" || return 1
   install -m 0644 "${boot}/boot-script-abi.sh" "${boot}/ceralive-boot-state.sh" \
     "${boot}/../boot-state-core.sh" "${content}/" || return 1
-  cat >>"${content}/manifest.raucm" <<'EOF'
+  # RAUC gives the pre-install handler the [meta] keys but not the bundle's compatible.
+  cat >>"${content}/manifest.raucm" <<EOF
 
 [meta.ceralive]
 boot-state-version=3
+compatible=$3
 
 [hooks]
 filename=install-check.sh

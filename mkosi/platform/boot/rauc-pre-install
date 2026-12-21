@@ -31,6 +31,16 @@ target=${!bootname:-}
 [[ ${!slot_class:-} == rootfs ]] || exit 1
 case "${RAUC_CURRENT_BOOTNAME:-}:$target" in A:B|B:A) ;; *) exit 1 ;; esac
 
+# RAUC runs the bundle's signed install-check only after this handler. Ask it now, so
+# that a refused bundle leaves an update already waiting on this slot alone.
+reason='The RAUC system configuration cannot be read.'
+compatible="$(sed -n 's/^compatible=//p' "${RAUC_SYSTEM_CONFIG:-/etc/rauc/system.conf}")" || exit 1
+verdict="$(RAUC_SYSTEM_COMPATIBLE="$compatible" RAUC_MF_COMPATIBLE="${RAUC_META_CERALIVE_COMPATIBLE:-}" \
+  "${RAUC_BUNDLE_MOUNT_POINT:-}/install-check.sh" install-check 2>&1)" || {
+  reason=${verdict##*$'\n'}
+  exit 1
+}
+
 # Do not call back into RAUC. After install-check, its default handler
 # durably unlists this slot through the adapter before saving pending.
 reason='The update state directory on /data is not available.'

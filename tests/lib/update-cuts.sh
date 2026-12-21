@@ -56,8 +56,9 @@ esac
 SH
   # The post-install handler labels a real block device; the slots here are folders.
   printf '#!/bin/bash\nbasename "${@: -1}"\n' >"$FIXTURE/tools/blkid"
-  printf '#!/bin/bash\n' | tee "$FIXTURE/tools/lsblk" >"$FIXTURE/tools/e2label"
-  chmod +x "$RAUC_BIN" "$FIXTURE/tools/"{blkid,lsblk,e2label}
+  # The bundle's own check accepts here; rauc-boot-generation.test.sh covers its refusals.
+  printf '#!/bin/bash\n' | tee "$FIXTURE/tools/"{lsblk,install-check.sh} >"$FIXTURE/tools/e2label"
+  chmod +x "$RAUC_BIN" "$FIXTURE/tools/"{blkid,lsblk,e2label,install-check.sh}
   cut_health
 }
 
@@ -98,7 +99,8 @@ history_install() {
   local -x RAUC_META_CERALIVE_BOOT_STATE_VERSION=3 RAUC_CURRENT_BOOTNAME="$running" \
     RAUC_TARGET_SLOTS='2 3' RAUC_SLOT_CLASS_2=rootfs RAUC_SLOT_BOOTNAME_2="$target" \
     RAUC_SLOT_DEVICE_2="$FIXTURE/by-partlabel/rootfs_${target,}" \
-    RAUC_IMAGE_CLASS_2=rootfs RAUC_SLOT_CLASS_3=certs
+    RAUC_IMAGE_CLASS_2=rootfs RAUC_SLOT_CLASS_3=certs \
+    RAUC_SYSTEM_CONFIG=/dev/null RAUC_BUNDLE_MOUNT_POINT="$FIXTURE/tools"
   HISTORY_FLUSH_PHASE=retire bash "$ROOT/mkosi/platform/boot/rauc-pre-install" || return 1
   "$RAUC_BIN" status mark-bad other || return 1
   # RAUC may write the slot from here on.
