@@ -1603,8 +1603,10 @@ same shipped scripts without hardware):
    **automatically falls back** to the last-known-good slot. The device
    resumes streaming on the old, still-good software with **zero operator
    intervention**. On RK3588 this also holds if the power fails before the old
-   slot is healthy again: when no attempts are left, only a slot that has passed
-   its health check can start.
+   slot is healthy again: when no attempts are left, only a slot that was healthy
+   before can start. That is not a promise that it still works: see the
+   [known gap](../mkosi/platform/boot/README.md#how-rollback-happens) for a slot
+   that a later package update broke.
 5. The `OTA-during-stream guard` (`ceralive-update`, see root `AGENTS.md` /
    this repo's `docs/agents/key-facts.md` KEY FACTS) additionally refuses to even **start**
    installing an update while `cerastream.service` / `srtla.service` /

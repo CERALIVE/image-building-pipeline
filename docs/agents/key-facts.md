@@ -3256,10 +3256,13 @@ SAFETY RULE]
 This is an operational precondition, not optional hygiene. Boot record version 3 closes the
 worst case but does not remove the rule. When **both** `BOOT_A_LEFT` and `BOOT_B_LEFT` are
 `0`, `mkosi/platform/boot/boot.scr.cmd` starts the first slot in `BOOT_ORDER` whose
-`BOOT_<slot>_OK` bit is 1, spends nothing and starts it again on every reboot. A failed
-update never has that bit, and `ceralive-boot-state` refuses to select an update or drop a
+`BOOT_<slot>_OK` bit is 1, spends nothing and starts it again on every reboot. A new OS or
+kernel update has no bit until it is healthy, and `ceralive-boot-state` refuses to select an update or drop a
 slot when no slot with the bit would remain listed. Version 2 and older chose the head of
-`BOOT_ORDER`, even a failed update. What still cannot happen automatically: if the slot
+`BOOT_ORDER`, even an update that never worked. The bit is not cleared when a package update
+breaks a confirmed slot. If the other slot's next three starts are then all interrupted
+before it is healthy, the broken slot can be the last resort at every start
+([known gap](../../mkosi/platform/boot/README.md#how-rollback-happens)). What still cannot happen automatically: if the slot
 with the bit has itself become unbootable, no other slot is tried. The A/B safety net
 therefore still requires **a confirmed-good, bootable other slot**. The executable proof is
 `tests/boot-record-pair.test.sh` and `tests/boot-script-sanitize.test.sh`.

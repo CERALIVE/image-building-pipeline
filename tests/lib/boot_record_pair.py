@@ -7,6 +7,8 @@ ceralive-boot-state.sh, and then both of those real programs run against it.
 Invariants. update-histories.py repeats them over the real update scripts.
   1. Never start a slot that is not listed or that may be half written.
   2. Never lose the last proven slot. It stays listed, and it is the last resort.
+     "Proven" is the stored bit: healthy once. A slot that broke later keeps it, so
+     this does not promise that the last resort works.
   3. One bad copy never stops boot: missing, damaged, stale, cut or unwritable.
   4. The next update is not blocked once a write reaches both copies again.
 

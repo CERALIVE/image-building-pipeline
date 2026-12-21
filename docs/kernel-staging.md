@@ -160,10 +160,16 @@ minimum is unset and the feature is OFF until a release that does is pinned.
 
 On RK3588 v3 media with storage that honors completed
 flushes, the tested power cuts leave a complete slot to start. The destination
-is excluded while being written. A failed trial falls back to the confirmed slot,
+is excluded while being written. A failed kernel trial falls back to the confirmed slot,
 even after that slot's own attempts run out. The scripts do not restart a refused or
 cancelled update. This does not prevent a new arm request. CeraUI can automatically
 re-arm a cancelled kernel because it is still staged.
+
+One gap remains. The record keeps a bit for a slot that was healthy once. A package update
+that later breaks that slot does not clear it. If the other slot then takes over and its
+next three starts are all interrupted before it is healthy, the device can start the broken
+slot every time and needs manual recovery. See the
+[known gap](../mkosi/platform/boot/README.md#how-rollback-happens).
 
 The boot record is stored twice, and one bad copy does not stop boot. Staging needs
 both copies writable: OTHER counts as unlisted only when neither copy lists it. If

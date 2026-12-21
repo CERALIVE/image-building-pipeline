@@ -131,7 +131,20 @@ block-cache read-back are unproven until a board run.
 7. A slot that keeps failing never marks itself good: its counter bleeds 3→2→1→0 and
    the next boot selects the other slot only if it is listed with attempts left.
    With no attempts left anywhere, the last resort is the first listed slot whose `*_OK`
-   bit is 1. A failed update never has it. If no listed slot has it, nothing starts.
+   bit is 1. A new OS or kernel update has no bit until it is healthy, so one that never
+   worked is not chosen. If no listed slot has it, nothing starts.
+
+**Known gap: the bit says that a slot was healthy once, not that it still is.** Only
+selecting or dropping a slot clears it. If a package update breaks a confirmed slot A, its
+bit stays set:
+
+1. A fails three starts and has no attempts left. B starts and is confirmed.
+2. The power fails during the next three starts of B, each time before it is healthy.
+3. Now neither slot has attempts, and both have the bit. The last resort is A, the first
+   one listed. The device then starts the broken A at every start. It does not recover by
+   itself; someone must start B with `recovery.scr`.
+
+Mirroring B to A, or removing A from the list, before step 2 prevents this.
 
 ### The decrement in step 4 uses NO arithmetic command
 
