@@ -284,6 +284,7 @@ enable-wide-area=no
 
 [publish]
 publish-addresses=yes
+publish-aaaa-on-ipv4=no
 publish-hinfo=no
 publish-workstation=no
 EOF
@@ -325,6 +326,16 @@ EOF
     tail -n 80 "$root/avahi.log" >&2 || true
     fail "avahi-daemon did not reach RUNNING for $root (last state: ${state:-none})"
   }
+
+  # Opposite IPv4 and IPv6 address order can make both devices lose the same tie.
+  local line registered=no
+  while IFS= read -r line; do
+    [[ "$line" == "Registering new address record "* ]] || continue
+    [[ "$registered" == no && "$line" == *" on eth0.IPv4." ]] \
+      || fail "$root expected one address record on eth0.IPv4, got: $line"
+    registered=yes
+  done <"$root/avahi.log"
+  [[ "$registered" == yes ]] || fail "$root logged no address registration"
 }
 
 stop_device() {
