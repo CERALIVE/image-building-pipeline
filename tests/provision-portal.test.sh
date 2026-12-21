@@ -41,7 +41,29 @@ mkdir -p "${BIN}" "${STATE}"
 printf 'HomeNet\nCafe Wifi\nNeighbour\n' >"${SCAN_SRC}"
 printf 'deadbeefcafef00d\n' >"${MACHINE_ID}"
 
-make_stub() { local p="${BIN}/$1"; shift; printf '%s\n' '#!/usr/bin/env bash' "$@" >"${p}"; chmod +x "${p}"; }
+# Check before the stub logs anything. A command failure alone is not enough:
+# the page can still render if, for example, hostname fails.
+check_stub_inputs() {
+  [[ -n "${STUB_JOIN_CASE:-}" ]] || return 0
+  local name="PrivateNet-333-${STUB_JOIN_CASE}" password="PrivateKey-333-${STUB_JOIN_CASE}" entry
+  if [[ "${STUB_JOIN_CASE}" == plain ]]; then name=HomeNet; password=hunter2pass; fi
+  while IFS= read -r -d '' entry; do
+    # The seven cases deliberately give the profile the same display name.
+    [[ "${STUB_JOIN_CASE}" != plain && "${entry}" == "CERALIVE_USER_CON_NAME=${name}" ]] || set -- "$@" "${entry}"
+  done </proc/self/environ
+  for entry; do
+    if [[ "${entry}" == *"${name}"* || "${entry}" == *"${password}"* ]]; then
+      printf 'credential in %s inputs (%s)\n' "${0##*/}" "${STUB_JOIN_CASE}" >>"${INVALID_JOB_LOG}"
+      exit 1
+    fi
+  done
+}
+
+make_stub() {
+  local p="${BIN}/$1"; shift
+  printf '%s\n' '#!/usr/bin/env bash' "$(declare -f check_stub_inputs)" 'check_stub_inputs "$@"' "$@" >"${p}"
+  chmod +x "${p}"
+}
 
 # Record the complete argument ledger. The file-backed fixture keeps saved
 # and temporary profiles distinct and independently controls AP and station jobs.
@@ -135,9 +157,11 @@ export CERALIVE_CONNECT_FLUSH_DELAY=0
 export CALL_LOG STUB_SCAN_FILE="${SCAN_SRC}" FIXTURE_NM="${SANDBOX}/nm" FIXTURE_JOBS="${SANDBOX}/jobs"
 export RECOVERY_FIXTURE="${HERE}/lib/provision-recovery.sh"
 export CERALIVE_UPTIME_FILE="${SANDBOX}/uptime"
+export CERALIVE_NM_RUNTIME_DIR="${SANDBOX}/nm-runtime"
+KEYFILE="${CERALIVE_NM_RUNTIME_DIR}/${SUBMISSION}.nmconnection"
 
 reset_state() {
-  rm -rf "${RUN}" "${STATE}" "${DNSDIR}" "${FIXTURE_NM}" "${FIXTURE_JOBS}" "${SYSFS_NET}"
+  rm -rf "${RUN}" "${STATE}" "${DNSDIR}" "${FIXTURE_NM}" "${FIXTURE_JOBS}" "${SYSFS_NET}" "${CERALIVE_NM_RUNTIME_DIR}"
   rm -f "${DROPIN}"
   mkdir -p "${RUN}" "${STATE}" "${FIXTURE_NM}" "${FIXTURE_JOBS}" "${SYSFS_NET}" "${SANDBOX}/phys"
   : >"${CALL_LOG}"
@@ -212,10 +236,17 @@ printf '2\n' >"${HOST_INDEX_FILE}"
 printf 'ceralive2\n' >"${HOSTNAME_FILE}"
 export STUB_RUNTIME_HOSTNAME=ceralive2
 export STUB_AVAHI_HOSTNAME=ceralive2
-POST_OUT="$(printf 'POST / HTTP/1.1\r\nContent-Length: 28\r\nContent-Type: application/x-www-form-urlencoded\r\n\r\nssid=HomeNet&psk=hunter2pass' | bash "${PORTAL}" serve 2>/dev/null)"
-called "nmcli connection add type wifi con-name ceralive-wifi" && pass "writes NM profile for the user network" || fail "writes NM profile for the user network"
-called "con-name ceralive-wifi ifname * ssid HomeNet"  && pass "user network is not tied to a radio name" || fail "user network is not tied to a radio name"
-called "wifi-sec.psk hunter2pass"                && pass "passphrase handed to NM only (not a file)" || fail "passphrase handed to NM only"
+POST_OUT="$(printf 'POST / HTTP/1.1\r\nContent-Length: 28\r\nContent-Type: application/x-www-form-urlencoded\r\n\r\nssid=HomeNet&psk=hunter2pass' | STUB_JOIN_CASE=plain bash "${PORTAL}" serve 2>/dev/null)"
+called "nmcli connection load ${KEYFILE}" && pass "loads NM profile for the user network" || fail "loads NM profile for the user network"
+# The settings `nmcli connection add type wifi ifname '*' save no autoconnect no` builds.
+[[ "$(<"${KEYFILE}")" == "$(printf '%s\n' "# ceralive-portal ${SUBMISSION}" '[connection]' 'id=ceralive-wifi' "uuid=${SUBMISSION}" 'type=wifi' \
+     'autoconnect=false' '' '[wifi]' 'mode=infrastructure' 'ssid=72;111;109;101;78;101;116;' '' '[wifi-security]' \
+     'key-mgmt=wpa-psk' 'psk=hunter2pass' '' '[ipv4]' 'method=auto' '' '[ipv6]' 'addr-gen-mode=default' 'method=auto' \
+     '' '[proxy]')" ]] && pass "user network is not tied to a radio name" || fail "user network is not tied to a radio name"
+[[ "$(<"${FIXTURE_NM}/keyfile-mode")" == "600 $(id -u)" && "$(ls -A "${CERALIVE_NM_RUNTIME_DIR}")" == "${KEYFILE##*/}" ]] &&
+  pass "passphrase handed to NM in a private keyfile, no temporary left" || fail "passphrase handed to NM in a private keyfile"
+[[ "$(<"${CALL_LOG}")" != *hunter2pass* && "$(<"${CALL_LOG}")" != *HomeNet* && ! -s "${INVALID_JOB_LOG}" ]] &&
+  pass "network name and passphrase are never process arguments" || fail "network name and passphrase are never process arguments"
 called "job async start ceralive-provision-connect.service"                             && pass "detached worker launched"     || fail "detached worker launched"
 handoff="${RUN}/submission"
 [[ -e "${FIXTURE_JOBS}/queued-worker" &&
@@ -259,6 +290,17 @@ grep -qF 'selected deterministic address' <<<"${UNCOMMITTED_OUT}" && pass "in-fl
 ! grep -rqF 'hunter2pass' "${STATE}" "${RUN}" 2>/dev/null && pass "no credential written to /data state" || fail "no credential written to /data state"
 printf '%s\n' "${SUBMISSION}" >"${CERALIVE_UUID_FILE}"
 
+echo "== Scenario C1: any network name or passphrase keeps its exact bytes =="
+reset_state
+setup_recovery_ap
+form='ssid=%20Caf%C3%A9%3B1%3B&psk=%20back%5Cslash%09tab%0Aline'
+OUT="$(printf 'POST / HTTP/1.1\r\nContent-Length: %s\r\n\r\n%s' "${#form}" "${form}" | bash "${PORTAL}" serve 2>/dev/null)"
+[[ "${OUT}" == *'<h1>Connecting to '* && "$(grep -c '' "${KEYFILE}")" == 23 ]] &&
+  grep -qxF 'ssid=32;67;97;102;195;169;59;49;59;' "${KEYFILE}" &&
+  grep -qxF 'psk=\sback\\slash\ttab\nline' "${KEYFILE}" &&
+  [[ "$(sed -n 1p "${FIXTURE_NM}/${SUBMISSION}")" == ' Café;1;' ]] &&
+  pass "SSID is a byte list and the passphrase uses keyfile escapes" || fail "SSID is a byte list and the passphrase uses keyfile escapes"
+
 # ===========================================================================
 echo "== Scenario C2: nmcli output never reaches the client socket =="
 # stdout is the client socket under Accept=yes; nmcli prints a success line on add.
@@ -286,6 +328,120 @@ grep -qxF -- '-t ceralive-portal -- nmcli connection add failed (rc=2)' "${NM_LO
 ! grep -qE 'HomeNet|hunter2pass|Error: failed to modify' "${NM_LOG}" && ! grep -qF 'hunter2pass' <<<"${OUT}" &&
   pass "no password or raw error in diagnostics or response" || fail "no password or raw error in diagnostics or response"
 ! called "job async start ceralive-provision-connect.service"                           && pass "no handoff after a failed add" || fail "no handoff after a failed add"
+[[ -d "${CERALIVE_NM_RUNTIME_DIR}" && -z "$(ls -A "${CERALIVE_NM_RUNTIME_DIR}")" ]] &&
+  pass "failed load leaves no keyfile" || fail "failed load leaves no keyfile"
+reset_state
+setup_recovery_ap
+: >"${NM_LOG}"; : >"${CALL_LOG}"
+OUT="$(printf 'POST / HTTP/1.1\r\nContent-Length: 28\r\n\r\nssid=HomeNet&psk=hunter2pass' | env STUB_LOAD_REJECTED=1 STUB_LOG_FILE="${NM_LOG}" bash "${PORTAL}" serve 2>>"${NM_LOG}")"
+grep -qF 'Could not save' <<<"${OUT}" && grep -qxF -- '-t ceralive-portal -- nmcli connection add failed (rc=1)' "${NM_LOG}" &&
+  ! called "job async start ceralive-provision-connect.service" && [[ -z "$(ls -A "${CERALIVE_NM_RUNTIME_DIR}")" ]] &&
+  pass "a keyfile NM did not load is a failed save" || fail "a keyfile NM did not load is a failed save"
+
+echo "== Interrupted and refused submissions leave no credential file =="
+make_stub mv \
+  'if [[ "$4" == "${CERALIVE_PROVISION_ACTIVE_FLAG%/*}/submission" && -n "${STUB_PAIR_SIGNAL:-}" ]]; then' \
+  '  if [[ "$STUB_PAIR_POINT" != before ]]; then /usr/bin/mv "$@" || exit 1; fi' \
+  '  kill -"$STUB_PAIR_SIGNAL" "$PPID" || exit 1' \
+  '  : >"$FIXTURE_JOBS/pair-signalled"' \
+  '  [[ "$STUB_PAIR_POINT" == after ]]; exit' \
+  'fi' \
+  'if [[ "${STUB_INTERRUPT:-}" == rename && "$3" == "$CERALIVE_NM_RUNTIME_DIR"/.portal.* ]]; then' \
+  '  source "$RECOVERY_FIXTURE"; interrupt_writer "$3"' \
+  'fi' \
+  'exec /usr/bin/mv "$@"'
+for boundary in rename load; do
+  for signal in TERM INT; do
+    reset_state
+    setup_recovery_ap || exit 1
+    rc=0
+    STUB_INTERRUPT="${boundary}" STUB_SIGNAL="${signal}" recovery_post >/dev/null || rc=$?
+    [[ "${rc}" == "$((128 + $(kill -l "${signal}")))" && -e "${FIXTURE_JOBS}/interrupted" &&
+       ! -e "${RUN}/submission" && ! -e "${FIXTURE_JOBS}/queued-worker" &&
+       -z "$(ls -A "${CERALIVE_NM_RUNTIME_DIR}")" ]] &&
+      pass "${signal} at ${boundary} removes credentials" || fail "${signal} at ${boundary} removes credentials"
+  done
+  reset_state
+  setup_recovery_ap || exit 1
+  rc=0
+  STUB_INTERRUPT="${boundary}" STUB_SIGNAL=KILL recovery_post >/dev/null 2>&1 || rc=$?
+  unrelated="${CERALIVE_NM_RUNTIME_DIR}/${SAVED_WPA3}.nmconnection"
+  [[ "${rc}" == 137 && -e "${FIXTURE_JOBS}/interrupted" && -n "$(ls -A "${CERALIVE_NM_RUNTIME_DIR}")" ]] &&
+    printf '[connection]\nid=ceralive-wifi\n' >"${unrelated}" &&
+    bash "${PROVISION}" start >/dev/null &&
+    [[ "$(ls -A "${CERALIVE_NM_RUNTIME_DIR}")" == "${unrelated##*/}" ]] &&
+    pass "start cleans only the interrupted ${boundary} file" || fail "start cleans only the interrupted ${boundary} file"
+done
+second=69303e4c-1f04-4bfb-9355-fc3817aad90c
+for point in before after after-failed-mv; do
+  for signal in TERM INT; do
+    reset_state
+    setup_recovery_ap && recovery_post >/dev/null && [[ -f "${FIXTURE_JOBS}/queued-worker" ]] || exit 1
+    first_pair="$(<"${RUN}/submission")"
+    printf '%s\n' "${second}" >"${CERALIVE_UUID_FILE}"
+    : >"${CALL_LOG}"
+    form='ssid=SecondNet&psk=second-fixture'
+    rc=0
+    printf 'POST / HTTP/1.1\r\nContent-Length: %s\r\n\r\n%s' "${#form}" "${form}" |
+      STUB_PAIR_POINT="${point}" STUB_PAIR_SIGNAL="${signal}" bash "${PORTAL}" serve >/dev/null || rc=$?
+    printf '%s\n' "${SUBMISSION}" >"${CERALIVE_UUID_FILE}"
+    # Check before the worker can sweep files left by the second handler.
+    pair_ok=0
+    [[ -e "${FIXTURE_JOBS}/pair-signalled" && "${rc}" == "$((128 + $(kill -l "${signal}")))" &&
+       "$(<"${RUN}/submission")" == "${first_pair}" && -f "${KEYFILE}" &&
+       "$(ls -A "${CERALIVE_NM_RUNTIME_DIR}")" == "${KEYFILE##*/}" ]] &&
+      ! compgen -G "${RUN}/submission.*" >/dev/null &&
+      ! called "job async start ceralive-provision-connect.service" && pair_ok=1
+    worker_rc=0
+    run_queued_worker >/dev/null 2>&1 || worker_rc=$?
+    [[ "${pair_ok}" == 1 && "${worker_rc}" == 0 && "$(<"${FIXTURE_NM}/station-wlP2p33s0")" == "${SUBMISSION}" &&
+       "$(<"${FIXTURE_NM}/${SUBMISSION}")" == $'HomeNet\n*\nyes\nyes' ]] &&
+      pass "${signal} ${point} submission rename keeps HomeNet" ||
+      fail "${signal} ${point} submission rename keeps only HomeNet (handler rc=${rc}, pair_ok=${pair_ok}, worker rc=${worker_rc})"
+  done
+done
+rm "${BIN}/mv"
+reset_state
+setup_recovery_ap || exit 1
+OUT="$(STUB_QUEUE_RC=1 STUB_FAULT="fail|nmcli connection delete uuid ${SUBMISSION}|1|1" recovery_post)"
+[[ "${OUT}" == $'HTTP/1.0 200 OK\r\n'* && "${OUT}" == *'Could not start the connection. Please try again.'* &&
+   ! -e "${RUN}/submission" && ! -e "${FIXTURE_JOBS}/queued-worker" &&
+   -e "${FIXTURE_JOBS}/fault-count" && "$(<"${FIXTURE_NM}/${SUBMISSION}")" == $'HomeNet\n*\nno\nno' ]] &&
+  portal_on wlP2p33s0 && pass "failed deletion keeps retry page and unsaved profile" ||
+  fail "failed deletion keeps retry page and unsaved profile"
+[[ -z "$(ls -A "${CERALIVE_NM_RUNTIME_DIR}")" ]] &&
+  pass "queue refusal removes keyfile even when deletion fails" || fail "queue refusal removes keyfile even when deletion fails"
+
+echo "== Signals after the manager decides but before it replies =="
+for signal in TERM INT; do
+  for queue_rc in 0 1; do
+    reset_state
+    setup_recovery_ap || exit 1
+    form='ssid=PrivateNet-333-reload&psk=PrivateKey-333-reload'
+    printf 'POST / HTTP/1.1\r\nContent-Length: %s\r\n\r\n%s' "${#form}" "${form}" |
+      STUB_QUEUE_SIGNAL="${signal}" STUB_QUEUE_RC="${queue_rc}" \
+      bash -c 'export FIXTURE_PROCESS=$$; exec bash "$@"' _ "${PORTAL}" serve >/dev/null
+    [[ -e "${FIXTURE_JOBS}/signalled" ]] || fail "${signal} reached the handler"
+    if [[ "${queue_rc}" == 0 ]]; then
+      # Drop the cached profile. Reload only from the accepted join's file,
+      # checking both submitted values before the worker tries to use it.
+      [[ -f "${KEYFILE}" && -f "${RUN}/submission" && -f "${FIXTURE_JOBS}/queued-worker" ]] ||
+        fail "${signal} keeps the queued job, submission and keyfile"
+      rm -f "${FIXTURE_NM}/${SUBMISSION}"
+      STUB_JOIN_CASE=reload "${NMCLI}" connection load "${KEYFILE}" >/dev/null
+      rc=0
+      run_queued_worker >/dev/null 2>&1 || rc=$?
+      [[ "${rc}" == 0 && -e "${FIXTURE_NM}/credentials-verified" &&
+         "$(<"${FIXTURE_NM}/${SUBMISSION}")" == $'PrivateNet-333-reload\n*\nyes\nyes' ]] &&
+        pass "${signal} preserves accepted credentials across reload" ||
+        fail "${signal} preserves accepted credentials across reload (worker rc=${rc})"
+    else
+      [[ ! -e "${KEYFILE}" && ! -e "${RUN}/submission" && ! -e "${FIXTURE_JOBS}/queued-worker" &&
+         ! -e "${FIXTURE_NM}/${SUBMISSION}" ]] &&
+        pass "${signal} during refusal removes the submission" || fail "${signal} during refusal removes the submission"
+    fi
+  done
+done
 
 echo "== Scenario C3: detached join diagnostics stay private =="
 seed_legacy_state() {
@@ -339,18 +495,24 @@ for outcome in success failure lost timeout absent different switched; do
     printf 'ssid=Previous\nreason=auth_or_timeout\n' >"$(state_file last-error)"
   fi
   OUT="$(printf 'POST / HTTP/1.1\r\nContent-Length: %s\r\n\r\n%s' "${#form}" "${form}" |
-    env SHELLOPTS=xtrace CERALIVE_USER_CON_NAME="${ssid}" STUB_LOG_FILE="${NM_LOG}" bash "${PORTAL}" serve 2>>"${NM_LOG}")"
+    STUB_JOIN_CASE="${outcome}" CERALIVE_USER_CON_NAME="${ssid}" STUB_LOG_FILE="${NM_LOG}" \
+      env SHELLOPTS=xtrace bash "${PORTAL}" serve 2>>"${NM_LOG}")"
+  [[ -f "${FIXTURE_NM}/credentials-verified" ]] &&
+    pass "loaded submitted SSID and password (${outcome})" || fail "loaded submitted SSID and password (${outcome})"
   up_rc=0 expected=0
   if [[ "${outcome}" == failure ]]; then up_rc=4 expected=1; fi
   if [[ "${outcome}" == @(absent|different|switched) ]]; then expected=1; fi
   : >"${SANDBOX}/worker-journal"
-  run_queued_worker SHELLOPTS=xtrace STUB_USER_UP_RC="${up_rc}" STUB_CONNECTIVITY=none STUB_SAVE="${outcome}" \
-    STUB_PROFILE_DIAGNOSTIC="${ssid} ${psk} ${SUBMISSION}" STUB_LOG_FILE="${SANDBOX}/worker-journal" \
+  STUB_PROFILE_DIAGNOSTIC="${ssid} ${psk} ${SUBMISSION}" \
+    run_queued_worker SHELLOPTS=xtrace STUB_USER_UP_RC="${up_rc}" STUB_CONNECTIVITY=none STUB_SAVE="${outcome}" \
+    STUB_LOG_FILE="${SANDBOX}/worker-journal" \
     >"${SANDBOX}/worker-out" 2>"${SANDBOX}/worker-err"
   rc=$?
   if [[ "${rc}" != "${expected}" || "${OUT}" != *"Connecting to ${ssid}"* || "${OUT}" == *"${psk}"* ||
         ! -s "${SANDBOX}/worker-journal" || ! -s "${SANDBOX}/worker-out" ]] ||
-    ! called "wifi-sec.psk ${psk}" || ! called "connection up uuid ${SUBMISSION} ifname"; then
+    ! called "connection load ${KEYFILE}" || [[ -s "${INVALID_JOB_LOG}" ||
+      "$(<"${CALL_LOG}")" == *"${psk}"* || "$(<"${CALL_LOG}")" == *"${ssid}"* ]] ||
+    ! called "connection up uuid ${SUBMISSION} ifname"; then
     fail "exercise detached join (${outcome})"
   fi
   if [[ "${outcome}" == @(absent|different|switched) ]]; then
@@ -386,7 +548,7 @@ for outcome in success failure lost timeout absent different switched; do
   # The socket response intentionally names the target once in the heading.
   printf '%s\n' "${OUT/Connecting to "${ssid}"/}" >"${SANDBOX}/response"
   for sink in "${NM_LOG}" "${SANDBOX}"/worker-{out,err,journal} "${SANDBOX}/response" "${FIXTURE_JOBS}/manager"; do
-    grep -qF -e "${ssid}" -e "${psk}" -e 'CeraLive-Setup-f00d' -e 'ceralive-setup' \
+    grep -qF -f <(printf '%s\n' "${ssid}" "${psk}") -e 'CeraLive-Setup-f00d' -e 'ceralive-setup' \
       -e "${SUBMISSION}" -e "${ap_uuid}" -e "${SAME_NAME_STATION}" -e OtherNetwork "${sink}"
     [[ $? == 1 ]] && pass "private ${sink##*/} (${outcome})" || fail "private ${sink##*/} (${outcome})"
   done
@@ -394,7 +556,7 @@ for outcome in success failure lost timeout absent different switched; do
     pass "private scan cache (${outcome})" || fail "private scan cache (${outcome})"
   if [[ "${outcome}" == failure ]]; then
     check_private_state "failed join" "${CERALIVE_PROVISION_ACTIVE_FLAG}"
-    [[ "$(stat -c %a "$(state_file last-error)")" == 600 ]] && grep -qxF "ssid=${ssid}" "$(state_file last-error)" &&
+    [[ "$(stat -c %a "$(state_file last-error)")" == 600 ]] && grep -qxF -f <(printf 'ssid=%s\n' "${ssid}") "$(state_file last-error)" &&
       pass "private retry banner" || fail "private retry banner"
   fi
 done

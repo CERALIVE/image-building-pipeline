@@ -151,18 +151,33 @@ the operator's connection to the portal. So the join must be **detached** from t
 request:
 
 1. The `POST` handler adds an in-memory, non-autoconnecting profile with a fresh
-   UUID and `ifname '*'`. `ceralive-wifi` is only its display name. The scripts
-   do not replace an existing profile with the same name. The PSK is passed in
-   quoted argv to NetworkManager, never to the worker or to a file.
+   UUID and no interface pin. `ceralive-wifi` is only its display name. The scripts
+   do not replace an existing profile with the same name. Shell builtins write the
+   network name and password into a keyfile named by that UUID, mode 0600 and
+   owned by root, in NetworkManager's runtime directory
+   `/run/NetworkManager/system-connections`. `nmcli connection load` receives
+   only the file path. NetworkManager keeps profiles from that directory in
+   memory, as it does for `nmcli ... save no`. It deletes the file with the
+   profile and moves the profile to `/etc` when the worker saves the join.
+   The worker receives only the UUID pair.
+   Before queueing, the handler removes both file paths on exit, including
+   SIGTERM and SIGINT. It ignores those signals while waiting for the queue
+   reply. A successful reply leaves the keyfile for the worker. On refusal,
+   the handler removes the file even if NetworkManager refuses deletion.
+   If the handler cannot run its cleanup, the next setup start removes stale
+   `.portal.*` files and unlisted keyfiles marked with the portal's UUID comment.
    The handler discards both
    output streams from `nmcli` so the HTTP status line comes first and raw
-   diagnostics stay out of the journal. If saving fails, the portal logs the
+   diagnostics stay out of the journal. `nmcli` exits 0 even when
+   NetworkManager rejects a file, so the save counts only if the UUID is then
+   listed. If saving fails, the portal removes the keyfile, logs the
    operation and exit code, shows the retry form and starts no handoff.
 2. The handler publishes the UUID pair by rename before asking systemd to start
    the fixed join unit. Only form writers share a short directory lock.
    For completed forms the last complete pair before drain is used. Publication
-   precedes acknowledgment. A competing interrupted writer can require
-   resubmission. On launch failure the handler tries to restore the prior pair
+   precedes acknowledgment. If SIGTERM or SIGINT interrupts the rename, the
+   handler restores the prior pair under the lock and does not queue the new
+   join. On launch failure the handler tries to restore the prior pair
    and discard the temporary profile. Connecting is not proof of a join.
 3. `connect` lets the response flush, rechecks the pair, stops the page, reads
    the submission, verifies the AP and switches only that UUID down. It checks
@@ -187,9 +202,16 @@ The portal and worker log the operation and outcome without network names,
 profile names, connection UUIDs or passwords. Both disable shell tracing before
 handling credentials and keep trace settings out of child processes.
 They discard raw `nmcli` output from profile
-changes and activation because it can repeat those values. The SSID and password
-remain visible as `nmcli` arguments. Addressing that exposure is a separate PR
-after board tests. These checks do not cover process listings or the whole journal.
+changes and activation because it can repeat those values. The first-boot
+setup page keeps the submitted network name and password out of process
+arguments. Normal Wi-Fi joins in CeraUI v2026.12.2 still pass them to `nmcli`
+as arguments visible in the process list. The setup hotspot's own name and
+passphrase are still `nmcli` arguments. Both are public: the name is broadcast
+and the passphrase is documented in [First boot](FIRST-BOOT.md).
+For the plain submission and seven join outcomes, the offline suite checks
+each stub called by the page for submitted values in its arguments. It also
+checks the keyfile mode and the credentials at load time. It does not cover
+the whole journal, and no board has loaded the keyfile yet.
 
 The captive form still supports open and WPA2 networks only. A preserved WPA3
 network is not repaired by submitting its credentials through this form.
