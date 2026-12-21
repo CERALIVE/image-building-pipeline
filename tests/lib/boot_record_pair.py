@@ -225,7 +225,7 @@ def damaged(good):
 class Selector:
     """The real boot.scr.cmd in the repository's simulator, one shell per thread."""
 
-    LOOP = 'source "$1"; while IFS= read -r dir; do boot_scr_run "$dir" "$dir/result"; echo done; done'
+    LOOP = 'source "$1"; boot_scr_codec; while IFS= read -r dir; do boot_scr_run "$dir" "$dir/result"; echo done; done'
 
     def __init__(self, work):
         self.work, self.local, self.shells = work, threading.local(), []
@@ -301,9 +301,12 @@ def change(r, verb, slot, one_unreadable):
     return new._replace(gen=r.gen + 1 + one_unreadable) if new.proven() else None
 
 
-def tool_env(work, base, **extra):
-    return {**os.environ, "CERALIVE_BOOT_STATE_FILE": str(base / "fat/boot_state"),
-            "PATH": f"{work}/shims:{os.environ['PATH']}", "FLUSH_LOG": str(base / "log"), **extra}
+def tool_env(work, base, faults=()):
+    path = f"{work}/shims:{os.environ['PATH']}"
+    if faults:
+        path = f"{work}/faults:{path}"
+    return {**os.environ, "CERALIVE_BOOT_STATE_FILE": str(base / "fat/boot_state"), "PATH": path,
+            "FLUSH_LOG": str(base / "log"), **{f"FAULT_{i}": f or "" for i, f in enumerate(faults, 1)}}
 
 
 ARGS = {"good": ("set-state", "good"), "bad": ("set-state", "bad"), "primary": ("set-primary",)}
@@ -334,7 +337,7 @@ def check_tool_faults(work, pair, faults, verb, slot):
         (base / "log").mkdir()
         save(base / "fat", pair)
         run = subprocess.run(["bash", str(TOOL), *arguments(verb, slot)], capture_output=True, text=True, timeout=60,
-                             env=tool_env(work, base, **{f"FAULT_{i}": f or "" for i, f in enumerate(faults, 1)}))
+                             env=tool_env(work, base, faults))
         where = f"{r} {faults} {verb} {slot}: rc={run.returncode} {run.stderr}"
         assert (run.returncode == 0) == success, where
         assert load(base / "fat") == tuple(after), f"{where} left {list(map(decode_or_none, load(base / 'fat')))}"
@@ -388,7 +391,8 @@ def check_tool(work, pair, verb, slot):
         assert changed == [i for i in (1 - use, use) if i not in dead], f"write order {changed}: {where}"
 
 
-# Linux write faults on a copy that still reads: FAULT_1 and FAULT_2.
+# Linux write faults on a copy that still reads: FAULT_1 and FAULT_2. The sync stand-in
+# records what each flush would make durable. It does not flush: no case cuts real power.
 DD = """#!/bin/bash
 case "$*" in *boot_state.1*) fault=${FAULT_1:-} ;; *boot_state.2*) fault=${FAULT_2:-} ;; esac
 case "${fault:-}" in
@@ -403,10 +407,10 @@ case "$*" in
   *boot_state.1) [[ ${FAULT_1:-} != noflush ]] || exit 1 ;;
   *boot_state.2) [[ ${FAULT_2:-} != noflush ]] || exit 1 ;;
 esac
-/usr/bin/sync "$@" || exit
-n=$(find "$FLUSH_LOG" -mindepth 1 -maxdepth 1 | wc -l)
-mkdir "$FLUSH_LOG/$n"
-cp -a "${CERALIVE_BOOT_STATE_FILE}".[12] "$FLUSH_LOG/$n/"
+shopt -s nullglob
+set -- "$FLUSH_LOG"/*
+mkdir "$FLUSH_LOG/$#"
+cp -a "${CERALIVE_BOOT_STATE_FILE}".[12] "$FLUSH_LOG/${#}/"
 """
 
 
@@ -451,10 +455,10 @@ def main():
 
     with tempfile.TemporaryDirectory() as folder:
         work = Path(folder)
-        (work / "shims").mkdir()
-        for name, text in (("sync", SHIM), ("dd", DD)):
-            (work / "shims" / name).write_text(text)
-            (work / "shims" / name).chmod(0o755)
+        for name, text in (("shims/sync", SHIM), ("faults/dd", DD)):
+            (work / name).parent.mkdir()
+            (work / name).write_text(text)
+            (work / name).chmod(0o755)
         selector = Selector(work)
         with ThreadPoolExecutor(4) as pool:
             jobs = [pool.submit(check_selector, selector, pair) for pair in sorted(pairs, key=repr)]

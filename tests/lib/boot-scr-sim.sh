@@ -13,6 +13,8 @@
 #       the bootflow scan moves on) or SERROR (wild write). <result>.writes lists
 #       every fatwrite, <result>.unchecked any unchecked record operation,
 #       and <result>.log the script output.
+#   boot_scr_codec                         start one record codec for every later
+#       boot_scr_run of this shell; without it each run starts its own
 #   boot_scr_boots <fat-dir> <count>       power-ons without a mark-good: prints the
 #       booted slot per power-on, or the terminal result, on a scratch copy
 #
@@ -35,6 +37,14 @@ boot_record_copy() { /usr/bin/cp -- "$1.1" "$2.1" && /usr/bin/cp -- "$1.2" "$2.2
 boot_record_same() { cmp -s -- "$1.1" "$2.1" && cmp -s -- "$1.2" "$2.2"; }
 boot_scr_compile() { mkimage -A arm64 -O linux -T script -C none -n 'Selector fixture' -d "$1" "$2" >/dev/null; }
 
+# A subshell cannot use a coproc's descriptors, but it does inherit copies of them.
+boot_scr_codec() {
+  local from to
+  coproc CODEC { exec python3 -I "${BOOT_SCR_SIM_LIB}/uboot-env-c.py" serve 2>/dev/null; }
+  exec {from}<&"${CODEC[0]}" {to}>&"${CODEC[1]}"
+  BOOT_SCR_CODEC=("${from}" "${to}")
+}
+
 # shellcheck disable=SC1090,SC2034,SC2154
 boot_scr_run() (
   fat="$1" result="$2"
@@ -46,13 +56,16 @@ boot_scr_run() (
   local CERA_FATWRITE_1="${CERA_FATWRITE_1:-}" CERA_FATWRITE_2="${CERA_FATWRITE_2:-}"
   if [[ -f "${fat}/faults" ]]; then source "${fat}/faults"; fi
   : >"${result}.log"
-  # One codec process per power-on: a start checks and writes both copies.
-  coproc CODEC { exec python3 -I "${BOOT_SCR_SIM_LIB}/uboot-env-c.py" serve 2>>"${result}.log"; }
+  # One codec process per power-on, or the caller's: a start checks and writes both copies.
+  if [[ -z "${BOOT_SCR_CODEC[*]:-}" ]]; then
+    coproc CODEC { exec python3 -I "${BOOT_SCR_SIM_LIB}/uboot-env-c.py" serve 2>>"${result}.log"; }
+    BOOT_SCR_CODEC=("${CODEC[@]}")
+  fi
   codec() {
     local IFS=$'\x1f' line
-    printf '%s\n' "$*" >&"${CODEC[1]}"
+    printf '%s\n' "$*" >&"${BOOT_SCR_CODEC[1]}"
     codec_out=()
-    while IFS= read -r -u "${CODEC[0]}" line; do
+    while IFS= read -r -u "${BOOT_SCR_CODEC[0]}" line; do
       [[ "${line}" != $'\x1e'* ]] || return "${line#?}"
       codec_out+=("${line}")
     done
