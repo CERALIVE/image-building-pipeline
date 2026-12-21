@@ -3091,7 +3091,7 @@ RK3588 and x86 run the SAME A/B + bootcount model (`BOOT_ORDER` + per-slot
 | RK3588 adapter | `mkosi/platform/boot/ceralive-boot-state.sh` | the version-3 record, kept twice as `boot_state.1` and `boot_state.2` (U-Boot `env export -c` blocks, no defaults), on the FAT boot partition (the pinned loaders share no saved environment: none on the Orange Pi 5 Plus, SPI flash on the Rock 5B+; decision D3) |
 | x86 adapter | `mkosi/platform/x86/x86-boot-state.sh` | the `grubenv` block on the ESP, `grub-editenv` with a self-contained bash fallback |
 
-An adapter sets `BOOT_STATE_TOOL`, `BOOT_ATTEMPTS`, `BOOT_STATE_KEEP_LAST_SLOT` and
+An adapter sets `BOOT_STATE_TOOL`, `BOOT_ATTEMPTS` and
 `BOOT_STATE_OK_BITS` (1 only on RK3588, whose record keeps a proven bit per slot),
 then defines exactly four hooks — `load_state`, `store_state`,
 `boot_state_dump_backend`, `boot_state_usage` — and calls `boot_state_main "$@"`.
@@ -3103,13 +3103,11 @@ Four things to know before touching any of it:
   refuses to run (loudly — it never proceeds on a half-defined state machine).
   Resolution order is `$CERALIVE_BOOT_STATE_CORE`, then the repo-relative sibling,
   then the device path.
-- **`BOOT_STATE_KEEP_LAST_SLOT` records a REAL behavioural difference, it is not a
-  style knob.** On RK3588 a `set-state bad` that would empty `BOOT_ORDER` keeps the
-  slot as the sole entry, with its proven bit, because an empty order leaves the U-Boot
-  selector's last resort nothing to boot. x86 allows the
-  empty order and self-heals on the next `load_state`. Making the two agree is a
-  behaviour change, not an extraction — the flag is there so that change has to be
-  deliberate.
+- **RK3588 keeps a proven fallback.** `set-state bad` refuses to remove the only
+  listed slot and leaves both copies unchanged. `set-primary` tries to restore the
+  old record only if the spare write fails. If the second write fails, the spare
+  may be the last good copy. The new slot can start as a trial despite the error.
+  The old slot keeps its attempts and proven bit. x86 has no proven bits.
 - **The two offline platform suites grep the installed helper's own text.**
   `test-fallback.sh` requires the literal `A/B boot-state` and `test-x86-fallback.sh`
   the literal `x86 A/B boot-state` inside `/usr/bin/ceralive-boot-state`, and

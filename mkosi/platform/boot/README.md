@@ -72,16 +72,13 @@ when it would. To undo a selection before restarting, mark the other slot bad
 (`rauc status mark-bad other`). Selecting the running slot again is refused, because
 neither slot would then be proven.
 
-**One exception: the only listed slot.** `set-state <slot> bad` on the only slot left in
-`BOOT_ORDER` returns success but does not remove it. The slot stays listed with 0 attempts
-and keeps its bit, so it starts as the last resort at every start. This comes from the
-earlier formats. It applies to a single-slot device, and to A/B media once the other slot is
-unlisted. The update scripts never reach it, because each marks a slot bad only while the other
-slot stays listed. RAUC, the mirror and the kernel stager mark the other slot bad, with the
-running slot listed. The health check, and the stager when it settles a refused kernel trial,
-mark the running slot bad, through `kernel_exclude_refused_target`, which first requires the
-other slot to be listed. A manual `rauc status mark-bad booted` does reach it.
-`test-fallback.sh` checks the result.
+**The only listed slot.** `set-state <slot> bad` refuses to remove the only slot in
+`BOOT_ORDER` and leaves both copies unchanged. This applies to single-slot devices and
+to A/B media when the other slot is unlisted. A manual `rauc status mark-bad booted`
+can reach this refusal. Automatic updates do not: the install check, mirror and kernel
+stager require the running slot to be listed before removing the other one.
+`kernel_exclude_refused_target` first checks that the opposite slot is listed.
+CeraUI does not call `mark-bad`.
 
 The layout was checked offline against upstream U-Boot v2026.01 and v2026.04
 (`cmd/nvedit.c`, `lib/hashtable.c`) and both shipped edge configs (`ENV_REDUNDANT`
@@ -99,17 +96,17 @@ block-cache read-back are unproven until a board run.
   good copy. The files are never renamed: both share one partition, and that would rewrite
   the file table both depend on. The file table changes only when a write recreates a
   missing copy or corrects the length of one that was cut short.
-- **A failed selection starts nothing new, within one fault.** If a selection cannot reach
-  both copies, the old record is put back above the new one before the command returns its
-  error. Two exceptions: if the failed write damaged the copy in use, the spare is the last
-  good copy, so it is not rewritten and keeps the selection; and if the restoring write fails
-  too (a second fault), the selection can stand. In both cases the tool reads the copies
-  again and, whenever the old record is not what the next start will find, says that the
-  selection can take effect. In every tested schedule, at least one copy reads back good
-  when the command returns. The tests see a write that was never flushed as written. After a
-  power cut it may be lost, so such a write followed by a torn restore (two faults) can still
-  leave both copies bad. A removal that reached only one copy also returns an error, but
-  it stays: the slot may be half written, and listing it again would be worse.
+- **An activation error can still lead to a trial.** If `set-primary` fails on the
+  spare, the tool tries to put the old record back there with a higher generation.
+  The copy in use is untouched. If the restore also fails, the selection can stand.
+  If the spare was flushed and verified but the second write fails, the tool leaves
+  the spare alone and warns that the selection can take effect at the next start.
+  A read of the second copy can return cached bytes even when the card holds only
+  part of the record. Rewriting the spare could then destroy the last good copy.
+  At the next restart the new slot can start as a normal trial. The old slot stays
+  listed with its attempts and proven bit, so a bad update still falls back.
+- **A removal that reaches only one copy** returns an error but leaves the slot
+  unlisted, so there is no fallback until the next successful mirror.
 - **A skipped number.** If one copy cannot be read, the next write raises the generation by
   two, so a copy that comes back later cannot tie with it.
 - **No defaults.** When neither copy is a valid record (missing, unreadable, wrong size, bad
@@ -298,7 +295,7 @@ with the operation as `$1` and the slot `bootname` (A/B) as the trailing argumen
 | `get-primary` | first slot in `BOOT_ORDER` with attempts left, else the last resort (the one that boots next) |
 | `set-primary <name>` | move `<name>` to the head of `BOOT_ORDER`, reset its attempts, clear its proven bit (activate a freshly-installed slot); refused if no proven slot would remain listed |
 | `get-state <name>` | `good` / `bad` |
-| `set-state <name> good\|bad` | `good`: reset attempts + set its proven bit, and clear the other slot's bit if it has no attempts left; `bad`: zero attempts, clear the bit and drop it from `BOOT_ORDER` in both copies, or return an error. The only listed slot is kept with its bit and the command succeeds (see above) |
+| `set-state <name> good\|bad` | `good`: reset attempts + set its proven bit, and clear the other slot's bit if it has no attempts left; `bad`: zero attempts, clear the bit and drop it from `BOOT_ORDER` in both copies, or return an error. Removing the only listed slot is refused. |
 
 Debian bookworm's RAUC 1.8 reads `rauc.slot=` natively and invokes the four
 state/primary operations. RAUC 1.11+ prefers the optional `get-current` operation,
@@ -404,10 +401,10 @@ boot, and the next update is not blocked. What it covers:
   failing, lost or torn: 30 records.
 - **The Linux tool:** all six commands on every such record whose counters are 0, 1 or 3,
   including every flush. Three records with a bad copy, and three with a write that fails, is
-  lost, is torn or is never flushed. One selection with each of those faults scheduled on any
-  of its three possible writes, alone or two together: 124 schedules that run 37 distinct
-  write sequences. No sequence has three faults: a fault ends the selection, and only the
-  write that restores the old record can follow it.
+  lost, is torn or is never flushed. One selection with 124 fault schedules, including
+  faults on a third write that must never run. The 25 distinct sequences each write twice:
+  first the spare, then either a restore on the spare or the copy in use. If the second
+  copy never flushes, the test also checks that a cut leaving it torn preserves the trial.
 
 Two faults at once are covered only in that selection, not for other records or commands. `update-histories.py`
 runs the real update scripts through up to five commands and checks the same invariants at

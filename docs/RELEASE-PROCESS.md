@@ -480,7 +480,9 @@ hashes() { sha256sum "$dev" /boot/boot.scr /boot/boot_state* &&
 the running slot, `O` is the other one, and a "good record" means that `record` prints
 `COPY_1=good`, `COPY_2=good` and `same`. The selector's own serial lines start with
 `CeraLive: `, except the one that starts with `BOOT_ORDER=`. Commands are chained with
-`&&`: if one fails, stop and write down its message.
+`&&`: if one fails, stop and write down its message. If `activate` fails, run
+`record` before restarting. The new slot can still start as a normal trial, with
+the old slot listed for fallback. Test 10 does not cut power during activation.
 
 | # | Steps | Pass |
 |---|---|---|

@@ -33,7 +33,7 @@ and then flushes the directory. Both `--disarm` and successful selection
 flush the directory after removing the marker. If interrupted after selection, the next
 locked stage or mirror can retire it after ruling out a pending installation.
 The read-only mirror check never removes a marker. If RAUC
-fails, the marker remains for another attempt; if streaming is present, shutdown
+fails, the marker remains but does not prove the switch failed. If streaming is present, shutdown
 skips activation and `--now` refuses. `--now` changes only the next boot target;
 it does **not** request a reboot. The seven-day timer and notification policy
 belong to CeraUI, not this image helper.
@@ -335,7 +335,7 @@ On RK3588 v3 media with storage that honors completed
 flushes, the tested power cuts leave a complete slot to start. The destination
 is excluded while being written. A failed OS or kernel trial falls back to the confirmed
 slot, even after that slot's own attempts run out before it is healthy again. The scripts
-do not restart a refused or cancelled update. This does not prevent a new arm request. CeraUI can automatically
+do not restart a trial rejected by the health check or a cancelled update. This does not prevent a new arm request. CeraUI can automatically
 re-arm a cancelled kernel because it is still staged.
 
 The same holds for a confirmed slot that a package update broke later. Once its attempts are
@@ -344,6 +344,11 @@ slot's next starts are all interrupted. One narrower case remains: if power cuts
 attempts of a working slot A, B is then confirmed, and a package update breaks B before the
 mirror copies it onto A, the broken B is the last resort at every start
 ([when the bit goes](../mkosi/platform/boot/README.md#how-rollback-happens)).
+
+An OS or kernel activation can report an error and still start the new slot as a
+normal trial at the next restart. If the spare write fails, `set-primary` tries to
+restore the old record there. If the second write fails, it leaves the verified spare
+alone because it may be the only good copy. The old slot keeps its attempts and proven bit.
 
 The boot record is stored twice. One copy that is missing, damaged, older or cut
 short does not stop boot, and the next write repairs it. A copy that cannot be
