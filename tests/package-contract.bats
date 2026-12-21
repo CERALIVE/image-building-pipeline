@@ -875,6 +875,15 @@ PY
   done
 }
 
+@test "fetch-debs selects the released Rust sender on both architectures" {
+  local arch version
+  for arch in amd64 arm64; do
+    version="$(ARCH="$arch" bash -c 'source "$1" >/dev/null; first_party_pinned_version srtla' _ "$FETCH_DEBS")"
+    [ "$version" = "4.3.1" ]
+  done
+  [ "$(get_pin srtla)" = "v4.3.1" ]
+}
+
 @test "fetch-debs CeraUI registry and exact device pins match the served release on both architectures" {
   local expected_ceraui_pin="v2026.12.2"
   local arch expected_device_version device_version filename digest size index

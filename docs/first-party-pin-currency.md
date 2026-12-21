@@ -497,6 +497,20 @@ require `cerastream (>= 2026.12.0)` and `cerastream-ipc-1`. The engine in the
 The downloaded packages matched their SHA-256 sidecars, GitHub asset digests
 and the served hashes in [stable APT reindex run 50406386326](https://github.com/CERALIVE/apt-worker/actions/runs/50406386326).
 
+## srtla pin receipt (2026-12-21)
+
+Both packages from [srtla-send-rs v4.3.1](https://github.com/CERALIVE/srtla-send-rs/releases/tag/v4.3.1)
+identify themselves as `srtla` version `4.3.1`. Their sizes match the release
+listing. Each downloaded package matches its SHA-256 file and GitHub digest.
+
+| Release asset | Bytes | SHA-256 |
+|---|---:|---|
+| `srtla_4.3.1_arm64.deb` | 1218448 | `733eb222b611bff39eb288a8efe987ca3dfa0ab55fb5ff04d1162773f7e558ad` |
+| `srtla_4.3.1_amd64.deb` | 1321004 | `b5ecb329e27b34218cafee65049899f351d792ed7ac413a54946b396d863b977` |
+
+The catalog refresh used public GitHub release data. Only the sender was
+out of date. This check did not verify live APT indexes or test an image.
+
 ## Intentional rollback
 
 Edit `manifests/first-party-pin-overrides.json` in the **same reviewed PR** as
