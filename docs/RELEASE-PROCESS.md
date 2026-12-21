@@ -1618,6 +1618,18 @@ boot log:
   including a legacy timestamp-only one, never suppresses checks. Same-slot
   reboots must replenish the attempt budget just as A/B swaps do; install-time
   marker removal alone cannot provide that guarantee.
+- **Hostname recovery:** If the first health check fails, hostname recovery
+  restarts `ceralive-healthcheck.service`. A successful retry confirms the
+  running slot. If the check fails again, the slot stays unconfirmed.
+  Recovery does not restart either sync service. If the first failure blocked
+  `ceralive-boot-script-sync.service`, a successful retry does not queue it
+  again. The next normal boot queues it on images that ship `boot.scr`.
+  The slot mirror (`ceralive-slot-sync.service`) runs only on demand.
+- **Soft reboot:** A systemd soft reboot restarts userspace but keeps the
+  kernel boot ID and `/run`. If the confirmation marker and health record
+  still match this boot, the health check skips the streaming probes.
+  An earlier confirmation does not tell you whether the restarted services
+  are healthy. This image does not use soft reboot.
 - It is deliberately **non-fatal** for cosmetic/secondary probes (e.g. the mDNS
   probe, or the HTTPS `:443` check on a device whose uplink is briefly down
   during provisioning) — see this repo's `docs/agents/add-on-subsystem.md` "CeraUI TLS front" section.
