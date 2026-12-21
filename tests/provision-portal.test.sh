@@ -135,9 +135,11 @@ export CERALIVE_CONNECT_FLUSH_DELAY=0
 export CALL_LOG STUB_SCAN_FILE="${SCAN_SRC}" FIXTURE_NM="${SANDBOX}/nm" FIXTURE_JOBS="${SANDBOX}/jobs"
 export RECOVERY_FIXTURE="${HERE}/lib/provision-recovery.sh"
 export CERALIVE_UPTIME_FILE="${SANDBOX}/uptime"
+export CERALIVE_NM_RUNTIME_DIR="${SANDBOX}/nm-runtime"
+KEYFILE="${CERALIVE_NM_RUNTIME_DIR}/${SUBMISSION}.nmconnection"
 
 reset_state() {
-  rm -rf "${RUN}" "${STATE}" "${DNSDIR}" "${FIXTURE_NM}" "${FIXTURE_JOBS}" "${SYSFS_NET}"
+  rm -rf "${RUN}" "${STATE}" "${DNSDIR}" "${FIXTURE_NM}" "${FIXTURE_JOBS}" "${SYSFS_NET}" "${CERALIVE_NM_RUNTIME_DIR}"
   rm -f "${DROPIN}"
   mkdir -p "${RUN}" "${STATE}" "${FIXTURE_NM}" "${FIXTURE_JOBS}" "${SYSFS_NET}" "${SANDBOX}/phys"
   : >"${CALL_LOG}"
@@ -213,9 +215,16 @@ printf 'ceralive2\n' >"${HOSTNAME_FILE}"
 export STUB_RUNTIME_HOSTNAME=ceralive2
 export STUB_AVAHI_HOSTNAME=ceralive2
 POST_OUT="$(printf 'POST / HTTP/1.1\r\nContent-Length: 28\r\nContent-Type: application/x-www-form-urlencoded\r\n\r\nssid=HomeNet&psk=hunter2pass' | bash "${PORTAL}" serve 2>/dev/null)"
-called "nmcli connection add type wifi con-name ceralive-wifi" && pass "writes NM profile for the user network" || fail "writes NM profile for the user network"
-called "con-name ceralive-wifi ifname * ssid HomeNet"  && pass "user network is not tied to a radio name" || fail "user network is not tied to a radio name"
-called "wifi-sec.psk hunter2pass"                && pass "passphrase handed to NM only (not a file)" || fail "passphrase handed to NM only"
+called "nmcli connection load ${KEYFILE}" && pass "loads NM profile for the user network" || fail "loads NM profile for the user network"
+# The settings `nmcli connection add type wifi ifname '*' save no autoconnect no` builds.
+[[ "$(<"${KEYFILE}")" == "$(printf '%s\n' '[connection]' 'id=ceralive-wifi' "uuid=${SUBMISSION}" 'type=wifi' \
+     'autoconnect=false' '' '[wifi]' 'mode=infrastructure' 'ssid=72;111;109;101;78;101;116;' '' '[wifi-security]' \
+     'key-mgmt=wpa-psk' 'psk=hunter2pass' '' '[ipv4]' 'method=auto' '' '[ipv6]' 'addr-gen-mode=default' 'method=auto' \
+     '' '[proxy]')" ]] && pass "user network is not tied to a radio name" || fail "user network is not tied to a radio name"
+[[ "$(<"${FIXTURE_NM}/keyfile-mode")" == "600 $(id -u)" && "$(ls -A "${CERALIVE_NM_RUNTIME_DIR}")" == "${KEYFILE##*/}" ]] &&
+  pass "passphrase handed to NM in a private keyfile, no temporary left" || fail "passphrase handed to NM in a private keyfile"
+! grep -qF -e hunter2pass -e HomeNet "${CALL_LOG}" &&
+  pass "network name and passphrase are never process arguments" || fail "network name and passphrase are never process arguments"
 called "job async start ceralive-provision-connect.service"                             && pass "detached worker launched"     || fail "detached worker launched"
 handoff="${RUN}/submission"
 [[ -e "${FIXTURE_JOBS}/queued-worker" &&
@@ -259,6 +268,17 @@ grep -qF 'selected deterministic address' <<<"${UNCOMMITTED_OUT}" && pass "in-fl
 ! grep -rqF 'hunter2pass' "${STATE}" "${RUN}" 2>/dev/null && pass "no credential written to /data state" || fail "no credential written to /data state"
 printf '%s\n' "${SUBMISSION}" >"${CERALIVE_UUID_FILE}"
 
+echo "== Scenario C1: any network name or passphrase keeps its exact bytes =="
+reset_state
+setup_recovery_ap
+form='ssid=%20Caf%C3%A9%3B1%3B&psk=%20back%5Cslash%09tab%0Aline'
+OUT="$(printf 'POST / HTTP/1.1\r\nContent-Length: %s\r\n\r\n%s' "${#form}" "${form}" | bash "${PORTAL}" serve 2>/dev/null)"
+[[ "${OUT}" == *'<h1>Connecting to '* && "$(grep -c '' "${KEYFILE}")" == 22 ]] &&
+  grep -qxF 'ssid=32;67;97;102;195;169;59;49;59;' "${KEYFILE}" &&
+  grep -qxF 'psk=\sback\\slash\ttab\nline' "${KEYFILE}" &&
+  [[ "$(sed -n 1p "${FIXTURE_NM}/${SUBMISSION}")" == ' Café;1;' ]] &&
+  pass "SSID is a byte list and the passphrase uses keyfile escapes" || fail "SSID is a byte list and the passphrase uses keyfile escapes"
+
 # ===========================================================================
 echo "== Scenario C2: nmcli output never reaches the client socket =="
 # stdout is the client socket under Accept=yes; nmcli prints a success line on add.
@@ -286,6 +306,15 @@ grep -qxF -- '-t ceralive-portal -- nmcli connection add failed (rc=2)' "${NM_LO
 ! grep -qE 'HomeNet|hunter2pass|Error: failed to modify' "${NM_LOG}" && ! grep -qF 'hunter2pass' <<<"${OUT}" &&
   pass "no password or raw error in diagnostics or response" || fail "no password or raw error in diagnostics or response"
 ! called "job async start ceralive-provision-connect.service"                           && pass "no handoff after a failed add" || fail "no handoff after a failed add"
+[[ -d "${CERALIVE_NM_RUNTIME_DIR}" && -z "$(ls -A "${CERALIVE_NM_RUNTIME_DIR}")" ]] &&
+  pass "failed load leaves no keyfile" || fail "failed load leaves no keyfile"
+reset_state
+setup_recovery_ap
+: >"${NM_LOG}"; : >"${CALL_LOG}"
+OUT="$(printf 'POST / HTTP/1.1\r\nContent-Length: 28\r\n\r\nssid=HomeNet&psk=hunter2pass' | env STUB_LOAD_REJECTED=1 STUB_LOG_FILE="${NM_LOG}" bash "${PORTAL}" serve 2>>"${NM_LOG}")"
+grep -qF 'Could not save' <<<"${OUT}" && grep -qxF -- '-t ceralive-portal -- nmcli connection add failed (rc=1)' "${NM_LOG}" &&
+  ! called "job async start ceralive-provision-connect.service" && [[ -z "$(ls -A "${CERALIVE_NM_RUNTIME_DIR}")" ]] &&
+  pass "a keyfile NM did not load is a failed save" || fail "a keyfile NM did not load is a failed save"
 
 echo "== Scenario C3: detached join diagnostics stay private =="
 seed_legacy_state() {
@@ -350,7 +379,8 @@ for outcome in success failure lost timeout absent different switched; do
   rc=$?
   if [[ "${rc}" != "${expected}" || "${OUT}" != *"Connecting to ${ssid}"* || "${OUT}" == *"${psk}"* ||
         ! -s "${SANDBOX}/worker-journal" || ! -s "${SANDBOX}/worker-out" ]] ||
-    ! called "wifi-sec.psk ${psk}" || ! called "connection up uuid ${SUBMISSION} ifname"; then
+    ! called "connection load ${KEYFILE}" || called "${psk}" || called "${ssid}" ||
+    ! called "connection up uuid ${SUBMISSION} ifname"; then
     fail "exercise detached join (${outcome})"
   fi
   if [[ "${outcome}" == @(absent|different|switched) ]]; then

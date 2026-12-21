@@ -249,22 +249,26 @@ recovery_nm() {
       fi
       exit 0 ;;
     'connection delete ceralive-wifi') rm -f "${wpa3}"; exit ;;
-    'connection add type wifi con-name '*)
+    'connection load '*)
+      # Only the path is an argument. Record the mode and owner NM sees, then
+      # model the runtime (unsaved) profile the keyfile describes.
+      local byte
+      local -a bytes
+      [[ $# == 3 && -f "$3" ]] || exit 0
+      stat -c '%a %u' -- "$3" >"${FIXTURE_NM}/keyfile-mode"
       if [[ "${STUB_ADD_RC:-0}" != 0 ]]; then
-        echo "Error: failed to modify wifi-sec.psk: ${!#}" >&2
+        echo "Error: failed to modify wifi-sec.psk: $(sed -n 's/^psk=//p' "$3")" >&2
         exit "$STUB_ADD_RC"
       fi
-      shift 6
-      while (( $# >= 2 )); do
-        case "$1" in
-          ifname) pin="$2" ;; ssid) ssid="$2" ;; save) save="$2" ;;
-          autoconnect) auto="$2" ;; connection.uuid) uuid="$2" ;;
-        esac
-        shift 2
-      done
-      file="${FIXTURE_NM}/${uuid:-${SUBMISSION}}"
-      (set -o noclobber; printf '%s\n' "${ssid}" "${pin}" "${save:-yes}" "${auto}" >"${file}")
+      # Like nmcli, exit 0 although NM rejected the file.
+      if [[ "${STUB_LOAD_REJECTED:-}" == 1 ]]; then echo "Could not load file '$3'" >&2; exit 0; fi
+      uuid="$(sed -n 's/^uuid=//p' "$3")" pin="$(sed -n 's/^interface-name=//p' "$3")"
+      auto="$(sed -n 's/^autoconnect=//p' "$3")" ssid=''
+      IFS=';' read -ra bytes <<<"$(sed -n 's/^ssid=//p' "$3")"
+      for byte in "${bytes[@]}"; do printf -v byte '%02x' "${byte}"; printf -v byte '%b' "\\x${byte}"; ssid+="${byte}"; done
+      (set -o noclobber; printf '%s\n' "${ssid}" "${pin:-*}" no "${auto/false/no}" >"${FIXTURE_NM}/${uuid}")
       if [[ "${STUB_ADD_LOST_REPLY:-}" == 1 ]]; then exit 1; fi
+      # Stand-in output: the socket tests check that nmcli stdout never leaks.
       echo "Connection 'ceralive-wifi' (${uuid}) successfully added."
       exit ;;
     *'connection up uuid '*)

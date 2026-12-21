@@ -16,13 +16,14 @@
 #                      from the pre-AP scan cache (single radio can't scan in AP mode)
 #                      and free-text entry is always allowed. A prior failed attempt is
 #                      shown as an error banner (read from the last-error marker).
-#   POST /           → validate ssid/passphrase, add an in-memory NM profile via nmcli
-#                      (the scripts never write credentials to a file),
-#                      publish the submission, then request the fixed join unit.
+#   POST /           → validate ssid/passphrase, load an in-memory NM profile from a
+#                      root-only runtime keyfile, publish the submission, then
+#                      request the fixed join unit.
 #                      The worker drains handlers before switching radio modes.
 #
-# Credentials are passed to nmcli as quoted argv (no shell string), so there is no
-# injection path; nmcli treats the SSID/PSK literally.
+# Credentials never become process arguments, which any local process can read.
+# The SSID is written as a keyfile byte list and the password with keyfile
+# escapes, so neither can add a line or a setting to the profile.
 #
 # shellcheck shell=bash
 
@@ -39,6 +40,8 @@ NMCLI="${NMCLI:-nmcli}"
 SYSTEMCTL="${SYSTEMCTL:-systemctl}"
 USER_CON_NAME="${CERALIVE_USER_CON_NAME:-ceralive-wifi}"
 UUID_FILE="${CERALIVE_UUID_FILE:-/proc/sys/kernel/random/uuid}"
+# NM keeps profiles in its runtime directory in memory only, as for `save no`.
+NM_RUNTIME_DIR="${CERALIVE_NM_RUNTIME_DIR:-/run/NetworkManager/system-connections}"
 
 ACTIVE_FLAG="${CERALIVE_PROVISION_ACTIVE_FLAG:-/run/ceralive/provision/portal-active}"
 RUN_DIR="${ACTIVE_FLAG%/*}"
@@ -293,15 +296,40 @@ HTML
 }
 
 # --- credential handoff -------------------------------------------------------
-# The display name is not ownership. Add a fresh, in-memory NM profile and hand
+# The display name is not ownership. Load a fresh, in-memory NM profile and hand
 # its UUID and the serving AP identity to the worker.
+# Builtins write the network name and password into a 0600 keyfile, named by
+# UUID, in NM's runtime directory; only the path reaches nmcli. The settings
+# match `nmcli connection add type wifi ifname '*' save no autoconnect no`.
+# NM owns the file once loaded. nmcli exits 0 even when NM rejects the file,
+# so only a listed UUID counts as loaded; otherwise the file is removed.
 # stdout is the client socket. Discard stderr too: diagnostics can echo form values.
 write_user_profile() {
-  local uuid="$1" ssid="$2" psk="$3"
-  local -a security=()
-  [[ -z "${psk}" ]] || security=(wifi-sec.key-mgmt wpa-psk wifi-sec.psk "${psk}")
-  "${NMCLI}" connection add type wifi con-name "${USER_CON_NAME}" ifname '*' \
-    ssid "${ssid}" save no autoconnect no connection.uuid "${uuid}" "${security[@]}" >/dev/null 2>&1
+  local uuid="$1" ssid="$2" psk="$3" bytes byte list='' file temp profiles rc=0
+  bytes="$(printf '%s' "${ssid}" | od -An -v -tu1)" || return 1
+  for byte in ${bytes}; do list+="${byte};"; done
+  psk="${psk//\\/\\\\}"
+  psk="${psk//$'\n'/\\n}"
+  psk="${psk//$'\r'/\\r}"
+  psk="${psk//$'\t'/\\t}"
+  [[ "${psk}" != ' '* ]] || psk="\\s${psk:1}"
+  file="${NM_RUNTIME_DIR}/${uuid}.nmconnection"
+  mkdir -p -- "${NM_RUNTIME_DIR}" && temp="$(mktemp "${NM_RUNTIME_DIR}/.portal.XXXXXX")" || return 1
+  if ! {
+      printf '[connection]\nid=%s\nuuid=%s\ntype=wifi\nautoconnect=false\n\n' "${USER_CON_NAME}" "${uuid}"
+      printf '[wifi]\nmode=infrastructure\nssid=%s\n\n' "${list}"
+      if [[ -n "${psk}" ]]; then printf '[wifi-security]\nkey-mgmt=wpa-psk\npsk=%s\n\n' "${psk}"; fi
+      printf '[ipv4]\nmethod=auto\n\n[ipv6]\naddr-gen-mode=default\nmethod=auto\n\n[proxy]\n'
+    } >"${temp}" || ! mv -fT -- "${temp}" "${file}"; then
+    rm -f -- "${temp}"
+    return 1
+  fi
+  "${NMCLI}" connection load "${file}" >/dev/null 2>&1 || rc=$?
+  if (( rc == 0 )); then
+    profiles="$("${NMCLI}" -g UUID connection show 2>/dev/null)" && grep -qxF -- "${uuid}" <<<"${profiles}" || rc=1
+  fi
+  if (( rc != 0 )); then rm -f -- "${file}"; fi
+  return "${rc}"
 }
 
 # Publish a complete pair before asking the manager. Serialize only competing
