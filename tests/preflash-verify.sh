@@ -510,7 +510,8 @@ check_boot_partition() {
 }
 
 # The record is the version-3 binary block boot.scr imports; only the shipped reader
-# decides whether it is valid. Factory media must carry both copies, both proven bits.
+# decides whether it is valid. Factory media must carry both copies, byte for byte the
+# same: the reader shows only the one in use, and either may have to speak alone.
 check_boot_state() {
   local img="$1" boot_off="$2" state tmp
   require_tool mcopy || { fail "Boot state: BOOT_ORDER=A B with positive A/B attempts"; return; }
@@ -519,6 +520,7 @@ check_boot_state() {
   if state="$(mcopy -i "${img}@@${boot_off}" ::/boot_state.1 ::/boot_state.2 "${tmp}/" >/dev/null 2>&1 &&
         CERALIVE_BOOT_STATE_FILE="${tmp}/boot_state" CERALIVE_BOOT_ATTEMPTS=3 \
           bash "${PIPELINE_DIR}/mkosi/platform/boot/ceralive-boot-state.sh" dump 2>&1)" \
+      && cmp -s "${tmp}/boot_state.1" "${tmp}/boot_state.2" \
       && grep -qx 'BOOT_ORDER=A B' <<<"${state}" \
       && [[ "$(grep -cxE 'COPY_[12]=good|BOOT_[AB]_OK=1' <<<"${state}")" == 4 ]] \
       && grep -qE '^BOOT_A_LEFT=[1-3]$' <<<"${state}" \

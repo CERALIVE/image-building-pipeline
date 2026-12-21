@@ -510,6 +510,19 @@ build_missing_artifact_image() {
     --board rock-5b-plus --keyring "$base/keyring.pem" --target-size-bytes "$bytes"
   [ "$status" -ne 0 ]
   [[ "$output" == *"[FAIL] Boot state"* ]]
+  # Two good copies, but the older one would start only B if it had to speak alone.
+  for copy in 1 2; do
+    local order='A B' ok=1
+    if [[ "$copy" == 2 ]]; then order=B ok=0; fi
+    python3 -I "$PIPELINE_DIR/tests/lib/uboot-env-c.py" export 1000 "$state" BOOT_STATE_VERSION=3 \
+      "BOOT_GENERATION=$((3 - copy))" "BOOT_A_OK=$ok" BOOT_B_OK=1 "BOOT_ORDER=$order" "BOOT_A_LEFT=$((ok * 3))" BOOT_B_LEFT=3
+    mcopy -o -i "$corrupt@@16777216" "$state" "::/boot_state.$copy"
+  done
+  run bash "$PREFLASH" \
+    --image "$corrupt" --bundle "$base/update.raucb" \
+    --board rock-5b-plus --keyring "$base/keyring.pem" --target-size-bytes "$bytes"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"[FAIL] Boot state"* ]]
 
   printf 'BOOT_ORDER=A B\nBOOT_A_LEFT=3\nBOOT_B_LEFT=3\n' >"$state"
   mcopy -o -i "$corrupt@@16777216" "$state" ::/boot_state.1
