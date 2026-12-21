@@ -32,6 +32,7 @@ case "$*" in
       "RAUC_SYSTEM_SLOTS=\("rootfs.0 rootfs.1"|q)", "RAUC_SLOTS=\("1 2"|q)",
       (.slots|to_entries[]|(.key+1) as $i|.value[]|
        "RAUC_SLOT_BOOTNAME_\($i)=\(.bootname|q)", "RAUC_SLOT_STATE_\($i)=\(.state|q)",
+       "RAUC_SLOT_STATUS_STATUS_\($i)=\(.slot_status.status // ""|q)",
        "RAUC_SLOT_STATUS_INSTALLED_TIMESTAMP_\($i)=\(.slot_status.installed.timestamp // ""|q)",
        "RAUC_SLOT_STATUS_INSTALLED_COUNT_\($i)=\(.slot_status.installed.count // ""|q)",
        "RAUC_SLOT_STATUS_ACTIVATED_TIMESTAMP_\($i)=\(.slot_status.activated.timestamp // ""|q)")' "$file" ;;
@@ -85,6 +86,52 @@ cut_boot() {
 
 cut_mirror() { RSYNC_BIN=/usr/bin/rsync bash "$CERALIVE_SLOT_SYNC_LIB" run; }
 
+# The installer's mark-bad is durable before it saves pending status, and
+# pending keeps the previous install identity until the image is complete.
+history_install() {
+  local mode=$1
+  "$RAUC_BIN" status mark-bad other
+  [[ $mode != unlist ]] || return 0
+  jq -c --arg mode "$mode" --arg stamp "$CUT_INSTALLED" '
+    (.slots[][] | select(.state=="inactive").slot_status) |=
+    if $mode=="pending" then .status="pending" | del(.checksum)
+    else .status="ok" | del(.activated) |
+      .installed={timestamp:$stamp,count:((.installed.count // 0)+1)} |
+      .checksum.sha256=("c"*64) |
+      if $mode=="different" then .bundle.hash=("f"*64) else . end end' \
+    "$FIXTURE/rauc.json" >"$FIXTURE/new"
+  mv "$FIXTURE/new" "$FIXTURE/rauc.json"
+  if [[ $mode != pending ]]; then
+    rm -f "$FIXTURE/state/slot-overlay-$(stage_target).json"
+  fi
+  if [[ -n ${HISTORY_FLUSHES:-} ]]; then cut_snapshot data; fi
+}
+
+history_select() {
+  bash "$ACTIVATE_SCRIPT" --arm || return 1
+  if [[ $1 == selected-cut || $1 == status-cut ]]; then
+    local rc=0
+    if [[ $1 == selected-cut ]]; then
+      CUT_SELECTION=1 bash "$ACTIVATE_SCRIPT" --now || rc=$?
+    else
+      CUT_AFTER_SAVE=1 bash "$ACTIVATE_SCRIPT" --now || rc=$?
+    fi
+    [[ $rc == 137 ]]
+  else
+    bash "$ACTIVATE_SCRIPT" --now
+  fi
+}
+
+history_rollback() {
+  local trial=$1 fallback=$2
+  for _ in 1 2 3; do
+    [[ $(real_selector get-left "$trial") != 0 ]] || break
+    cut_boot "$trial" || return 1
+  done
+  cut_boot "$fallback" && cut_health && stage_recover &&
+    [[ $(real_selector get-left "$trial") == 0 && $(real_selector get-primary) == "$fallback" ]]
+}
+
 cut_next_kernel() {
   TEST_VERSION="7.2.0-ceralive$1"
   TEST_ATTEMPT="$(cat /proc/sys/kernel/random/uuid)"
@@ -97,6 +144,15 @@ cut_next_kernel() {
 # filesystem; a cut may keep any prefix since its last completed flush.
 cut_snapshot() {
   local file data selections boot marker=0
+  if [[ -n ${HISTORY_FLUSHES:-} ]]; then
+    if [[ $1 == data || $1 == boot ]]; then
+      local dest
+      dest=$(mktemp -d "$HISTORY_FLUSHES/flush.XXXXXXXX")
+      /usr/bin/cp -a "$FIXTURE"/{state,rauc.json,cmdline,boot-id} "$CERALIVE_BOOT_STATE_FILE" "$dest/"
+      printf '%s\n' "$dest" >>"$CUT_LOG"
+    fi
+    return
+  fi
   data=$(
     shopt -s dotglob
     for file in "$FIXTURE/state/"* "$FIXTURE/rauc.json"; do
@@ -129,6 +185,7 @@ set -eu
 tool=${0##*/}
 if [[ $tool == e2fsck ]]; then
   "$FIXTURE/bin/e2fsck" "$@"
+  [[ -n ${CUT_LOG:-} ]] || exit 0
   if [[ $1 == -fy ]]; then cut_snapshot writing; else cut_snapshot complete; fi
   exit
 fi

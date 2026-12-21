@@ -407,7 +407,7 @@ gate_other_slot_pending() {
   if ! native_grub_backend && json_has_object "$source" slot_status; then
     details="$(kernel_json_object "$source" slot_status)" || return 1
     if json_has_object "$details" installed; then
-      os_install_clear "$details" "$booted" save || return 1
+      os_install_clear "$details" "$booted" save "$booted" || return 1
     fi
   fi
   # Only locked writers retire an OS marker, after ruling out a waiting install.
@@ -426,30 +426,24 @@ other_slot_clear() {
     ! json_has_object "${details%%\"slot_status\"*}" installed || return 1
     details="$(kernel_json_object "$details" slot_status)" || return 1
   fi
-  if ! json_has_object "$details" installed; then
-    # A local kernel can activate a factory slot without installing an OS.
-    # Only a marker naming the running slot is known to be spent.
-    [[ -z "$target" || "${target%$'\n'}" == "\"$(json_field "$(booted_rootfs_slot_object)" bootname)\"" ]]
-    return $?
-  fi
-  os_install_clear "$details" "$(json_field "$OTHER_SLOT_OBJECT" bootname)" "${1:-check}" other
+  os_install_clear "$details" "$(json_field "$OTHER_SLOT_OBJECT" bootname)" "${1:-check}" \
+    "$(json_field "$(booted_rootfs_slot_object)" bootname)" "${target%$'\n'}"
 }
 
 os_install_clear() {
-  local installed activated stamp primary activation=""
-  installed="$(kernel_json_object "$1" installed)" && stamp="$(kernel_json_string "$installed" timestamp)" || return 1
-  if activated="$(kernel_json_object "$1" activated)"; then
-    activation="$(kernel_json_string "$activated" timestamp)" || return 1
+  local installed activated stamp="" count="" activation="" mode=$3
+  if json_has_object "$1" installed; then
+    installed="$(kernel_json_object "$1" installed)" && stamp="$(kernel_json_string "$installed" timestamp)" &&
+      [[ -n $stamp ]] || return 1
+    count="$(kernel_json_member "$installed" count)"
+    if activated="$(kernel_json_object "$1" activated)"; then
+      activation="$(kernel_json_string "$activated" timestamp)" || return 1
+    fi
   fi
-  if native_grub_backend; then
-    kernel_utc_timestamp_valid "$stamp" && kernel_utc_timestamp_valid "$activation"
-    return $?
-  fi
-  # A selected but still viable OTHER must get its trial before any copy.
-  if [[ "${4:-}" == other ]]; then
-    primary="$("$BOOT_STATE_BIN" get-primary)" && [[ "$primary" != "$2" ]] || return 1
-  fi
-  os_selection_seen "$UPDATE_STATE_DIR" "$2" "$stamp" "$(kernel_json_member "$installed" count)" "$3" "$activation"
+  if native_grub_backend; then mode=native; fi
+  os_install_decision "$UPDATE_STATE_DIR" "$2" "$4" "$mode" "$stamp" "$count" "$activation" \
+    "$(kernel_json_string "$1" status)" "${5:-}" || return 1
+  os_replaceable
 }
 
 gate_hawkbit_idle() {

@@ -713,7 +713,8 @@ printf '%s' "${receipt}" | grep -qF "\"state_sha256\": \"${DPKG_SHA}\"" && ok "r
 printf '%s' "${receipt}" | grep -qF "\"build_id\": \"${BUILD_ID}\"" && ok "receipt build_id from /etc/os-release BUILD_ID" || bad "receipt: ${receipt}"
 grep -qxF '  "image_version": "2026.10.68",' "${CERALIVE_SYNC_RECEIPT_FILE}" \
   && ok "receipt image_version uses the OS release stamp, not the different bundle/BUILD_ID" || bad "receipt OS release missing or guessed: ${receipt}"
-printf '%s' "${receipt}" | grep -qF '"target_slot": "rootfs.1"' && ok "receipt target_slot is the mirrored (other) slot" || bad "receipt: ${receipt}"
+grep -qxF '  "target_slot": "rootfs.1",' "${CERALIVE_SYNC_RECEIPT_FILE}" \
+  && ok "receipt target_slot is the mirrored (other) slot" || bad "receipt: ${receipt}"
 completed_at="$(sed -n 's/^  "completed_at": "\([0-9TZ:-]*\)"$/\1/p' "${CERALIVE_SYNC_RECEIPT_FILE}")"
 [[ "${completed_at}" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] \
   && ok "receipt completion timestamp is UTC" || bad "invalid completed_at: ${completed_at}"

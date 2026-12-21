@@ -44,24 +44,117 @@ kernel_utc_timestamp_valid() {
     date -u -d "$1" +%s >/dev/null 2>&1
 }
 
-# RAUC clears activation on install. Selection puts the slot first even
-# before status is saved. Preserve the exact install before a local writer
-# unlists it and a kernel switch replaces its activation time.
-os_selection_seen() {
-  local dir="$1" slot="$2" stamp="$3" count="$4" order file record
-  kernel_slot_valid "$slot" && kernel_utc_timestamp_valid "$stamp" &&
-    [[ "$count" =~ ^[1-9][0-9]{0,14}$ ]] || return 1
+# One decision for activation, health and both writers. Only a completed
+# unselected install waits. A viable trial stays protected even after its
+# selection has been saved. RAUC's pending status retains the OLD identity.
+os_install_decision() {
+  local dir=$1 slot=$2 running=$3 mode=$4 stamp=$5 count=$6 activation=$7 status=$8
+  local selector="${BOOT_STATE_BIN:-ceralive-boot-state}" order primary file record
+  OS_DECISION=unknown
+  kernel_slot_valid "$slot" && kernel_slot_valid "$running" || return 1
+  # With no OS identity, kernel admission and selector checks own the slot.
+  if [[ -z $stamp && $status != pending ]]; then
+    OS_DECISION=factory
+    if [[ -n ${9:-} && $9 != "\"$running\"" ]]; then OS_DECISION=unresolved; fi
+    return 0
+  fi
+  if [[ $mode != native ]]; then
+    order="$("$selector" get-order)" && primary="$("$selector" get-primary)" || return 1
+    if [[ $slot != "$running" && $primary == "$slot" ]]; then
+      OS_DECISION=trial
+      return 0
+    fi
+  fi
+  if [[ $status == pending ]]; then
+    OS_DECISION=incomplete
+    return 0
+  fi
+  kernel_utc_timestamp_valid "$stamp" || return 1
+  [[ -z $activation ]] || kernel_utc_timestamp_valid "$activation" || return 1
+  OS_DECISION=waiting
+  if [[ $mode == native ]]; then
+    if [[ -n $activation ]]; then OS_DECISION=selected; fi
+    return 0
+  fi
   file="$dir/os-selected-$slot.json"
   record="{\"installed\":\"$stamp\",\"count\":$count}"
-  kernel_snapshot_matches "$file" "$record"$'\n' && return 0
-  order="$("${BOOT_STATE_BIN:-ceralive-boot-state}" get-order)" || return 1
-  if [[ "${order%% *}" != "$slot" ]]; then
-    # A new unlisted install cannot inherit an earlier activation. An
-    # existing confirmed local overlay also survives deliberate exclusion.
-    kernel_utc_timestamp_valid "${6:-}" &&
-      { [[ " $order " == *" $slot "* ]] || (kernel_overlay_valid "$dir/slot-overlay-$slot.json" confirmed); } || return 1
+  if [[ $count =~ ^[1-9][0-9]{0,14}$ ]] && kernel_snapshot_matches "$file" "$record"$'\n'; then
+    OS_DECISION=selected
+    return 0
   fi
-  [[ "$5" == check ]] || kernel_atomic_write "$file" "$record"
+  # First place proves selection even after exhaustion. An older installation
+  # can also be adopted from a listed slot or a confirmed local overlay.
+  if [[ ${order%% *} == "$slot" ]] || { [[ -n $activation && $count =~ ^[1-9][0-9]{0,14}$ ]] &&
+    { [[ " $order " == *" $slot "* ]] || (kernel_overlay_valid "$dir/slot-overlay-$slot.json" confirmed); }; }; then
+    OS_DECISION=selected
+    if [[ $mode == save ]]; then
+      [[ $count =~ ^[1-9][0-9]{0,14}$ ]] && kernel_atomic_write "$file" "$record" || return 1
+    fi
+  fi
+}
+
+# Decode only RAUC's quoted scalar fields. Never source bundle text.
+os_read_status() {
+  local line key value slot_names='' slot_indexes='' idx position rootfs_count=0
+  local -a names indexes
+  local -A states=()
+  declare -gA bootnames=() installed=() activated=() counts=() install_status=()
+  primary='' booted='' booted_name='' other='' other_idx='' booted_idx=''
+  while IFS= read -r line; do
+    key="${line%%=*}"
+    value="${line#*=}"
+    case "$key" in
+      RAUC_BOOT_PRIMARY|RAUC_SYSTEM_BOOTED_BOOTNAME|RAUC_SYSTEM_SLOTS|RAUC_SLOTS|\
+      RAUC_SLOT_BOOTNAME_*|RAUC_SLOT_STATE_*|RAUC_SLOT_STATUS_STATUS_*|\
+      RAUC_SLOT_STATUS_INSTALLED_TIMESTAMP_*|RAUC_SLOT_STATUS_INSTALLED_COUNT_*|RAUC_SLOT_STATUS_ACTIVATED_TIMESTAMP_*) ;;
+      *) continue ;;
+    esac
+    [[ "$value" == "'"*"'" && ${#value} -ge 2 ]] || return 1
+    value="${value:1:${#value}-2}"
+    [[ "$value" != *"'"* ]] || return 1
+    case "$key" in
+      RAUC_BOOT_PRIMARY) primary="$value" ;;
+      RAUC_SYSTEM_BOOTED_BOOTNAME) booted="$value" ;;
+      RAUC_SYSTEM_SLOTS) slot_names="$value" ;;
+      RAUC_SLOTS) slot_indexes="$value" ;;
+      RAUC_SLOT_BOOTNAME_*) bootnames["${key##*_}"]="$value" ;;
+      RAUC_SLOT_STATE_*) states["${key##*_}"]="$value" ;;
+      RAUC_SLOT_STATUS_STATUS_*) install_status["${key##*_}"]="$value" ;;
+      RAUC_SLOT_STATUS_INSTALLED_TIMESTAMP_*) installed["${key##*_}"]="$value" ;;
+      RAUC_SLOT_STATUS_INSTALLED_COUNT_*) counts["${key##*_}"]="$value" ;;
+      RAUC_SLOT_STATUS_ACTIVATED_TIMESTAMP_*) activated["${key##*_}"]="$value" ;;
+    esac
+  done <<<"$1"
+  [[ -n $primary && -n $booted ]] || return 1
+  read -r -a names <<<"$slot_names"
+  read -r -a indexes <<<"$slot_indexes"
+  [[ ${#names[@]} -eq ${#indexes[@]} ]] || return 1
+  for position in "${!names[@]}"; do
+    idx="${indexes[$position]}"
+    [[ "$idx" =~ ^[1-9][0-9]*$ ]] || return 1
+    [[ "${names[$position]}" == rootfs.* ]] || continue
+    kernel_slot_valid "${bootnames[$idx]:-}" || return 1
+    rootfs_count=$((rootfs_count + 1))
+    if [[ "${bootnames[$idx]}" == "$booted" ]]; then
+      booted_name="${names[$position]}"
+      booted_idx="$idx"
+    else
+      other="${names[$position]}"
+      other_idx="$idx"
+      [[ "${states[$idx]:-}" == inactive ]] || return 1
+    fi
+  done
+  [[ $rootfs_count == 2 && -n $other_idx && -n $booted_idx && $booted_name != "$other" ]]
+}
+
+os_slot_decision() {
+  local index=$2
+  os_install_decision "$1" "${bootnames[$index]}" "$booted" "$3" \
+    "${installed[$index]:-}" "${counts[$index]:-}" "${activated[$index]:-}" "${install_status[$index]:-}"
+}
+
+os_replaceable() {
+  [[ $OS_DECISION == selected || $OS_DECISION == factory || $OS_DECISION == incomplete ]]
 }
 
 # Schema 1. Use the same predicates for command input, RAUC observations,
@@ -530,6 +623,11 @@ kernel_reconcile_boot() {
       if [[ "${KERNEL_STATE}" == activat* ]]; then
         [[ "${boot}" != "${KERNEL_ACTIVATION_BOOT}" ]] || return 0
         if [[ "$("${selector}" get-primary)" == "${other}" && "$("${selector}" get-state "${other}")" == good ]]; then return 0; fi
+        # Persist selection before unlisting erases its proof. Otherwise a
+        # cut here makes the remaining marker look like an unused arm.
+        if [[ ${KERNEL_STATE} == activating && " $order " == *" $other "* ]]; then
+          kernel_transition activated || return 1
+        fi
         kernel_exclude_refused_target && kernel_transition rolled_back kernel_boot_failed && kernel_reconcile_terminal "${slot}"
         return $?
       fi ;;

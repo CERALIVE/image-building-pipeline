@@ -71,54 +71,8 @@ fi
 # The pinned RAUC 1.15.2 reports per-slot install/activation timestamps in the detailed
 # shell status. Never source that output: slot metadata may contain bundle text.
 status="$(rauc status --detailed --output-format=shell)" || die 'RAUC status unavailable'
-declare -A bootnames=() states=() installed=() activated=() counts=()
-primary='' booted='' slot_names='' slot_indexes=''
-while IFS= read -r line; do
-  key="${line%%=*}"
-  value="${line#*=}"
-  case "$key" in
-    RAUC_BOOT_PRIMARY|RAUC_SYSTEM_BOOTED_BOOTNAME|RAUC_SYSTEM_SLOTS|RAUC_SLOTS|\
-    RAUC_SLOT_BOOTNAME_*|RAUC_SLOT_STATE_*|\
-    RAUC_SLOT_STATUS_INSTALLED_TIMESTAMP_*|RAUC_SLOT_STATUS_INSTALLED_COUNT_*|RAUC_SLOT_STATUS_ACTIVATED_TIMESTAMP_*) ;;
-    *) continue ;;
-  esac
-  [[ "$value" == "'"*"'" && ${#value} -ge 2 ]] || die "invalid RAUC shell value for $key"
-  value="${value:1:${#value}-2}"
-  [[ "$value" != *"'"* ]] || die "unsupported RAUC shell quoting in $key"
-  case "$key" in
-    RAUC_BOOT_PRIMARY) primary="$value" ;;
-    RAUC_SYSTEM_BOOTED_BOOTNAME) booted="$value" ;;
-    RAUC_SYSTEM_SLOTS) slot_names="$value" ;;
-    RAUC_SLOTS) slot_indexes="$value" ;;
-    RAUC_SLOT_BOOTNAME_*) bootnames["${key##*_}"]="$value" ;;
-    RAUC_SLOT_STATE_*) states["${key##*_}"]="$value" ;;
-    RAUC_SLOT_STATUS_INSTALLED_TIMESTAMP_*) installed["${key##*_}"]="$value" ;;
-    RAUC_SLOT_STATUS_INSTALLED_COUNT_*) counts["${key##*_}"]="$value" ;;
-    RAUC_SLOT_STATUS_ACTIVATED_TIMESTAMP_*) activated["${key##*_}"]="$value" ;;
-  esac
-done <<<"$status"
-
-[[ -n "$primary" && -n "$booted" ]] || die 'RAUC booted/primary identity missing'
-read -r -a names <<<"$slot_names"
-read -r -a indexes <<<"$slot_indexes"
-[[ ${#names[@]} -eq ${#indexes[@]} && ${#names[@]} -gt 0 ]] || die 'RAUC slot indexes/names mismatch'
-booted_name='' other='' other_idx='' rootfs_count=0
-for position in "${!names[@]}"; do
-  idx="${indexes[$position]}"
-  [[ "$idx" =~ ^[1-9][0-9]*$ ]] || die 'invalid RAUC slot index'
-  [[ "${names[$position]}" == rootfs.* ]] || continue
-  [[ -n "${bootnames[$idx]:-}" ]] || die 'RAUC rootfs bootname missing'
-  rootfs_count=$((rootfs_count + 1))
-  if [[ "${bootnames[$idx]}" == "$booted" ]]; then
-    booted_name="${names[$position]}"
-    booted_idx="$idx"
-  else
-    other="${names[$position]}"
-    other_idx="$idx"
-    [[ "${states[$idx]:-}" == inactive ]] || die 'other rootfs is not inactive'
-  fi
-done
-[[ "$rootfs_count" == 2 && "$booted_name" == "$primary" && -n "$other_idx" ]] \
+os_read_status "$status" || die 'invalid RAUC shell status'
+[[ "$booted_name" == "$primary" ]] \
   || die 'RAUC primary/booted rootfs mismatch or not exactly two bootable slots'
 
 kernel_pending=0
@@ -131,44 +85,24 @@ case "${KERNEL_STATE}" in
 esac
 other_overlay="${STATE_DIR}/slot-overlay-${bootnames[$other_idx]}.json"
 if [[ "${kernel_pending}" == 0 ]]; then
-selector="${BOOT_STATE_BIN:-ceralive-boot-state}"
-if command -v "$selector" >/dev/null; then
-  order="$("$selector" get-order)" || die 'cannot read OS selection'
-  target="${bootnames[$other_idx]}"
-  if [[ "${order%% *}" == "$target" ]] ||
-    os_selection_seen "$STATE_DIR" "$target" "${installed[$other_idx]:-}" "${counts[$other_idx]:-}" check "${activated[$other_idx]:-}"; then
-    remove_marker || die 'cannot retire OS activation'
-    [[ "$action" != --arm ]] || die 'OS installation already selected'
+  mode=native
+  if command -v "${BOOT_STATE_BIN:-ceralive-boot-state}" >/dev/null; then mode=check; fi
+  os_slot_decision "$STATE_DIR" "$other_idx" "$mode" || die 'invalid OS installation identity'
+  if [[ "$OS_DECISION" != waiting ]]; then
+    if [[ $mode != native && $OS_DECISION != factory ]]; then
+      remove_marker || die 'cannot retire OS activation'
+    fi
+    [[ "$action" != --arm ]] || die 'no waiting OS installation'
     exit 0
   fi
-  # A second OS switch can change the order without an intervening mirror.
-  if [[ -n "${installed[$booted_idx]:-}" && -n "${counts[$booted_idx]:-}" ]]; then
-    os_selection_seen "$STATE_DIR" "$booted" "${installed[$booted_idx]}" "${counts[$booted_idx]}" save "${activated[$booted_idx]:-}" ||
-      die 'cannot persist running OS selection'
+  if [[ $mode != native ]]; then
+    os_slot_decision "$STATE_DIR" "$booted_idx" save || die 'cannot persist running OS selection'
+    if [[ -s "$ARMED" && "$(<"$ARMED")" == "\"$booted\"" ]]; then
+      remove_marker || die 'cannot retire running OS activation'
+      [[ "$action" == --arm ]] || exit 0
+    fi
   fi
-  if [[ -s "$ARMED" && "$(<"$ARMED")" == "\"$booted\"" && "${order%% *}" == "$booted" ]]; then
-    remove_marker || die 'cannot retire running OS activation'
-    [[ "$action" == --arm ]] || exit 0
-  fi
-fi
-[[ ! -e "$other_overlay" && ! -L "$other_overlay" ]] || die 'other slot has no staged kernel identity'
-stamp="${installed[$other_idx]:-}"
-previous="${activated[$other_idx]:-}"
-if [[ -z "$stamp" ]]; then
-  [[ "$action" == --arm ]] && die 'no installed other rootfs to arm'
-  log 'no installed other rootfs: activation deferred'
-  exit 0
-fi
-kernel_utc_timestamp_valid "$stamp" || die 'invalid RAUC installed timestamp'
-if [[ -n "$previous" ]]; then
-  kernel_utc_timestamp_valid "$previous" || die 'invalid RAUC activated timestamp'
-fi
-# Without the RK3588 selector, a completed RAUC install clears activation.
-if ! command -v "$selector" >/dev/null && [[ -n "$previous" ]]; then
-  [[ "$action" == --arm ]] && die 'other rootfs already activated; no pending install'
-  log 'other rootfs has no unactivated install'
-  exit 0
-fi
+  [[ ! -e "$other_overlay" && ! -L "$other_overlay" ]] || die 'other slot has no staged kernel identity'
 fi
 
 if [[ "$action" == --arm ]]; then

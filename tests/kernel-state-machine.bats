@@ -1820,6 +1820,9 @@ os_round_trip() {
   for story in first os mirror kernel rollback refusal; do
     FIXTURE=$original PATH=$original_path
     cut_fixture "$story"
+    # Existing images can start without selection receipts. Exercise the
+    # first adoption writes as well as the health path that now saves them.
+    rm -f "$FIXTURE/state/os-selected-"{A,B}.json
     cut_watch
     case $story in
       first|mirror) cut_step "$story"; continue ;;
@@ -2071,6 +2074,50 @@ clock_reinstall() {
 
 @test "backward clock protects same version reinstall until selection" { clock_reinstall 2026-08-01T00:00:00Z; }
 @test "forward clock protects same version reinstall until selection" { clock_reinstall 2027-03-01T00:00:00Z; }
+
+direct_reinstall() {
+  local target=$1 interruption=$2 source=A mirror=0 stage=0
+  source "$ROOT/tests/lib/update-cuts.sh"
+  cut_fixture
+  export CUT_INSTALLED=2027-01-01T00:00:00Z
+  if [[ $target == A ]]; then
+    history_install complete
+    history_select select
+    cut_boot B
+    cut_health
+    stage_recover
+    source=B
+  fi
+  history_install complete
+  history_select select
+  history_rollback "$target" "$source"
+  if [[ $interruption != control ]]; then history_install "$interruption"; fi
+  cut_boot "$source"
+  cut_health
+  stage_recover
+  local check
+  check="$(bash "$CERALIVE_SLOT_SYNC_LIB" check)"
+  cut_mirror || mirror=$?
+  cut_next_kernel 4
+  stage_run || stage=$?
+  echo "CELL reinstall/$target/$interruption check=$(jq -r .would_refuse <<<"$check") mirror=$mirror stage=$stage"
+  [ "$mirror/$stage" = 0/0 ]
+  jq -e '(.would_refuse|not)' <<<"$check"
+  assert_state staged
+  [ "$(real_selector get-order)" = "$source" ]
+}
+
+@test "handoff matrix: direct reinstall B cut after unlisting" { direct_reinstall B unlist; }
+@test "handoff matrix: direct reinstall A cut after pending save" { direct_reinstall A pending; }
+@test "handoff matrix: rollback without direct reinstall" { direct_reinstall B control; }
+
+@test "bounded update histories preserve admission and boot continuity" {
+  source "$ROOT/tests/lib/update-cuts.sh"
+  cut_fixture
+  cut_watch
+  export -f reboot_slot
+  python3 -I "$ROOT/tests/lib/update-histories.py"
+}
 
 @test "activation alone cannot retire an unresolved marker naming factory B" {
   source "$ROOT/tests/lib/update-cuts.sh"

@@ -474,6 +474,19 @@ data_ready_ok() {
   fi
 }
 
+# A direct reinstall can remove the last selector evidence before either
+# writer runs. Save it on the healthy boot, including the first fallback.
+remember_os_selections() (
+  local status idx
+  command -v "${BOOT_STATE_BIN:-ceralive-boot-state}" >/dev/null || return 0
+  status="$("$RAUC_BIN" status --detailed --output-format=shell)" || return 1
+  os_read_status "$status" && [[ $booted == "$1" ]] || return 1
+  for idx in "$booted_idx" "$other_idx"; do
+    [[ -n ${counts[$idx]:-} ]] || continue
+    os_slot_decision "${KERNEL_STATE_FILE%/*}" "$idx" save || return 1
+  done
+)
+
 mark_good() {
    data_ready_ok || return 1
    partlabel_guard_ok && dpkg_integrity_ok && drill_guard_ok || return 1
@@ -491,6 +504,7 @@ mark_good() {
     { fail 'kernel identity mismatch'; return 1; }
   log "all health checks passed — calling '${RAUC_BIN} status mark-good'"
   if "${RAUC_BIN}" status mark-good; then
+    remember_os_selections "$slot" || log 'OS selection status unavailable; keeping the existing evidence'
     local temporary="${MARKER}.tmp.$$"
     if ! { mkdir -p "$(dirname "${MARKER}")" &&
       printf 'marked-good %s\nboot-id %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${BOOT_ID}" >"${temporary}" &&

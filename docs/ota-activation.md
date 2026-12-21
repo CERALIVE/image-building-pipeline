@@ -41,8 +41,9 @@ belong to CeraUI, not this image helper.
 On RK3588, RAUC unlists the destination before installation. Selection puts
 it first in the boot order before RAUC saves its activation time. If interrupted
 there, that slot stays first even when its attempts run out and the previous
-slot starts. The helper does not select it again. Before a mirror or local
-kernel stage changes the order, the locked writers save each selected OS
+slot starts. The helper does not select it again. Health confirmation records
+selection while the order still proves it, before a direct reinstall can
+unlist the destination. The locked mirror and kernel stage also save each selected OS
 identity in `os-selected-A.json` or `os-selected-B.json`. A direct second
 OS switch also preserves the running installation. These records cannot
 grant attempts. They match the installation timestamp and count exactly.
@@ -55,8 +56,14 @@ slot or a slot with a confirmed local overlay. The first slot in the order
 also proves selection when the activation save was interrupted. Native GRUB
 uses the presence of RAUC activation, not the RK3588 order or receipts.
 
-The OS gate uses the same rules for A and B. Passing it does not bypass
-kernel, health or source identity checks.
+`os_install_decision` in `ceralive-kernel-state-lib.sh` is shared by activation,
+health, mirroring and staging. A completed installation waits until its
+selection is proven. A slot still next to boot is protected even if already
+selected. RAUC's `pending` means an incomplete write, not an installation
+waiting to start: the installation fields still describe the previous image.
+A named marker authorizes selection, not a grant of more attempts. The gate
+uses the same rules for A and B. Passing it does not bypass kernel, health,
+RAUC idle or source identity checks.
 
 | Inactive slot history | Mirror and kernel stage |
 |---|---|
@@ -73,6 +80,10 @@ kernel, health or source identity checks.
 | Clock steps backward or forward across two kernel switches | Local activation does not create a waiting OS install. |
 | Same version reinstalled across either clock step | A different install time or count needs a new selection. |
 | Clock steps backward or forward around interrupted OS selection | Use the order and exact identity, even without an activation timestamp. |
+| Direct reinstall interrupted at unlist, before saving status | The previous selected identity still matches. Allow replacement. An earlier unselected install is still protected. |
+| Direct reinstall interrupted after saving `pending` | Do not select partial content. Once idle, allow the healthy source to replace it. |
+| Reinstall after an exhausted trial, including interrupted selection or a clock change | Health saves the spent identity. Neither a reboot nor unlisting renews it or blocks a later writer. |
+| Kernel selection interrupted, then a cut while rolling back, with or without a prior partial OS install | Record `activated` before unlisting the exhausted target. The remaining marker cannot rearm it. Both writers can continue after recovery. |
 
 The factory tests start with factory A and one RAUC installation on B.
 Kernel staging still requires a known base identity on the running slot.
@@ -345,3 +356,12 @@ damage or every possible sequence of commands.
 The slot-sync and post-install
 tests cover overlay replacement and retirement. These host tests do not replace
 the two-board kernel drill or privileged loop/chroot acceptance.
+
+`tests/lib/update-histories.py` explores legal command prefixes through depth
+five using the directory-backed RAUC fixture and real selector, health,
+activation, mirror and kernel scripts. It branches at recorded flushes,
+including the interval between unlisting and status publication. Clock steps
+change fixture times, not the host clock. Each equivalent prefix carries a
+count; each writer starts from its own copy of the saved state. Counts are
+weighted histories, not separate boots. The search is bounded, not a claim
+about all longer histories, controller failures or physical power cuts.
