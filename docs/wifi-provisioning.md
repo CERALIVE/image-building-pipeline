@@ -159,7 +159,11 @@ request:
    only the file path. NetworkManager keeps profiles from that directory in
    memory, as it does for `nmcli ... save no`. It deletes the file with the
    profile and moves the profile to `/etc` when the worker saves the join.
-   The password never reaches the worker or any other file.
+   The worker receives only the UUID pair.
+   Until systemd accepts the join, the handler removes both file paths on
+   exit, including SIGTERM and SIGINT, even if NetworkManager refuses deletion.
+   If the handler cannot run its cleanup, the next setup start removes stale
+   `.portal.*` files and unlisted keyfiles marked with the portal's UUID comment.
    The handler discards both
    output streams from `nmcli` so the HTTP status line comes first and raw
    diagnostics stay out of the journal. `nmcli` exits 0 even when
@@ -195,13 +199,16 @@ The portal and worker log the operation and outcome without network names,
 profile names, connection UUIDs or passwords. Both disable shell tracing before
 handling credentials and keep trace settings out of child processes.
 They discard raw `nmcli` output from profile
-changes and activation because it can repeat those values. The SSID and password
-are never arguments of `nmcli` or any other program, so other local processes
-cannot read them from the process list. The setup hotspot's own name and
+changes and activation because it can repeat those values. The first-boot
+setup page keeps the submitted network name and password out of process
+arguments. Normal Wi-Fi joins in CeraUI v2026.12.2 still pass them to `nmcli`
+as arguments visible in the process list. The setup hotspot's own name and
 passphrase are still `nmcli` arguments. Both are public: the name is broadcast
 and the passphrase is documented in [First boot](FIRST-BOOT.md).
-The offline suite checks the arguments of every stubbed command and the keyfile
-mode. It does not cover the whole journal, and no board has loaded the keyfile yet.
+For the plain submission and seven join outcomes, the offline suite checks
+each stub called by the page for submitted values in its arguments. It also
+checks the keyfile mode and the credentials at load time. It does not cover
+the whole journal, and no board has loaded the keyfile yet.
 
 The captive form still supports open and WPA2 networks only. A preserved WPA3
 network is not repaired by submitting its credentials through this form.
