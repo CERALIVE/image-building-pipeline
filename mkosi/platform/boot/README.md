@@ -115,6 +115,16 @@ block-cache read-back are unproven until a board run.
   A missing hint or one that no longer matches the protected record gives the
   normal order. Do not delete it during a boot: Linux cannot tell from cached
   bytes alone which copy reached the card.
+- **Confirmation after a failed spare write.** On the first attempt, confirmation
+  can still succeed by writing the other copy. Before that write, Linux keeps
+  the old record in the hint and adds the possible new record. Both name the
+  same spare to repair first. This covers a lost second write and a process
+  stopping just after the second flush. It does not protect against power loss
+  tearing the second copy while the first is already torn.
+- **A read-only hint stops the write.** Linux checks that it can open a matching
+  hint for writing without erasing it before touching either copy. This does not
+  reserve space or catch `/run` becoming unwritable after the check. If the hint
+  update fails after the spare was flushed, a selection can still take effect.
 - **A removal that reaches only one copy** returns an error but leaves the slot
   unlisted, so there is no fallback until the next successful mirror.
 - **A skipped number.** If one copy cannot be read, the next write raises the generation by
@@ -416,7 +426,11 @@ boot, and the next update is not blocked. What it covers:
   first the spare, then either a restore on the spare or the copy in use. If the second
   copy never flushes, the test also checks that a cut leaving it torn preserves the trial.
   Eight more cuts cover both writes of a cancel and a retry in both copy orders
-  before restart. Another case fails repair again before confirmation.
+  before restart. Another case fails repair again before confirmation. Twelve
+  cuts cover both writes of a confirmation retry in both copy orders after a
+  failed spare flush: the second write was lost, completed, or the process
+  stopped just after the flush. Two cases check that selection leaves both
+  copies and a matching read-only hint unchanged.
 
 These cases do not cover arbitrary sequences of faults. `update-histories.py`
 runs the real update scripts through up to five commands and checks the same invariants at

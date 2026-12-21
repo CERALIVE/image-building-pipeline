@@ -352,6 +352,10 @@ alone because it may be the only good copy. The old slot keeps its attempts and 
 If the seven-day `ceralive-rauc-arm@now` activation fails after the spare flushes,
 retries report `RAUC primary/booted rootfs mismatch` until the next restart, when the trial begins.
 
+A matching read-only [write-order hint](../mkosi/platform/boot/README.md#writes-and-corruption-safety)
+stops activation before either copy changes. If `/run` becomes unwritable after
+that check, the spare may already hold the new selection when activation reports an error.
+
 The boot record is stored twice. One copy that is missing, damaged, older or cut
 short does not stop boot, and the next write repairs it. A copy that cannot be
 written blocks updates, but the device keeps starting and a healthy slot can still
