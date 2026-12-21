@@ -272,10 +272,11 @@ store_state() {
     read_copy "${STATE_FILE}.${STATE_COPY}" ||
       die "${STATE_FILE}.${STATE_COPY} is damaged; the failed selection can take effect at the next start"
     use_fields "${STATE_LOADED}"; BOOT_GENERATION="${n}"
-    if ! write_copy "${STATE_FILE}.${spare}" && read_copy "${STATE_FILE}.${spare}"; then
-      copy_fields now
+    if ! write_copy "${STATE_FILE}.${spare}"; then
+      # Read both copies again, as the next start will, and say if the old record is not it.
+      now="$(load_state 2>/dev/null && copy_fields now && printf '%s' "${now}")" || now=""
       [[ "${now#*|}" == "${STATE_LOADED#*|}" ]] ||
-        die "${STATE_FILE}.${spare} still holds the failed selection; it can take effect at the next start"
+        die "the old record did not come back; the failed selection can take effect at the next start"
     fi
   fi
   die "cannot persist boot state: ${good} of 2 copies of ${STATE_FILE} written"

@@ -18,7 +18,8 @@ and every cut of every selector write from there. Damaged bytes: 20 kinds on one
 record. Failed selector writes: 30 records.
 Linux tool: all six commands and every flush, on those records whose counters are 0, 1
 or 3; then three records with a bad copy, and three with a write that does not hold;
-then one selection with every combination of faults on its three record writes.
+then one selection with each fault scheduled on any of its three possible writes, alone or
+two together (37 distinct write sequences, never three faults).
 Not covered: two faults at once in other records or commands, and anything the simulator cannot
 show (U-Boot's shell, its FAT driver, the card).
 """
@@ -357,9 +358,12 @@ def check_tool_faults(work, pair, faults, verb, slot):
 
 
 def check_undo(work, sequence):
-    """A selection whose Nth record write fails, is lost or is torn: (N, fault) pairs. The
-    undo of a failed selection must never leave both copies bad. With one fault, the new
-    slot starts only if that fault damaged the copy in use."""
+    """A selection with a fault scheduled for its Nth record write: (N, fault) pairs, where
+    the fault fails, is lost, is torn or is never flushed. A schedule may name writes that
+    never run. The undo of a failed selection must never leave both copies bad. With one
+    fault, the new slot starts only if that fault damaged the copy in use. Whenever the new
+    selection is what a reader now finds, the error must say that it can take effect.
+    Returns the (N, fault) of every write that ran."""
     pair = (encode(Record(10, "A", (3, 0), (1, 0))),) * 2
     use, r = read(pair)
     new, faults, after, calls = change(r, "primary", "B", False), dict(sequence), list(pair), [0]
@@ -382,12 +386,15 @@ def check_undo(work, sequence):
         where = f"faults {sequence}: rc={run.returncode} {run.stderr}"
         assert (run.returncode == 0) == success, where
         assert load(base / "fat") == tuple(after), f"{where} left {list(map(decode_or_none, load(base / 'fat')))}"
+    ran = tuple((n, faults.get(n)) for n in range(1, calls[0] + 1))
+    hit = [step for step in ran if step[1]]
     state = read(tuple(after))
     assert state, f"{where}: no good copy left"
-    if len(sequence) == 1 and not success and not (sequence[0] == (2, "torn")):
+    if len(hit) == 1 and hit[0] != (2, "torn"):
         assert state[1][1:] == r[1:], where
     if state[1][1:] == new[1:] and not success:
         assert "can take effect at the next start" in run.stderr, where
+    return ran
 
 
 def check_tool(work, pair, verb, slot):
@@ -449,6 +456,10 @@ esac
 exec /usr/bin/dd "$@"
 """
 SHIM = """#!/bin/bash
+# With FAULT_SEQ, a never-flushed fault belongs to the record write in progress.
+if [[ -n ${FAULT_SEQ:-} ]]; then
+  for item in $FAULT_SEQ; do [[ $item != "$(cat "$FLUSH_LOG.calls"):noflush" ]] || exit 1; done
+fi
 case "$*" in
   *boot_state.1) [[ ${FAULT_1:-} != noflush ]] || exit 1 ;;
   *boot_state.2) [[ ${FAULT_2:-} != noflush ]] || exit 1 ;;
@@ -501,7 +512,7 @@ def main():
 
     # Linux: a selection with a fault on any of its three possible writes, one or more.
     undo = [tuple((n, f) for n, f in zip((1, 2, 3), kinds) if f)
-            for kinds in product((None, "fail", "lost", "torn"), repeat=3) if any(kinds)]
+            for kinds in product((None, *LINUX_FAULTS), repeat=3) if any(kinds)]
 
     with tempfile.TemporaryDirectory() as folder:
         work = Path(folder)
@@ -516,11 +527,16 @@ def main():
             jobs += [pool.submit(check_selector, selector, *case) for case in faulty]
             jobs += [pool.submit(check_tool, work, *case) for case in equal + shaped]
             jobs += [pool.submit(check_tool_faults, work, *case) for case in stuck]
-            jobs += [pool.submit(check_undo, work, sequence) for sequence in undo]
+            undo_jobs = [pool.submit(check_undo, work, sequence) for sequence in undo]
+            jobs += undo_jobs
             failures = [str(job.exception()) for job in jobs if job.exception()]
+            ran = {job.result() for job in undo_jobs if not job.exception()}
         selector.close()
+    most = max((sum(1 for _, fault in steps if fault) for steps in ran), default=0)
     print(f"boot record: selector {len(pairs)} copies, {len(broken_pairs)} damaged, {len(faulty)} write faults; "
-          f"tool {len(equal)} commands, {len(shaped)} with one bad copy, {len(stuck)} write faults, {len(undo)} fault sequences of a selection; {len(failures)} failed")
+          f"tool {len(equal)} commands, {len(shaped)} with one bad copy, {len(stuck)} write faults, "
+          f"{len(undo)} fault schedules of a selection ({len(ran)} distinct, at most {most} faults); "
+          f"{len(failures)} failed")
     for failure in failures[:5]:
         print("FAIL", failure)
     return bool(failures)

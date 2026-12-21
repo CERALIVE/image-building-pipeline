@@ -98,10 +98,11 @@ block-cache read-back are unproven until a board run.
   missing copy or corrects the length of one that was cut short.
 - **A failed selection starts nothing new, within one fault.** If a selection cannot reach
   both copies, the old record is put back above the new one before the command returns its
-  error. Two exceptions, both reported in the error: if the failed write damaged the copy in
-  use, the spare is the last good copy, so it is not rewritten and keeps the selection; and if
-  the restoring write fails too (a second fault), the selection still stands. Either way at
-  least one copy stays good. A removal that reached only one copy also returns an error, but
+  error. Two exceptions: if the failed write damaged the copy in use, the spare is the last
+  good copy, so it is not rewritten and keeps the selection; and if the restoring write fails
+  too (a second fault), the selection can stand. In both cases the tool reads the copies
+  again and, whenever the old record is not what the next start will find, says that the
+  selection can take effect. At least one copy stays good. A removal that reached only one copy also returns an error, but
   it stays: the slot may be half written, and listing it again would be worse.
 - **A skipped number.** If one copy cannot be read, the next write raises the generation by
   two, so a copy that comes back later cannot tie with it.
@@ -384,8 +385,10 @@ boot, and the next update is not blocked. What it covers:
   failing, lost or torn: 30 records.
 - **The Linux tool:** all six commands on every such record whose counters are 0, 1 or 3,
   including every flush. Three records with a bad copy, and three with a write that fails, is
-  lost, is torn or is never flushed. One selection with every combination of failed, lost and
-  torn writes on its three record writes, including two and three faults.
+  lost, is torn or is never flushed. One selection with each of those faults scheduled on any
+  of its three possible writes, alone or two together: 124 schedules that run 37 distinct
+  write sequences. No sequence has three faults: a fault ends the selection, and only the
+  write that restores the old record can follow it.
 
 Two faults at once are covered only in that selection, not for other records or commands. `update-histories.py`
 runs the real update scripts through up to five commands and checks the same invariants at
