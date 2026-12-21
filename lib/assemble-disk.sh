@@ -39,7 +39,7 @@
 # factory A/B image must never mark an empty fallback slot good.
 #
 # The boot-partition populate is FAMILY-GATED (custom-uboot/RK3588 only): it stages
-# boot.scr (mkimage-compiled from boot.scr.cmd), cera_board.env, the boot_state.txt
+# boot.scr (mkimage-compiled from boot.scr.cmd), cera_board.env, the boot_state.1/.2
 # A/B seed and recovery.scr via `install-boot.sh boot-partition`, then
 # mcopies them into the FAT image. mkimage (u-boot-tools) is a HOST prerequisite at
 # assembly time; x86 (efi) skips this — it boots from the EFI System Partition.
@@ -101,7 +101,7 @@ SOURCE_DATE_EPOCH="$(resolve_source_date_epoch "${PIPELINE_DIR}")"
 export SOURCE_DATE_EPOCH
 # RK3588 raw-gap bootloader writer (family-gated; only the custom-uboot path).
 WRITE_BOOTLOADER_SH="${WRITE_BOOTLOADER_SH:-${HERE}/write-bootloader.sh}"
-# Boot-partition artifact installer (boot.scr/recovery.scr/cera_board.env/boot_state.txt),
+# Boot-partition artifact installer (boot.scr/recovery.scr/cera_board.env/boot_state.1+2),
 # same family gate. Lives in the platform/boot layer because it renders board
 # specifics from the manifest env and needs mkimage (u-boot-tools) at assembly time.
 INSTALL_BOOT_SH="${INSTALL_BOOT_SH:-${PIPELINE_DIR}/mkosi/platform/boot/install-boot.sh}"

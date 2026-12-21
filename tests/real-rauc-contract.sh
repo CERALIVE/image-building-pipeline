@@ -221,7 +221,7 @@ start_service_auto() {
 }
 
 state() {
-  sudo -n env CERALIVE_BOOT_STATE_FILE="${WORK}/boot_state.txt" \
+  sudo -n env CERALIVE_BOOT_STATE_FILE="${WORK}/boot_state" \
     CERALIVE_BOOT_STATE_BIN="${WORK}/ceralive-boot-state.sh" \
     CERALIVE_BOOT_STATE_CORE="${WORK}/boot-state-core.sh" CERALIVE_BOOT_ATTEMPTS=3 \
     bash "${WORK}/ceralive-boot-state.sh" "$@"
@@ -269,7 +269,7 @@ cat >"${WORK}/backend.sh" <<'EOF'
 set -euo pipefail
 work="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 printf '%s\n' "$*" >>"${work}/backend.calls"
-CERALIVE_BOOT_STATE_FILE="${work}/boot_state.txt" CERALIVE_BOOT_STATE_BIN="${work}/ceralive-boot-state.sh" \
+CERALIVE_BOOT_STATE_FILE="${work}/boot_state" CERALIVE_BOOT_STATE_BIN="${work}/ceralive-boot-state.sh" \
   CERALIVE_BOOT_STATE_CORE="${work}/boot-state-core.sh" \
   CERALIVE_BOOT_DIR="${work}/fat" CERALIVE_BOOT_SCRIPT_ABI="${work}/boot-script-abi.sh" \
   CERALIVE_KERNEL_CMDLINE_FILE="${work}/cmdline" CERALIVE_BOOT_ATTEMPTS=3 \
@@ -317,21 +317,21 @@ grep -Fq 'Configuring boot attempts is valid for uboot or barebox only (not for 
   "${WORK}/invalid-config.log"
 printf 'INVALID_CONFIG_CONTROL=PASS boot-attempts-rejected-for-custom\n'
 
-CERALIVE_BOOT_STATE_FILE="${WORK}/boot_state.txt" CERALIVE_BOOT_STATE_CORE="${WORK}/boot-state-core.sh" \
+CERALIVE_BOOT_STATE_FILE="${WORK}/boot_state" CERALIVE_BOOT_STATE_CORE="${WORK}/boot-state-core.sh" \
   CERALIVE_BOOT_ATTEMPTS=3 bash "${WORK}/ceralive-boot-state.sh" init
 COMPATIBLE_STRING=ceralive-rock-5b-plus BUNDLE_VERSION=runtime-contract BUNDLE_OUT_DIR="${WORK}/bundle" \
   BUNDLE_TS=probe CERALIVE_RAUC_PKI_DIR="${WORK}/pki" \
   bash "${PIPELINE_DIR}/lib/build-bundle.sh" rock-5b-plus "${WORK}/update-tree" >"${WORK}/bundle-build.log" 2>&1
 
-# Sign a pre-v2 bundle with the same rootfs payload and board compatible, but
-# with the pre-v2 manifest (no RK hook or generation metadata).
+# Sign a pre-v3 bundle with the same rootfs payload and board compatible, but
+# with the pre-v3 manifest (no RK hook or generation metadata).
 (
   export CERALIVE_RAUC_PKI_DIR="${WORK}/pki"
   # shellcheck source=../lib/build-bundle.sh
   source "${PIPELINE_DIR}/lib/build-bundle.sh"
   rauc --keyring="${RAUC_ROOT_CA}" extract "${BUNDLE}" "${WORK}/legacy-content"
-  rm -- "${WORK}/legacy-content/"{install-check.sh,layout-check,boot-script-abi.sh,ceralive-boot-state.sh,boot-state-core.sh}
-  write_manifest "${WORK}/legacy-content/manifest.raucm" ceralive-rock-5b-plus runtime-contract-pre-v2
+  rm -- "${WORK}/legacy-content/"{install-check.sh,layout-check,boot-partlabel,boot-script-abi.sh,ceralive-boot-state.sh,boot-state-core.sh}
+  write_manifest "${WORK}/legacy-content/manifest.raucm" ceralive-rock-5b-plus runtime-contract-pre-v3
   bundle_with_rauc "${WORK}/legacy-content" "${LEGACY_BUNDLE}"
 ) >"${WORK}/legacy-bundle.log" 2>&1
 
@@ -339,7 +339,7 @@ COMPATIBLE_STRING=ceralive-rock-5b-plus BUNDLE_VERSION=runtime-contract BUNDLE_O
 # files and both views of the selector must be unchanged, and no boot-backend
 # mutation may have been attempted. The positive install below is the control.
 admission_snapshot() {
-  sudo -n sha256sum "${WORK}/"{slot-a.ext4,slot-b.ext4,boot_state.txt,fat/boot_state.txt,fat/boot.scr} &&
+  sudo -n sha256sum "${WORK}/"{slot-a.ext4,slot-b.ext4,boot_state.1,boot_state.2,fat/boot_state.1,fat/boot_state.2,fat/boot.scr} &&
     sudo -n sh -c 'cd "$1" && find . -type f -print0 | sort -z | xargs -0r sha256sum' _ "${WORK}/data/rauc"
 }
 expect_admission_refusal() {
@@ -356,7 +356,8 @@ expect_admission_refusal() {
   # A configured handler emits the exact reason to the service's status log;
   # RAUC promotes only the process failure to LastError. A bundle hook instead
   # propagates its final stderr line into LastError.
-  [[ "${name}" != v2-to-legacy ]] || cli_reason='Pre-install handler error:'
+  # A v3 root asks the bundle hook from its handler, so its refusals end there.
+  [[ "${name}" == legacy-to-v3 ]] || cli_reason='Pre-install handler error:'
   grep -Fq "${cli_reason}" "${client_log}"
   last_error="$(busctl --system --auto-start=no get-property de.pengutronix.rauc / de.pengutronix.rauc.Installer LastError)"
   [[ "${last_error}" == *"${cli_reason}"* ]]
@@ -374,32 +375,52 @@ expect_admission_refusal() {
   printf 'ADMISSION_REFUSAL=PASS %s %s slots/status/record unchanged\n' "${name}" "${reason}"
 }
 
-cp "${WORK}/fat/boot_state.txt" "${WORK}/fat-v2-record"
-cp "${WORK}/fat/boot.scr" "${WORK}/fat-v2-selector"
-cp "${WORK}/boot_state.txt" "${WORK}/backend-v2-record"
-legacy_conf="${WORK}/system-pre-v2.conf"
+record_copy() { sudo -n cp "$1.1" "$2.1" && sudo -n cp "$1.2" "$2.2"; }
+record_copy "${WORK}/fat/boot_state" "${WORK}/fat-v3-record"
+cp "${WORK}/fat/boot.scr" "${WORK}/fat-v3-selector"
+record_copy "${WORK}/boot_state" "${WORK}/backend-v3-record"
+legacy_conf="${WORK}/system-pre-v3.conf"
 sed '/^pre-install=/d' "${CONF}" >"${legacy_conf}"
 # The CI service uses the modern custom backend for status; only the admission
 # hook's synthetic boot FAT holds the legacy selector and record in this leg.
 printf 'echo legacy selector\n' >"${WORK}/legacy-selector.cmd"
 mkimage -A arm64 -O linux -T script -C none -n 'Legacy admission fixture' \
   -d "${WORK}/legacy-selector.cmd" "${WORK}/fat/boot.scr" >/dev/null
-printf 'BOOT_ORDER=A B\nBOOT_A_LEFT=3\nBOOT_B_LEFT=3\n' >"${WORK}/fat/boot_state.txt"
+printf 'BOOT_ORDER=A B\nBOOT_A_LEFT=3\nBOOT_B_LEFT=3\n' | tee "${WORK}/fat/boot_state.1" >"${WORK}/fat/boot_state.2"
 CONF="${legacy_conf}"
-expect_admission_refusal legacy-to-v2 "${BUNDLE}" is13_boot_selector_requires_reflash
-cp "${WORK}/fat-v2-selector" "${WORK}/fat/boot.scr"
-cp "${WORK}/fat-v2-record" "${WORK}/fat/boot_state.txt"
+expect_admission_refusal legacy-to-v3 "${BUNDLE}" is13_boot_selector_requires_reflash
+cp "${WORK}/fat-v3-selector" "${WORK}/fat/boot.scr"
+record_copy "${WORK}/fat-v3-record" "${WORK}/fat/boot_state"
 CONF="${WORK}/system.conf"
-expect_admission_refusal v2-to-legacy "${LEGACY_BUNDLE}" is13_bundle_generation_refused
+expect_admission_refusal v3-to-legacy "${LEGACY_BUNDLE}" is13_bundle_generation_refused
 
 # The mount inventory and the service say A, but the selector lists only B.
 state set-primary B >/dev/null
+state set-state B good >/dev/null
 state set-state A bad >/dev/null
 [[ "$(state get-order)" == B ]]
-sudo -n cp "${WORK}/boot_state.txt" "${WORK}/fat/boot_state.txt"
+record_copy "${WORK}/boot_state" "${WORK}/fat/boot_state"
 expect_admission_refusal booted-a-unlisted "${BUNDLE}" is13_booted_slot_not_admitted
-sudo -n cp "${WORK}/backend-v2-record" "${WORK}/boot_state.txt"
-cp "${WORK}/fat-v2-record" "${WORK}/fat/boot_state.txt"
+record_copy "${WORK}/backend-v3-record" "${WORK}/boot_state"
+record_copy "${WORK}/fat-v3-record" "${WORK}/fat/boot_state"
+
+# With one copy of the record unwritable the slot cannot be removed from both, so
+# RAUC must stop before it writes the slot. The device keeps both slots.
+sudo -n rm "${WORK}/boot_state.2"
+sudo -n mkdir "${WORK}/boot_state.2"
+b_before="$(sudo -n sha256sum "${WORK}/slot-b.ext4")"
+: >"${WORK}/backend.calls"
+start_service "${WORK}/service-one-copy.log"
+one_copy_rc=0
+timeout 60 rauc -c "${CONF}" install "${BUNDLE}" >"${WORK}/client-one-copy.log" 2>&1 || one_copy_rc=$?
+stop_service
+release_harness_mounts
+[[ "${one_copy_rc}" == 1 && "$(sudo -n sha256sum "${WORK}/slot-b.ext4")" == "${b_before}" ]]
+grep -Fxq 'set-state B bad' "${WORK}/backend.calls"
+[[ "$(state get-order)" == 'A B' ]]
+printf 'ONE_COPY_REFUSAL=PASS mark-bad-failed slot-b-unchanged both-slots-listed\n'
+sudo -n rmdir "${WORK}/boot_state.2"
+record_copy "${WORK}/backend-v3-record" "${WORK}/boot_state"
 
 printf 'RAUC_VERSION=%s\n' "$(rauc --version)"
 a_before="$(sha256sum "${WORK}/slot-a.ext4" | cut -d' ' -f1)"

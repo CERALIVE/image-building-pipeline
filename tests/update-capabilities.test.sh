@@ -144,7 +144,7 @@ export CERALIVE_KERNEL_STAGE_PIN_FILE="$WORK/missing-pins"
 check emit
 if capability_has_kernel; then bad 'missing pins enabled staging'; else ok 'missing pins stay OFF'; fi
 
-# kernel-stage-recover: the v2 stager's --recover contract over the version-2 record.
+# kernel-stage-recover: the v2 stager's --recover contract over the version-3 record.
 # A CeraUI that does not know the token refuses the whole file, so it also needs its
 # own minimum, and no released CeraUI knows it yet: unset means OFF.
 export CERALIVE_KERNEL_STAGE_PIN_FILE="$ROOT/manifests/first-party-deb-versions.txt" FIXTURE_ARCH=arm64
@@ -167,7 +167,7 @@ check emit
 check capability_has_recover
 for script in "$adapter" "$stager"; do
   cp "$script" "$WORK/original"
-  sed -i 's/_VERSION=2$/_VERSION=1/' "$script"
+  sed -i -E 's/_VERSION=[0-9]+$/_VERSION=1/' "$script"
   check emit
   check capability_has_kernel
   if capability_has_recover; then bad "changed $script advertised recovery"; else ok "changed $script disables recovery"; fi

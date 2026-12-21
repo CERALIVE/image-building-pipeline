@@ -5,7 +5,7 @@ stage_fixture_init() {
   mkdir -p "${FIXTURE}/bin"
   local tool
   for tool in rauc busctl systemctl id mount umount findmnt e2fsck stat chroot \
-    boot-staging boot-verify dumpe2fs rsync sync cp mv nmcli ip ceralive-boot-state; do
+    boot-staging boot-verify dumpe2fs rsync sync cp dd mv nmcli ip ceralive-boot-state; do
     ln -s "${REPO}/tests/fixtures/kernel-stage-tool.sh" "${FIXTURE}/bin/${tool}"
   done
   export PATH="${FIXTURE}/bin:${PATH}"
@@ -39,11 +39,11 @@ stage_fixture_init() {
   export CERALIVE_KERNEL_BOOT_VERIFY="${FIXTURE}/bin/boot-verify"
   export CERALIVE_PRUNE_PATHS_LIST="${FIXTURE}/absent-prune"
   export RAUC_BIN="${FIXTURE}/bin/rauc" SYSTEMCTL_BIN="${FIXTURE}/bin/systemctl"
-  # Eligibility is the real version-2 record on a stand-in FAT /boot, written by the
+  # Eligibility is the real version-3 record on a stand-in FAT /boot, written by the
   # real adapter that RAUC's custom backend delegates to; the wrapper only injects faults.
   export BOOT_STATE_BIN="${FIXTURE}/bin/ceralive-boot-state" CERALIVE_BOOT_DIR="${FIXTURE}/boot"
   export CERALIVE_BOOT_SCRIPT_ABI="${REPO}/mkosi/platform/boot/boot-script-abi.sh"
-  export CERALIVE_BOOT_STATE_FILE="${FIXTURE}/boot/boot_state.txt"
+  export CERALIVE_BOOT_STATE_FILE="${FIXTURE}/boot/boot_state"
   export REAL_BOOT_STATE="${REPO}/mkosi/platform/boot/ceralive-boot-state.sh"
   export CERALIVE_BUSCTL="${FIXTURE}/bin/busctl"
   export CHROOT_BIN="${FIXTURE}/bin/chroot"
@@ -67,7 +67,7 @@ stage_fixture_init() {
   mkdir -p "${FIXTURE}/package/DEBIAN" "${FIXTURE}/package/boot"
   chmod 0755 "${FIXTURE}/package/DEBIAN" || return 1
   mkimage -A arm64 -O linux -T script -C none -n 'Kernel-stage fixture' \
-    -d "${REPO}/mkosi/platform/boot/boot.scr.cmd" "${FIXTURE}/boot-v2.scr" >/dev/null || return 1
+    -d "${REPO}/mkosi/platform/boot/boot.scr.cmd" "${FIXTURE}/boot-v3.scr" >/dev/null || return 1
   sed '/^setenv cera_state_version /d' "${REPO}/mkosi/platform/boot/boot.scr.cmd" >"${FIXTURE}/boot-legacy.cmd"
   mkimage -A arm64 -O linux -T script -C none -n 'Legacy kernel-stage fixture' \
     -d "${FIXTURE}/boot-legacy.cmd" "${FIXTURE}/boot-legacy.scr" >/dev/null || return 1
@@ -106,7 +106,7 @@ stage_fixture_reset() {
   printf '{"base_bundle_identity":{"slot":"rootfs.1","bundleHash":"%s","checksum":"%s","installedAt":"2026-09-01T00:00:00Z","installedCount":2},"kernel":{"package":"linux-image-7.2.0-ceralive-rk3588","version":"7.2.0-ceralive1","deb_sha256":"%s"},"attempt":"99999999-9999-4999-8999-999999999999","status":"confirmed","reason":null}\n' \
     "$(printf 'c%.0s' {1..64})" "$(printf 'd%.0s' {1..64})" "$(printf 'f%.0s' {1..64})" >"${FIXTURE}/state/slot-overlay-B.json"
   mkdir -p "${FIXTURE}/boot"
-  cp "${FIXTURE}/boot-v2.scr" "${FIXTURE}/boot/boot.scr"
+  cp "${FIXTURE}/boot-v3.scr" "${FIXTURE}/boot/boot.scr"
   printf 'console=ttyS2,1500000\nfdtfile=rk3588-test.dtb\n' >"${FIXTURE}/boot/cera_board.env"
   real_selector init >/dev/null
   printf 'original booted dpkg status\n' >"${CERALIVE_DPKG_STATUS_FILE}"
@@ -146,8 +146,9 @@ stage_args() {
 # Exercise the same A/B contract in the other direction without changing labels.
 stage_fixture_boot_b() {
   local updated
-  # The RAUC primary below must agree with the selector used by both writers.
-  real_selector set-primary B || return 1
+  # The RAUC primary below must agree with the selector used by both writers. The
+  # health check that writes the receipt below confirms the running slot first.
+  real_selector set-primary B && real_selector set-state B good || return 1
   updated="$(jq -c '.booted="B" | .boot_primary="rootfs.1" |
     .slots[0]["rootfs.0"].state="inactive" | .slots[1]["rootfs.1"].state="booted"' "${FIXTURE}/rauc.json")"
   printf '%s\n' "${updated}" >"${FIXTURE}/rauc.json"

@@ -12,8 +12,8 @@
 # ---------------------------------------------------------------------------
 # populate_boot_partition <bootp_img> <adapter> <board_id> <single_slot>
 # FAMILY GATE for filling the vfat boot partition with the U-Boot A/B selector
-# artifacts: boot.scr (compiled by mkimage), cera_board.env, the boot_state.txt A/B
-# seed, and recovery.scr. Only the custom-uboot adapter (RK3588) boots via
+# artifacts: boot.scr (compiled by mkimage), cera_board.env, the boot_state.1/.2
+# A/B seed, and recovery.scr. Only the custom-uboot adapter (RK3588) boots via
 # boot.scr; x86 (efi) populates its EFI System Partition elsewhere and is skipped.
 # install-boot.sh renders every board specific from the manifest-resolved env —
 # DTB_NAME/SERIAL_CONSOLE/COMPATIBLE_STRING are EXPLICITLY forwarded from this
@@ -28,7 +28,7 @@
 populate_boot_partition() {
   local bootp="$1" adapter="$2" board_id="$3" single_slot="$4"
   if [[ "${adapter}" != "custom" ]]; then
-    log_info "bootloader_adapter=${adapter:-<unset>} → SKIP boot-partition populate (only custom-uboot/RK3588 ships boot.scr/recovery.scr/cera_board.env/boot_state.txt)"
+    log_info "bootloader_adapter=${adapter:-<unset>} → SKIP boot-partition populate (only custom-uboot/RK3588 ships boot.scr/recovery.scr/cera_board.env/boot_state.1+2)"
     return 0
   fi
   [[ -n "${board_id}" ]] || die "bootloader_adapter=custom requires --board (or BOARD_ID) to render the boot partition"
@@ -39,7 +39,7 @@ populate_boot_partition() {
   require_cmd mcopy    # mtools — fill the FAT offline, no loop mount / no root
   require_cmd mkimage  # u-boot-tools — install-boot.sh compiles boot.scr; the device needs it
 
-  log_info "populating boot partition (boot.scr + recovery.scr + cera_board.env + boot_state.txt, board=${board_id}, single_slot=${single_slot})"
+  log_info "populating boot partition (boot.scr + recovery.scr + cera_board.env + boot_state.1/.2, board=${board_id}, single_slot=${single_slot})"
   local staging; staging="$(mktemp -d)"
   register_scratch "${staging}"
   SINGLE_SLOT_FALLBACK="${single_slot}" BOARD_ID="${board_id}" \

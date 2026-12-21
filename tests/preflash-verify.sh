@@ -11,11 +11,11 @@
 #   2. Gap idblock    — Rockchip "RKNS" at sector 64.
 #   3. Gap FIT        — parseable U-Boot FIT at sector 16384 whose embedded or
 #                       external payload extents are bounded and SHA-256-valid.
-#   4. Boot partition — source-matched v2 boot.scr, board metadata, boot_state.txt and
+#   4. Boot partition — source-matched v3 boot.scr, board metadata, both boot_state copies and
 #                       recovery.scr are all present on the FAT boot
 #                       partition (offset GAP_MB * 1 MiB).
-#   5. Boot state     — boot_state.txt decodes, with the shipped reader, as a
-#                       version-2 record with BOOT_ORDER=A B and a positive
+#   5. Boot state     — both boot_state copies decode, with the shipped reader,
+#                       as version-3 records with BOOT_ORDER=A B and a positive
 #                       attempt budget for both populated factory slots.
 #   6. RAUC bundle    — rauc info verifies to the root, verity/adaptive full slot, compatible matches
 #                       is ceralive-<board>. The dev/prod leaf carries
@@ -468,12 +468,12 @@ check_second_stage_fit() {
 # ---------------------------------------------------------------------------
 check_boot_partition() {
   local img="$1" boot_off="$2"
-  require_tool mdir || { fail "Boot partition: boot.scr + cera_board.env + boot_state.txt + recovery.scr"; return; }
+  require_tool mdir || { fail "Boot partition: boot.scr + cera_board.env + boot_state.1/.2 + recovery.scr"; return; }
   require_tool mtype || { fail "Boot partition: staged selector and board metadata"; return; }
   require_tool mcopy || { fail "Boot partition: staged selector and board metadata"; return; }
   require_tool mkimage || { fail "Boot partition: staged selector and board metadata"; return; }
   local f missing="" tmp script recovery board_env selector_valid=1 valid=1
-  for f in boot.scr cera_board.env boot_state.txt recovery.scr; do
+  for f in boot.scr cera_board.env boot_state.1 boot_state.2 recovery.scr; do
     mdir -i "${img}@@${boot_off}" "::/${f}" >/dev/null 2>&1 || missing="${missing} ${f}"
   done
   tmp="$(mktemp -d)"
@@ -484,7 +484,7 @@ check_boot_partition() {
   local boot_source="${PIPELINE_DIR}/mkosi/platform/boot"
   if ! bash "${boot_source}/boot-script-abi.sh" "${script}"; then
     selector_valid=0
-    info "boot.scr is not a verified v2 selector"
+    info "boot.scr is not a verified v3 selector"
   # Skip the 64-byte uImage header and 8-byte script length table. Production
   # labels were checked by the GPT gate, so no bench relabeling is expected here.
   elif ! cmp -s -i 72:0 "${script}" "${boot_source}/boot.scr.cmd"; then
@@ -501,32 +501,35 @@ check_boot_partition() {
   grep -qx "fdtfile=${BOARD_IDENTITY_DTB}" <<<"${board_env}" || valid=0
   rm -rf "${tmp}"
   if [[ -z "${missing}" ]] && (( selector_valid == 1 && valid == 1 )); then
-    pass "Boot partition: source-approved v2 selector + ${BOARD_IDENTITY_BOARD} board metadata + recovery files"
+    pass "Boot partition: source-approved v3 selector + ${BOARD_IDENTITY_BOARD} board metadata + recovery files"
   else
-    fail "Boot partition: source-approved v2 selector + ${BOARD_IDENTITY_BOARD} board metadata + recovery files"
+    fail "Boot partition: source-approved v3 selector + ${BOARD_IDENTITY_BOARD} board metadata + recovery files"
     [[ -z "${missing}" ]] || info "missing from boot partition @ offset ${boot_off}:${missing}"
     (( valid == 1 )) || info "recovery.scr or ${BOARD_IDENTITY_BOARD} board metadata (board_id=${BOARD_IDENTITY_BOARD_ID} fdtfile=${BOARD_IDENTITY_DTB}) is malformed"
   fi
 }
 
-# The record is the version-2 binary block boot.scr imports; only the shipped
-# reader decides whether it is valid, so it is decoded with that reader.
+# The record is the version-3 binary block boot.scr imports; only the shipped reader
+# decides whether it is valid. Factory media must carry both copies, byte for byte the
+# same: the reader shows only the one in use, and either may have to speak alone.
 check_boot_state() {
   local img="$1" boot_off="$2" state tmp
   require_tool mcopy || { fail "Boot state: BOOT_ORDER=A B with positive A/B attempts"; return; }
   tmp="$(mktemp -d)"
   # Inside the condition: a sourced library may have enabled errexit.
-  if state="$(mcopy -i "${img}@@${boot_off}" ::/boot_state.txt "${tmp}/boot_state.txt" >/dev/null 2>&1 &&
-        CERALIVE_BOOT_STATE_FILE="${tmp}/boot_state.txt" CERALIVE_BOOT_ATTEMPTS=3 \
+  if state="$(mcopy -i "${img}@@${boot_off}" ::/boot_state.1 ::/boot_state.2 "${tmp}/" >/dev/null 2>&1 &&
+        CERALIVE_BOOT_STATE_FILE="${tmp}/boot_state" CERALIVE_BOOT_ATTEMPTS=3 \
           bash "${PIPELINE_DIR}/mkosi/platform/boot/ceralive-boot-state.sh" dump 2>&1)" \
+      && cmp -s "${tmp}/boot_state.1" "${tmp}/boot_state.2" \
       && grep -qx 'BOOT_ORDER=A B' <<<"${state}" \
+      && [[ "$(grep -cxE 'COPY_[12]=good|BOOT_[AB]_OK=1' <<<"${state}")" == 4 ]] \
       && grep -qE '^BOOT_A_LEFT=[1-3]$' <<<"${state}" \
       && grep -qE '^BOOT_B_LEFT=[1-3]$' <<<"${state}"; then
     pass "Boot state: BOOT_ORDER=A B with positive A/B attempts"
     info "$(grep -E '^BOOT_ORDER=|^BOOT_[AB]_LEFT=' <<<"${state}" | tr '\n' ' ')"
   else
     fail "Boot state: BOOT_ORDER=A B with positive A/B attempts"
-    info "boot_state.txt: $(grep -E '^BOOT_ORDER=|^BOOT_[AB]_LEFT=|^ceralive-boot-state: ' <<<"${state}" | tr '\n' ' ' || true)"
+    info "boot_state: $(grep -E '^BOOT_|^COPY_|^ceralive-boot-state: ' <<<"${state}" | tr '\n' ' ' || true)"
   fi
   rm -rf -- "${tmp}"
 }

@@ -73,7 +73,7 @@ rk_payload_inode() {
 rk_payload_require_file() {
   local slot="$1" path="$2" executable="$3" inode mode
   inode="$(rk_payload_inode "${slot}" "${path}")" && [[ "${inode}" == 'regular '* ]] ||
-    { printf 'RK3588 bundle rootfs lacks the current v2 %s: missing or not a regular file: %s\n' "${path#/}" "${path}" >&2; return 1; }
+    { printf 'RK3588 bundle rootfs lacks the current v3 %s: missing or not a regular file: %s\n' "${path#/}" "${path}" >&2; return 1; }
   mode="${inode#* }"
   (( (8#${mode} & 0444) != 0 )) ||
     { printf 'RK3588 bundle file is not readable: %s\n' "${path}" >&2; return 1; }
@@ -83,9 +83,9 @@ rk_payload_require_file() {
   fi
 }
 
-# Do not sign a v2 claim about a stale or mixed ext4 payload. Inspect the actual
+# Do not sign a v3 claim about a stale or mixed ext4 payload. Inspect the actual
 # slot (including any injected selector), not the input tree. Direct builds
-# such as the rollback probe may omit the selector and leave the live v2 one in place.
+# such as the rollback probe may omit the selector and leave the live v3 one in place.
 verify_rk_boot_payload() (
   local slot="$1" boot="$2" tmp path src entry executable inode rc payload=/usr/lib/ceralive/boot
   local label_a label_b role
@@ -103,7 +103,7 @@ verify_rk_boot_payload() (
     IFS=: read -r path src executable <<<"${entry}"
     rk_payload_require_file "${slot}" "${path}" "${executable}" || return 1
     debugfs -R "cat ${path}" "${slot}" 2>/dev/null | cmp -s - "${boot}/${src}" ||
-      { printf 'RK3588 bundle rootfs lacks the current v2 %s\n' "${path}" >&2; return 1; }
+      { printf 'RK3588 bundle rootfs lacks the current v3 %s\n' "${path}" >&2; return 1; }
   done
   # Resolve the policy once for the config checks and the selector comparison.
   # The required mounts and write targets apply even without a selector.
@@ -155,7 +155,7 @@ verify_rk_boot_payload() (
       }
       END {
         for (key in handler) if (seen[key] != 1 || value[key] != handler[key]) {
-          print "RK3588 bundle rootfs lacks the v2 RAUC handler bindings: " key > "/dev/stderr"
+          print "RK3588 bundle rootfs lacks the v3 RAUC handler bindings: " key > "/dev/stderr"
           exit 1
         }
         for (key in slots) if (seen[key] != 1 || value[key] != slots[key]) {
@@ -235,7 +235,7 @@ verify_rk_boot_payload() (
     bash "${boot}/boot-script-abi.sh" "${tmp}/boot.scr" &&
     [[ "$(awk 'NR == 1 { print $1 }' "${tmp}/boot.scr.sha256")" == \
        "$(sha256sum "${tmp}/boot.scr" | awk '{ print $1 }')" ]] ||
-    { printf 'RK3588 bundle boot.scr payload is not a verified v2 selector with a matching checksum\n' >&2; return 1; }
+    { printf 'RK3588 bundle boot.scr payload is not a verified v3 selector with a matching checksum\n' >&2; return 1; }
   # The ABI verifier already checked the 64-byte header and 8-byte length table.
   bash "${boot}/install-boot.sh" selector-source "${label_a}" "${label_b}" >"${tmp}/approved.cmd" &&
     cmp -s -i 72:0 "${tmp}/boot.scr" "${tmp}/approved.cmd" ||
@@ -252,13 +252,17 @@ stage_rk_boot_admission() {
     *) return 0 ;;
   esac
   verify_rk_boot_payload "${content}/rootfs.ext4" "${boot}" || return 1
+  # The slot's fstab and system.conf were just checked against this label set.
+  resolve_partlabel boot >"${content}/boot-partlabel" || return 1
   install -m 0755 "${boot}/rauc-install-check" "${content}/install-check.sh" || return 1
   install -m 0644 "${boot}/boot-script-abi.sh" "${boot}/ceralive-boot-state.sh" \
     "${boot}/../boot-state-core.sh" "${content}/" || return 1
-  cat >>"${content}/manifest.raucm" <<'EOF'
+  # RAUC gives the pre-install handler the [meta] keys but not the bundle's compatible.
+  cat >>"${content}/manifest.raucm" <<EOF
 
 [meta.ceralive]
-boot-state-version=2
+boot-state-version=3
+compatible=$3
 
 [hooks]
 filename=install-check.sh

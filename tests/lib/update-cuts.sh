@@ -54,7 +54,11 @@ case "$*" in
   *) exit 90 ;;
 esac
 SH
-  chmod +x "$RAUC_BIN"
+  # The post-install handler labels a real block device; the slots here are folders.
+  printf '#!/bin/bash\nbasename "${@: -1}"\n' >"$FIXTURE/tools/blkid"
+  # The bundle's own check accepts here; rauc-boot-generation.test.sh covers its refusals.
+  printf '#!/bin/bash\n' | tee "$FIXTURE/tools/"{lsblk,install-check.sh} >"$FIXTURE/tools/e2label"
+  chmod +x "$RAUC_BIN" "$FIXTURE/tools/"{blkid,lsblk,e2label,install-check.sh}
   cut_health
 }
 
@@ -92,11 +96,15 @@ history_install() {
   local mode=$1 target running
   target=$(stage_target)
   running=$(jq -r .booted "$FIXTURE/rauc.json")
-  HISTORY_FLUSH_PHASE=retire RAUC_META_CERALIVE_BOOT_STATE_VERSION=2 RAUC_CURRENT_BOOTNAME="$running" \
+  local -x RAUC_META_CERALIVE_BOOT_STATE_VERSION=3 RAUC_CURRENT_BOOTNAME="$running" \
     RAUC_TARGET_SLOTS='2 3' RAUC_SLOT_CLASS_2=rootfs RAUC_SLOT_BOOTNAME_2="$target" \
+    RAUC_SLOT_DEVICE_2="$FIXTURE/by-partlabel/rootfs_${target,}" \
     RAUC_IMAGE_CLASS_2=rootfs RAUC_SLOT_CLASS_3=certs \
-    bash "$ROOT/mkosi/platform/boot/rauc-pre-install" || return 1
-  "$RAUC_BIN" status mark-bad other
+    RAUC_SYSTEM_CONFIG=/dev/null RAUC_BUNDLE_MOUNT_POINT="$FIXTURE/tools"
+  HISTORY_FLUSH_PHASE=retire bash "$ROOT/mkosi/platform/boot/rauc-pre-install" || return 1
+  "$RAUC_BIN" status mark-bad other || return 1
+  # RAUC may write the slot from here on.
+  if [[ -n ${HISTORY_FLUSHES:-} ]]; then cut_snapshot writing; fi
   [[ $mode != unlist ]] || return 0
   jq -c --arg mode "$mode" --arg stamp "$CUT_INSTALLED" '
     (.slots[][] | select(.state=="inactive").slot_status) |=
@@ -108,7 +116,7 @@ history_install() {
     "$FIXTURE/rauc.json" >"$FIXTURE/new"
   mv "$FIXTURE/new" "$FIXTURE/rauc.json"
   if [[ $mode != pending && $mode != failed && $mode != before-post ]]; then
-    rm -f "$FIXTURE/state/slot-overlay-$target.json"
+    bash "$ROOT/mkosi/runtime/rauc/ceralive-post-install" || return 1
   fi
   if [[ -n ${HISTORY_FLUSHES:-} ]]; then cut_snapshot data; fi
 }
@@ -128,12 +136,17 @@ history_select() {
   fi
 }
 
+# drain: the power also fails before the fallback is healthy, until neither slot has
+# an attempt left and only the last resort can start it.
 history_rollback() {
   local trial=$1 fallback=$2
   for _ in 1 2 3; do
     [[ $(real_selector get-left "$trial") != 0 ]] || break
     cut_boot "$trial" || return 1
   done
+  if [[ ${3:-} == drain ]]; then
+    while [[ $(real_selector get-left "$fallback") != 0 ]]; do cut_boot "$fallback" || return 1; done
+  fi
   cut_boot "$fallback" && cut_health && stage_recover &&
     [[ $(real_selector get-left "$trial") == 0 && $(real_selector get-primary) == "$fallback" ]]
 }
@@ -151,10 +164,11 @@ cut_next_kernel() {
 cut_snapshot() {
   local file data selections boot marker=0
   if [[ -n ${HISTORY_FLUSHES:-} ]]; then
-    if [[ $1 == data || $1 == boot ]]; then
-      local dest
-      dest=$(mktemp -d "$HISTORY_FLUSHES/${HISTORY_FLUSH_PHASE:-flush}.XXXXXXXX")
-      /usr/bin/cp -a "$FIXTURE"/{state,rauc.json,cmdline,boot-id} "$CERALIVE_BOOT_STATE_FILE" "$dest/"
+    if [[ $1 == data || $1 == boot || $1 == writing ]]; then
+      local dest phase=${HISTORY_FLUSH_PHASE:-flush}
+      if [[ $1 == writing ]]; then phase=writing; fi
+      dest=$(mktemp -d "$HISTORY_FLUSHES/$phase.XXXXXXXX")
+      /usr/bin/cp -a "$FIXTURE"/{state,rauc.json,cmdline,boot-id} "$CERALIVE_BOOT_STATE_FILE".[12] "$dest/"
       printf '%s\n' "$dest" >>"$CUT_LOG"
     fi
     return
@@ -174,16 +188,16 @@ cut_snapshot() {
       printf '%s\0%s\0' "${file##*/}" "$(<"$file")"
     done | sha256sum
   )
-  boot=$(sha256sum "$CERALIVE_BOOT_STATE_FILE")
+  boot=$(cat "$CERALIVE_BOOT_STATE_FILE".[12] | sha256sum)
   boot=${boot%% *}
-  [[ -f "$FIXTURE/$boot" ]] || /usr/bin/cp "$CERALIVE_BOOT_STATE_FILE" "$FIXTURE/$boot"
+  [[ -f "$FIXTURE/$boot.1" ]] || boot_record_copy "$CERALIVE_BOOT_STATE_FILE" "$FIXTURE/$boot"
   if [[ -e "$FIXTURE/state/activation-armed" ]]; then marker=1; fi
   if [[ -f "$FIXTURE/state/kernel-state.json" && $(<"$FIXTURE/state/kernel-state.json") == *'"state":"armed"'* ]]; then marker=1; fi
   printf '%s %s:%s %s %s\n' "$1" "${data%% *}" "${selections%% *}" "$boot" "$marker" >>"$CUT_LOG"
 }
 
 cut_watch() {
-  export -f cut_snapshot
+  export -f cut_snapshot boot_record_copy
   export E2FSCK_BIN="$FIXTURE/tools/e2fsck" SYNC_BIN="$FIXTURE/tools/sync"
   cat >"$SYNC_BIN" <<'SH'
 #!/bin/bash
@@ -198,14 +212,14 @@ fi
 "/usr/bin/$tool" "$@"
 [[ -n ${CUT_LOG:-} ]] || exit 0
 case "$tool:$*" in
-  "sync:$CERALIVE_BOOT_STATE_FILE") cut_snapshot boot ;;
+  sync:"$CERALIVE_BOOT_STATE_FILE".[12]) cut_snapshot boot ;;
   sync:"$FIXTURE/state"*) cut_snapshot data ;;
   *"$FIXTURE/state"*|*"$CERALIVE_BOOT_STATE_FILE"*) cut_snapshot visible ;;
 esac
 SH
   chmod +x "$SYNC_BIN"
   local tool
-  for tool in mv rm e2fsck; do ln -s sync "$FIXTURE/tools/$tool"; done
+  for tool in mv rm dd e2fsck; do ln -s sync "$FIXTURE/tools/$tool"; done
 }
 
 cut_step() {

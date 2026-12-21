@@ -428,6 +428,146 @@ Steps, in order:
 A release may proceed only after all four sub-harnesses pass on the physical
 board and cleanup is recorded. A successful build job is not that proof.
 
+### RK3588 boot record v3 board gate
+
+[PARTIAL: host-verified, no board has run it.] **Do not publish an RK3588 image with the
+version-3 boot record until all 12 tests below pass on both the Rock 5B+ and the Orange
+Pi 5 Plus** ([ADR-0019](https://github.com/CERALIVE/ceralive/blob/master/docs/adr/0019-rk3588-boot-record-v3.md)).
+One board does not qualify the other, and a microSD card does not qualify eMMC or NVMe.
+
+**You need:** a spare card, a serial console that records every start, a power supply you
+can switch, and these files built or published for this exact board:
+
+- `new.raw` and `new.raucb`: this build.
+- `old.raw` and `old.raucb`: the last published release before version 3, signed for the
+  same root certificate.
+
+All four must use the same partition labels: production, or all built with
+`--bench-labels`. Published releases use production labels. Otherwise test 12 meets the
+label refusal (`is13_bundle_partition_labels_mismatch`) before the one it tests.
+
+**Before you start:**
+
+- Remove every other bootable disk. When the selector stops, U-Boot looks for another one.
+- Leave the Rock on one power input throughout.
+- Stop the first start at the U-Boot prompt and record `printenv bootcmd`. It must be
+  `bootflow scan -lb`. The Rock loader keeps a saved environment in SPI flash, outside the
+  card, so an old one can change the result. The Orange Pi loader has none.
+- Keep the board off the internet, so that no automatic update runs during a test. A cable
+  to your own computer is enough.
+- Flashing a card erases `/data`. After every flash (tests 1, 7 and 12), start the card,
+  wait for `healthy`, and copy `new.raucb` and `old.raucb` to `/data` again.
+- CeraUI may copy the healthy slot to the other one by itself, some time after a start. That
+  lists the other slot again and raises the generation. So run `record` right after
+  `healthy`, and enter each row's commands up to its restart in one go.
+
+Run the commands as root on the board. Load these helpers after every start:
+
+```bash
+run=$(grep -o 'rauc.slot=.' /proc/cmdline | cut -d= -f2)        # the running slot
+other=$([ "$run" = A ] && echo b || echo a)
+dev=$(ls /dev/disk/by-partlabel/*rootfs_$other)                 # the other slot
+healthy() { until grep -q "$(cat /proc/sys/kernel/random/boot_id)" /data/ceralive/.slot-marked-good; do sleep 2; done; }
+record() { ceralive-boot-state dump; cmp /boot/boot_state.1 /boot/boot_state.2 && echo same; }
+activate() { systemctl start ceralive-rauc-arm@arm.service && systemctl start ceralive-rauc-arm@now.service && record; }
+mirror() { systemctl start ceralive-slot-sync.service && journalctl -b -u ceralive-slot-sync | grep 'slot-sync complete'; }
+break_other() { mount "$dev" /mnt && mv /mnt/boot/Image /mnt/boot/Image.off && umount /mnt; }
+hashes() { sha256sum "$dev" /boot/boot.scr /boot/boot_state* &&
+  { [ ! -d /data/ceralive/update-state ] || find /data/ceralive/update-state -type f -exec sha256sum {} +; }; }
+```
+
+`rauc install` alone does not activate an update. `activate` does. In the lines below `R` is
+the running slot, `O` is the other one, and a "good record" means that `record` prints
+`COPY_1=good`, `COPY_2=good` and `same`. The selector's own serial lines start with
+`CeraLive: `, except the one that starts with `BOOT_ORDER=`. Commands are chained with
+`&&`: if one fails, stop and write down its message.
+
+| # | Steps | Pass |
+|---|---|---|
+| 1 | Write `new.raw` to the card. Start from fully off, with the serial log running. Then `healthy; record`. | First start: `boot state copies good=11 using=1 generation=1`, `BOOT_ORDER=A B A_LEFT=3 A_OK=1 B_LEFT=3 B_OK=1`, `booting slot A`. Then a good record with a generation of 2 or more. |
+| 2 | Ten times: `systemctl reboot`, then `healthy; record`. | Every start: `good=11`, `booting slot A`. Every time: a good record, 3 attempts for `A`, and a higher generation than before. |
+| 3 | `rm /boot/boot_state.1 && sync && systemctl reboot`, then `healthy; record`. Repeat with `.2`. | Starts alone with `good=01` for `.1`, `good=10` for `.2`. The file is back: a good record. |
+| 4 | Four separate restarts. For copy 1: `head -c 4096 /dev/urandom >/boot/boot_state.1`, then in the next one `truncate -s 100 /boot/boot_state.1`. The same for copy 2. Each time `sync && systemctl reboot`, then `healthy; record`. | As in test 3 after each restart. |
+| 5 | `cp /boot/boot_state.1 /data/stale && rauc status mark-bad other && cp /data/stale /boot/boot_state.1 && sync && systemctl reboot`, then `healthy; record`. Then `mirror` must print `slot-sync complete` before you repeat with `.2`. | The log shows `good=11`, uses the copy you did not replace, and prints `BOOT_ORDER=R` only. `O` stays out of `ceralive-boot-state get-order` until the mirror lists it again. |
+| 6 | `rm /boot/boot_state.1 /boot/boot_state.2 && sync && systemctl reboot`. Write down what the screen and lights show. Then recover as described below the table. | The log says `both boot state copies missing, damaged or not version 3 - no slot is booted` and no `booting slot` line follows. The recovery steps start Linux on the chosen slot. It stays unconfirmed and `ceralive-boot-state dump` says `no usable boot state`. |
+| 7 | Flash `new.raw` again, start it, wait for `healthy` and copy both bundles to `/data`. Then `rauc install /data/new.raucb && record && activate && systemctl reboot`. After the start, load the helpers, then `healthy; record; mirror; record`. | After the install: `BOOT_ORDER=R` only. After `activate`: `BOOT_ORDER=O R`, 3 attempts and `OK=0` for `O`. The next start is `booting slot O`. When healthy, its `OK` bit is 1. `mirror` prints `slot-sync complete`, and `/data/ceralive/update-state/sync-receipt.json` is new. |
+| 8 | `rauc install /data/new.raucb && break_other && activate && cp /boot/boot_state.1 /data/active && systemctl reboot`. Do not touch the board. When it is back: `healthy; record`. Then `cp /data/active /boot/boot_state.1 && sync && systemctl reboot`, and `healthy; record` once more. | Three times: `booting slot O`, `FATAL /boot/Image missing in slot O`, `resetting to spend the next attempt`. Then `booting slot R` without help. The record has 0 attempts and `OK=0` for `O`, which stays listed. The old copy does not bring `O` back: the last start is `booting slot R` too. |
+| 9 | `mirror && rauc install /data/new.raucb && break_other && activate && systemctl reboot`. Pull the power as soon as the log prints `booting slot R`, before Linux is healthy. Start again, and pull the power twice more at the same line. Then start and leave it alone. | The three interrupted starts show `R` with 3, 2 and 1 attempts and `O` with 0. The last one shows 0 for both, then `last-resort booting confirmed slot R`. It starts, and `healthy; record` shows 3 attempts for `R`. |
+| 10 | Cut the power while the record is being updated, 60 counted cuts for each of three writers, as described below the table. | After every counted cut the next start says `booting slot R`, never `no slot is booted`. After `healthy`, a good record. |
+| 11 | `rauc status mark-bad other && sed -i 's#^\(PARTLABEL=x\?boot /boot vfat \)rw,#\1ro,#' /etc/fstab`, then restart eight times. Then `sha256sum "$dev" /boot/boot_state* >/data/before && { rauc install /data/new.raucb; echo "install exit $?"; } && sha256sum -c /data/before`. To undo: `mount -o remount,rw /boot`, change `ro,` back to `rw,`, restart, `healthy; mirror`. | Starts 1 to 3 show `booting slot R` with 3, 2 and 1 attempts. Starts 4 to 8 show 0 attempts and `last-resort booting confirmed slot R`. The health check stays failed, because Linux cannot write. `install exit 1`, `journalctl -u rauc` says `cannot persist boot state: 0 of 2 copies`, and `sha256sum -c` prints `OK` for every file. |
+| 12 | On the card with `new.raw`: `hashes >/data/before && { rauc install /data/old.raucb; echo "install exit $?"; } && hashes >/data/after && cmp /data/before /data/after && echo unchanged`. Then flash `old.raw`, start it, copy `new.raucb` to `/data`, and run the same line with that bundle. After each, `journalctl -b -u rauc \| grep -o 'is13_[a-z0-9_]*' \| tail -1`. | Both runs print `install exit 1` and `unchanged`. The reason is `is13_bundle_generation_refused` on the new image and `is13_boot_selector_requires_reflash` on the old one. `is13_boot_media_unverified` on the old one means its `lsblk` lacks the `PARTN` column: record it, it is not a pass. |
+
+**Test 11, write-protected storage (optional).** The `fstab` change stops Linux only. U-Boot
+still writes, so the log must not show a write error there. If you have storage with a
+working write protection switch, start it once with attempts left. The log then says
+`could not persist and read back the spent attempt in either copy`, followed by
+`booting slot R`, and the next start shows the same number of attempts. Linux itself may
+not finish starting from such storage. That is not part of this test.
+
+**Test 6, recovery.** Restart, stop at the U-Boot prompt, and use the number that `mmc list`
+gives for the card. Test 7 starts with a new flash. Do not run `ceralive-boot-state init`:
+it would list both slots again without proof.
+
+```text
+setenv devtype mmc; setenv devnum <n>
+load mmc <n>:1 0x00c00000 cera_board.env; env import -t 0x00c00000 ${filesize}
+setenv cera_recovery_slot A
+load mmc <n>:1 0x00c00000 recovery.scr; source 0x00c00000
+```
+
+**Test 10, power cuts.** A cut counts only when it interrupted an update of the record: the
+serial log must show that a write could have been in progress, and the next start must show
+that a copy changed. A cut before the first write changes nothing and does not count. Cut
+from a script that reads the serial log, after a random delay of 0 to 30 ms from the trigger
+line. Write down the last lines before each cut and the next start's `boot state copies` and
+`BOOT_ORDER=` lines. Between counted cuts, let one start finish with `healthy`, so that no
+slot runs out of attempts.
+
+*U-Boot.* After the `BOOT_ORDER=` line, U-Boot prints three lines for each copy it writes:
+`4096 bytes written in <n> ms`, `4096 bytes read in <n> ms` and `Total of 4096 byte(s) were
+the same`, then `CeraLive: booting slot R`. Trigger on the `BOOT_ORDER=` line and note the
+attempts it shows for `R`. The last line before the cut must be that `BOOT_ORDER=` line or the
+first `Total of 4096 byte(s) were the same` after it. The cut counts if the next start shows
+`good=01` or `good=10`, or `R` with one attempt fewer. With `good=11` and the same attempts,
+the cut came before the first write.
+
+*Linux.* Linux prints nothing while it writes, so add a witness on the test card only. These
+two files come first in the `PATH` of every service, print one line on the serial console
+and then run the real command. A mirror copies them to the other slot too, so after test 10
+run `rm /usr/local/sbin/dd /usr/local/sbin/sync && mirror`.
+
+```bash
+cat >/usr/local/sbin/dd <<'EOF'
+#!/bin/bash
+for arg; do case $arg in of=/boot/boot_state.[12]) echo "witness: writing ${arg#of=/boot/}" >/dev/console ;; esac; done
+exec /usr/bin/dd "$@"
+EOF
+cat >/usr/local/sbin/sync <<'EOF'
+#!/bin/bash
+/usr/bin/sync "$@" || exit
+case $* in /boot/boot_state.[12]) echo "witness: flushed ${1#/boot/}" >/dev/console ;; esac
+EOF
+chmod 0755 /usr/local/sbin/dd /usr/local/sbin/sync
+```
+
+The last witness line before the cut must be `witness: writing boot_state.<n>`, with no
+`witness: flushed boot_state.<n>` after it. The cut counts if the next start shows `good=01`
+or `good=10`, or a higher `generation=` than before the command. With `good=11` and the same
+generation, nothing reached the card.
+
+| Writer | How to run it | Generation before | Trigger |
+|---|---|---|---|
+| Linux, confirming | Restart and do nothing. The health check confirms the running slot once per start. | `generation=` in this start's `boot state copies` line | the first `witness: writing` after `booting slot R` |
+| Linux, removing | `mirror` must print `slot-sync complete`. Then `record && rauc status mark-bad other`. | `BOOT_GENERATION` printed by `record` | the first `witness: writing` after the command |
+
+Repeat `mirror` before every removal cut: only a listed slot gives a real removal.
+`good=01` or `good=10` at the next start shows that the cut fell inside a write and left a
+copy torn. `good=11` with fewer attempts or a higher generation shows that it fell after the
+first copy was written. Record how many of each. If none of the 60 is torn for a writer, say
+so in the record: the cuts then did not test a torn copy.
+Sixty counted cuts without a failure only show a failure rate below about 5% for that
+writer, board and card. About 300 are needed for 1%.
+
 ---
 
 ## 4. Build and sign
@@ -496,8 +636,8 @@ The raw disk's large logical size is flash geometry, not transport size. The
 assembler creates it sparse and every build-time parity check operates on those
 uncompressed bytes. After the build-log census, `release-candidate-build.yml`
 runs `preflash-verify.sh` against that uncompressed `.raw`. It checks the actual
-FAT selector's v2 ABI and matches its script body to the production source,
-separately from decoding the v2 record and checking the manual recovery script.
+FAT selector's v3 ABI and matches its script body to the production source,
+separately from decoding both copies of the v3 record and checking the manual recovery script.
 For a compact factory
 profile the build verifies fit against the declared media floor, not a
 measurement. Physical preflash must still use the actual sector count.
@@ -1490,9 +1630,10 @@ cycle has passed. The software contract is exercised by
 hardware as part of the §3 operator hand-test, and in a MOCK mode that drives the
 same shipped scripts without hardware):
 
-1. `rauc install` marks the inactive target bad, writes the new bundle there,
-   and makes it primary only after the write succeeds. If installation is
-   interrupted first, the currently-running slot remains primary.
+1. `rauc install` marks the inactive target bad and writes the new bundle there.
+   It does not select it (`activate-installed=false`): arming and activating through
+   `ceralive-rauc-activate` makes it primary afterwards. If installation is
+   interrupted, the currently-running slot remains primary.
 2. On reboot, the device boots the new (now-primary) slot with a **bounded
    bootcount budget** (`BOOT_ATTEMPTS`, default 3).
 3. `ceralive-healthcheck.service` runs after boot and decides the slot's fate:
@@ -1508,7 +1649,11 @@ same shipped scripts without hardware):
    `mkosi/platform/x86/README.md` §2 for the x86 mirror of this contract)
    **automatically falls back** to the last-known-good slot. The device
    resumes streaming on the old, still-good software with **zero operator
-   intervention**.
+   intervention**. On RK3588 this also holds if the power fails before the old
+   slot is healthy again: when no attempts are left, only a slot that was healthy
+   before can start. That is not a promise that it still works: see the
+   [known gap](../mkosi/platform/boot/README.md#how-rollback-happens) for a slot
+   that a later package update broke.
 5. The `OTA-during-stream guard` (`ceralive-update`, see root `AGENTS.md` /
    this repo's `docs/agents/key-facts.md` KEY FACTS) additionally refuses to even **start**
    installing an update while `cerastream.service` / `srtla.service` /

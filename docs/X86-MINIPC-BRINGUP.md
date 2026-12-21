@@ -563,7 +563,7 @@ bash tests/realhw-suite.sh
 
 ### 9.3 grubenv inspection (x86-specific — no U-Boot equivalent)
 
-Unlike RK3588's hand-rolled `boot_state.txt`, x86's boot-selection state is a real
+Unlike RK3588's hand-rolled boot record (`boot_state.1` and `.2`), x86's boot-selection state is a real
 `grub-editenv`-compatible block. To inspect it directly (useful when triaging a
 rollback that did not behave as expected):
 

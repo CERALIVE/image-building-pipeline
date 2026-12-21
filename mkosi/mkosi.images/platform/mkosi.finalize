@@ -19,7 +19,7 @@
 # SCOPE — the ROOTFS userspace bits only (no mkimage needed here):
 #   /usr/bin/ceralive-boot-state, /usr/lib/rauc/ceralive-rauc-boot-adapter,
 #   /etc/rauc/system.conf.
-# The FAT-boot-partition artifacts (boot.scr, cera_board.env, boot_state.txt,
+# The FAT-boot-partition artifacts (boot.scr, cera_board.env, boot_state.1/.2,
 # extlinux.conf) are produced by the disk-assembly step (install-boot.sh
 # boot-partition), where mkimage/u-boot-tools is available — see README.md.
 #

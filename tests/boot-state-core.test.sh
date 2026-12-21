@@ -51,7 +51,7 @@ NONROOT_X86_HELPER="${NONROOT_ROOT}/x86/x86-boot-state.sh"
 
 # Both adapters are driven through the same wrapper so every leg below can be run
 # against either backend without knowing which one it is talking to.
-rk()  { CERALIVE_BOOT_STATE_FILE="${WORK}/rk/boot_state.txt" CERALIVE_BOOT_ATTEMPTS=3 \
+rk()  { CERALIVE_BOOT_STATE_FILE="${WORK}/rk/boot_state" CERALIVE_BOOT_ATTEMPTS=3 \
           bash "${RK_HELPER}" "$@"; }
 x86() { CERALIVE_GRUBENV="${WORK}/x86/grubenv" CERALIVE_BOOT_ATTEMPTS=3 \
           GRUB_EDITENV=/nonexistent-grub-editenv bash "${X86_HELPER}" "$@"; }
@@ -77,7 +77,7 @@ assert_unreadable_to_runner() {
 # Parity — one definition of every state verb, in the core
 # ---------------------------------------------------------------------------
 CORE_VERBS=(
-  slot_partlabel is_valid_slot left_of set_left in_order
+  slot_partlabel is_valid_slot left_of set_left ok_of set_ok in_order last_resort
   cmd_init cmd_get_order cmd_get_left cmd_get_primary cmd_set_primary
   cmd_get_state cmd_set_state cmd_mark_good cmd_boot_select cmd_dump
   boot_state_main
@@ -241,28 +241,30 @@ ok "counters: 3->2->1->0 exhausts the budget and mark-good restores it from zero
 # reader must refuse it rather than honouring it or fabricating defaults. The
 # records carry a valid CRC, so only field validation can refuse them.
 reset_backends
-boot_record_state "${WORK}/rk/boot_state.txt" 'A B' 99 3
+boot_record_state "${WORK}/rk/boot_state" 'A B' 99 3
 if rk get-left A >"${WORK}/stale.out" 2>&1; then
   fail "an above-budget counter was honoured instead of refused"
 fi
 grep -qi 'corrupt\|budget' "${WORK}/stale.out" || fail "stale budget was not named"
-boot_record_state "${WORK}/rk/boot_state.txt" 'A A' 3 3
+boot_record_state "${WORK}/rk/boot_state" 'A A' 3 3
 if rk get-order >"${WORK}/duplicate.out" 2>&1; then
   fail "a duplicated slot in BOOT_ORDER was honoured instead of refused"
 fi
 grep -qi 'corrupt\|duplicate' "${WORK}/duplicate.out" || fail "duplicate state was not named"
-boot_record_state "${WORK}/rk/boot_state.txt" 'A B' x 3
+boot_record_state "${WORK}/rk/boot_state" 'A B' x 3
 if rk get-left A >"${WORK}/nonnumeric.out" 2>&1; then
   fail "a non-numeric counter was honoured instead of refused"
 fi
 grep -qi 'corrupt\|invalid' "${WORK}/nonnumeric.out" || fail "non-numeric state was not named"
 ok "counters: an above-budget, duplicated or non-numeric state is refused loudly"
 
-# The version-2 record is the only authority. Each of these is CRC-valid U-Boot
-# output, refused for its content; a refused record is never rewritten.
+# The version-3 record is the only authority. Each of these is CRC-valid U-Boot
+# output in both copies, refused for its content; a refused record is never rewritten.
+# boot-record-pair.test.sh covers one bad copy beside a good one.
+rk_record() { boot_record "${WORK}/rk/boot_state.1" "$@" && cp "${WORK}/rk/boot_state.1" "${WORK}/rk/boot_state.2"; }
 refuse_record() {
   local label="$1" pattern="$2" before
-  before="$(sha256sum <"${WORK}/rk/boot_state.txt")"
+  before="$(cat "${WORK}/rk/"boot_state.[12] | sha256sum)"
   for verb in get-order get-state set-state mark-good set-primary boot-select; do
     case "${verb}" in
       get-order|boot-select) args=() ;;
@@ -272,44 +274,55 @@ refuse_record() {
     if rk "${verb}" "${args[@]}" >"${WORK}/record.out" 2>&1; then fail "${label}: ${verb} accepted it"; fi
     grep -q "${pattern}" "${WORK}/record.out" || fail "${label}: ${verb} said $(cat "${WORK}/record.out")"
   done
-  [[ "$(sha256sum <"${WORK}/rk/boot_state.txt")" == "${before}" ]] || fail "${label}: a refused record was rewritten"
+  [[ "$(cat "${WORK}/rk/"boot_state.[12] | sha256sum)" == "${before}" ]] || fail "${label}: a refused record was rewritten"
 }
-boot_record "${WORK}/rk/boot_state.txt" BOOT_STATE_VERSION=3 'BOOT_ORDER=A B' BOOT_A_LEFT=3 BOOT_B_LEFT=3
-refuse_record "wrong version" 'not a version-2 record'
-boot_record "${WORK}/rk/boot_state.txt" 'BOOT_ORDER=A B' BOOT_A_LEFT=3 BOOT_B_LEFT=3
-refuse_record "missing version" 'not a version-2 record'
-boot_record "${WORK}/rk/boot_state.txt" BOOT_STATE_VERSION=2 BOOT_A_LEFT=3 BOOT_B_LEFT=3
+v3=(BOOT_STATE_VERSION=3 BOOT_GENERATION=1 BOOT_A_OK=1 BOOT_B_OK=1)
+rk_record BOOT_STATE_VERSION=2 'BOOT_ORDER=A B' BOOT_A_LEFT=3 BOOT_B_LEFT=3
+refuse_record "version-2 record" 'not a version-3 record'
+rk_record BOOT_STATE_VERSION=4 "${v3[@]:1}" 'BOOT_ORDER=A B' BOOT_A_LEFT=3 BOOT_B_LEFT=3
+refuse_record "wrong version" 'not a version-3 record'
+rk_record "${v3[@]:1}" 'BOOT_ORDER=A B' BOOT_A_LEFT=3 BOOT_B_LEFT=3
+refuse_record "missing version" 'not a version-3 record'
+rk_record "${v3[@]}" BOOT_A_LEFT=3 BOOT_B_LEFT=3
 refuse_record "missing order" 'invalid state fields'
-boot_record "${WORK}/rk/boot_state.txt" BOOT_STATE_VERSION=2 'BOOT_ORDER=A B' BOOT_A_LEFT=3 BOOT_B_LEFT=3 bootcmd=reset
+rk_record BOOT_STATE_VERSION=3 BOOT_A_OK=1 BOOT_B_OK=1 'BOOT_ORDER=A B' BOOT_A_LEFT=3 BOOT_B_LEFT=3
+refuse_record "missing generation" 'invalid state fields'
+rk_record BOOT_STATE_VERSION=3 BOOT_GENERATION=1 'BOOT_ORDER=A B' BOOT_A_LEFT=3 BOOT_B_LEFT=3
+refuse_record "missing proven bits" 'invalid state fields'
+rk_record "${v3[@]}" 'BOOT_ORDER=A B' BOOT_A_LEFT=3 BOOT_B_LEFT=3 bootcmd=reset
 refuse_record "foreign variable" 'unexpected variable'
 rk init >/dev/null
-printf 'X' | dd of="${WORK}/rk/boot_state.txt" bs=1 seek=4000 conv=notrunc status=none
-python3 -I - "${WORK}/rk/boot_state.txt" <<'PY'
+printf 'X' | dd of="${WORK}/rk/boot_state.1" bs=1 seek=4000 conv=notrunc status=none
+python3 -I - "${WORK}/rk/boot_state.1" <<'PY'
 import struct, sys, zlib
 path = sys.argv[1]
 block = open(path, "rb").read()
 open(path, "wb").write(struct.pack("<I", zlib.crc32(block[4:])) + block[4:])
 PY
+cp "${WORK}/rk/boot_state.1" "${WORK}/rk/boot_state.2"
 refuse_record "data after the entries" 'noncanonical data or padding'
 rk init >/dev/null
-truncate -s 4095 "${WORK}/rk/boot_state.txt"
-refuse_record "short record" 'truncated or not a version-2 record'
+truncate -s 4095 "${WORK}/rk/"boot_state.[12]
+refuse_record "short record" 'truncated or not a version-3 record'
 printf 'BOOT_ORDER=A B\nBOOT_A_LEFT=3\nBOOT_B_LEFT=3\nBOOT_CRC=%s\n' \
-  "$(printf 'BOOT_ORDER=A B\nBOOT_A_LEFT=3\nBOOT_B_LEFT=3\n' | cksum | cut -d' ' -f1)" >"${WORK}/rk/boot_state.txt"
-refuse_record "legacy text record with a valid BOOT_CRC" 'truncated or not a version-2 record'
+  "$(printf 'BOOT_ORDER=A B\nBOOT_A_LEFT=3\nBOOT_B_LEFT=3\n' | cksum | cut -d' ' -f1)" | tee "${WORK}/rk/boot_state.1" >"${WORK}/rk/boot_state.2"
+refuse_record "legacy text record with a valid BOOT_CRC" 'truncated or not a version-3 record'
 ok "record: wrong/missing version, foreign variables, trailing data, short and legacy records refuse every verb"
 
 # Every write is read back: a medium that keeps different bytes fails the command.
 reset_backends
 rk init >/dev/null
-mkdir -p "${WORK}/flaky-mv"
-printf '#!/bin/bash\n/usr/bin/mv "$@" && printf X | dd of="${@: -1}" bs=1 seek=8 conv=notrunc status=none\n' \
-  >"${WORK}/flaky-mv/mv"
-chmod +x "${WORK}/flaky-mv/mv"
-if PATH="${WORK}/flaky-mv:${PATH}" rk set-state B bad >"${WORK}/flaky.out" 2>&1; then
+mkdir -p "${WORK}/flaky-dd"
+cat >"${WORK}/flaky-dd/dd" <<'EOF'
+#!/bin/bash
+/usr/bin/dd "$@" && printf X | /usr/bin/dd of="${1#of=}" bs=1 seek=8 conv=notrunc status=none
+EOF
+chmod +x "${WORK}/flaky-dd/dd"
+if PATH="${WORK}/flaky-dd:${PATH}" rk set-state B bad >"${WORK}/flaky.out" 2>&1; then
   fail "a write that read back damaged reported success"
 fi
-grep -q 'corrupt: CRC mismatch' "${WORK}/flaky.out" || fail "damaged write-back not named: $(cat "${WORK}/flaky.out")"
+grep -q 'did not read back as written' "${WORK}/flaky.out" || fail "damaged write-back not named: $(cat "${WORK}/flaky.out")"
+[[ "$(rk get-order)" == 'A B' ]] || fail "a failed write changed the record in use"
 ok "record: a write that does not read back exactly fails the mutation"
 
 # A readable state file is authoritative even when its contents are damaged. A
@@ -317,32 +330,32 @@ ok "record: a write that does not read back exactly fails the mutation"
 # plausible full-budget answer.
 assert_rk_refuses_unreadable_state() {
   local state_dir="${WORK}/rk-unreadable"
-  local state_file="${state_dir}/boot_state.txt"
+  local state_file="${state_dir}/boot_state"
   mkdir -p "${state_dir}"
   boot_record_state "${state_file}" 'A B' 3 3
   chmod 755 "${state_dir}"
-  chmod 644 "${state_file}"
+  chmod 644 "${state_file}".[12]
   run_unprivileged "${WORK}/rk-readable.out" env CERALIVE_BOOT_STATE_FILE="${state_file}" \
       CERALIVE_BOOT_ATTEMPTS=3 bash "${NONROOT_RK_HELPER}" dump \
     || fail "RK readable control could not run: $(cat "${WORK}/rk-readable.out")"
   grep -qx 'BOOT_ORDER=A B' "${WORK}/rk-readable.out" || fail "RK readable control did not read state"
-  chmod 000 "${state_file}"
-  assert_unreadable_to_runner "${state_file}"
+  chmod 000 "${state_file}".[12]
+  assert_unreadable_to_runner "${state_file}.1"
   if run_unprivileged "${WORK}/unreadable.out" env CERALIVE_BOOT_STATE_FILE="${state_file}" \
       CERALIVE_BOOT_ATTEMPTS=3 bash "${NONROOT_RK_HELPER}" dump; then
     fail "RK dump accepted a mode-000 state file as defaults"
   fi
-  grep -Fxq "ceralive-boot-state: state file ${state_file} is unreadable" "${WORK}/unreadable.out" \
+  grep -Fxq "ceralive-boot-state: no usable boot state: ${state_file}.1 is unreadable; ${state_file}.2 is unreadable" "${WORK}/unreadable.out" \
     || fail "unreadable RK state was not named: $(cat "${WORK}/unreadable.out")"
 }
 
 assert_rk_refuses_corrupt_state() {
   local state_dir="${WORK}/rk-corrupt"
-  local state_file="${state_dir}/boot_state.txt"
+  local state_file="${state_dir}/boot_state"
   mkdir -p "${state_dir}"
   chmod 755 "${state_dir}"
-  printf 'BOOT_ORDER=A B\nBOOT_A_LEFT=3\n' >"${state_file}"
-  chmod 644 "${state_file}"
+  printf 'BOOT_ORDER=A B\nBOOT_A_LEFT=3\n' | tee "${state_file}.1" >"${state_file}.2"
+  chmod 644 "${state_file}".[12]
   if run_unprivileged "${WORK}/truncated.out" env CERALIVE_BOOT_STATE_FILE="${state_file}" \
       CERALIVE_BOOT_ATTEMPTS=3 bash "${NONROOT_RK_HELPER}" dump; then
     fail "RK dump accepted a truncated state file as defaults"
@@ -351,7 +364,8 @@ assert_rk_refuses_corrupt_state() {
     || fail "truncated RK state was not named: $(cat "${WORK}/truncated.out")"
 
   boot_record_state "${state_file}" 'A B' 3 3
-  printf 'B' | dd of="${state_file}" bs=1 seek=0 conv=notrunc status=none
+  printf 'B' | dd of="${state_file}.1" bs=1 seek=0 conv=notrunc status=none
+  cp "${state_file}.1" "${state_file}.2"
   if run_unprivileged "${WORK}/bad-crc.out" env CERALIVE_BOOT_STATE_FILE="${state_file}" \
       CERALIVE_BOOT_ATTEMPTS=3 bash "${NONROOT_RK_HELPER}" dump; then
     fail "RK dump accepted a bad-CRC state file as defaults"
@@ -363,10 +377,10 @@ assert_rk_refuses_corrupt_state() {
 # RK3588 has no defaults: boot.scr will not boot without a record, so no verb may
 # invent one. x86's grubenv keeps its absent-file default.
 reset_backends
-rm -f "${WORK}/rk/boot_state.txt"
+rm -f "${WORK}/rk/"boot_state.[12]
 if rk get-order >"${WORK}/absent.out" 2>&1; then fail "an absent RK state file was answered with defaults"; fi
 grep -q 'is missing' "${WORK}/absent.out" || fail "absent RK state was not named: $(cat "${WORK}/absent.out")"
-if rk set-state B bad >/dev/null 2>&1 || [[ -e "${WORK}/rk/boot_state.txt" ]]; then
+if rk set-state B bad >/dev/null 2>&1 || [[ -e "${WORK}/rk/boot_state.1" || -e "${WORK}/rk/boot_state.2" ]]; then
   fail "a mutation created a record from defaults"
 fi
 [[ "$(x86 get-order)" == "A B" ]] || fail "an absent x86 grubenv did not use the fresh-device defaults"
@@ -435,7 +449,7 @@ ok "staging: both images carry the identical shared core beside their adapter"
 
 # The installed helper must work from its DEVICE layout, resolving the core from
 # /usr/lib/ceralive rather than from a repo-relative sibling path.
-staged_state="${WORK}/staged-state.txt"
+staged_state="${WORK}/staged-state"
 CERALIVE_BOOT_STATE_FILE="${staged_state}" CERALIVE_BOOT_ATTEMPTS=3 \
   CERALIVE_BOOT_STATE_CORE="${rkroot}/usr/lib/ceralive/boot-state-core.sh" \
   bash "${rkroot}/usr/bin/ceralive-boot-state" init >/dev/null \
@@ -464,7 +478,7 @@ for op in init get-order; do
   PATH="${WORK}/split:$PATH" CERALIVE_BOOT_STATE_FILE="${WORK}/split-state" \
     bash "${RK_HELPER}" "$op" || fail "split trailer: $op"
 done
-cmp "${WORK}/split-state" "$staged_state" || fail "split trailer changed the record"
+boot_record_same "${WORK}/split-state" "$staged_state" || fail "split trailer changed the record"
 mkimage -A arm64 -O linux -T script -C none -n 'Selector fixture' \
   -d "${PLATFORM_DIR}/boot/boot.scr.cmd" "${WORK}/split.scr" >/dev/null || fail "compile split trailer fixture"
 PATH="${WORK}/split:$PATH" bash "${PLATFORM_DIR}/boot/boot-script-abi.sh" "${WORK}/split.scr" \

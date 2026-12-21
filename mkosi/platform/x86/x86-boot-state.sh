@@ -10,8 +10,8 @@
 # ../boot-state-core.sh. This file adds ONLY the grubenv storage.
 #
 # WHY THIS EXISTS (task 33, decision D1 platform = x86; analogous to D3 on RK3588):
-# x86 boots via UEFI -> GRUB. Unlike the staged RK3588 vendor U-Boot
-# ENV_IS_NOWHERE — no working fw_setenv, hence the RK text-file backend), GRUB has
+# x86 boots via UEFI -> GRUB. Unlike the RK3588 loaders, which share no
+# saved environment (hence their record on the FAT boot partition), GRUB has
 # FULL persistent-env support through the `grubenv` block + `grub-editenv`. So the
 # A/B state lives in the grubenv file on the EFI System Partition, written by BOTH
 # the in-GRUB selector (`grub.cfg`, via load_env/save_env) AND userspace (the RAUC
@@ -73,6 +73,8 @@ BOOT_STATE_TOOL="x86-boot-state"
 # leaving a known-bad slot nominated. Making the two platforms agree here would be
 # a behaviour change, so the extraction keeps each side's existing answer.
 BOOT_STATE_KEEP_LAST_SLOT=0
+# The grubenv keeps no OK bits: the last resort stays the head of BOOT_ORDER.
+BOOT_STATE_OK_BITS=0
 
 # The shared core: beside this file in the repo tree, or at its installed device
 # path. CERALIVE_BOOT_STATE_CORE overrides both for a staged/test layout.

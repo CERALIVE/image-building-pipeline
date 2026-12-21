@@ -18,7 +18,7 @@ The conclusion rests on four independently checkable facts:
 
 1. RAUC writes only the inactive `rootfs` slot. The 16 MiB raw gap containing
    idbloader, U-Boot and ATF, and the shared FAT boot partition containing
-   `boot.scr`, `cera_board.env` and `boot_state.txt`, are not RAUC slots.
+   `boot.scr`, `cera_board.env` and the boot record, are not RAUC slots.
    `mkosi/platform/boot/install-boot.sh` installs those boot-partition artifacts
    only while assembling a full `.raw`; `mkosi/runtime/rauc/system.conf` exposes
    only `rootfs_a`, `rootfs_b`, and the data-backed certificate placeholder to
@@ -48,7 +48,7 @@ The conclusion rests on four independently checkable facts:
 The attempted drill also established one Trixie-only config constraint. RAUC
 1.13 hard-rejects `bootloader=custom` combined with RAUC's native
 `boot-attempts=` key, which is supported only by `uboot` and `barebox`. The
-RK3588 custom backend already owns the attempt budget in FAT `boot_state.txt`, so
+RK3588 custom backend already owns the attempt budget in the FAT boot record, so
 the three custom config writers now omit that key with no substitute. The
 opt-in real-RAUC contract loads the authoritative generated config and starts the
 service; an injected `boot-attempts=3` is its negative control.

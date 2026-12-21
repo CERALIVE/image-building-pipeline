@@ -8,8 +8,8 @@
 #   [handlers]
 #   bootloader-custom-backend=/usr/lib/rauc/ceralive-rauc-boot-adapter
 #
-# WHY custom (decision D3): the staged RK3588 vendor U-Boot (ENV_IS_NOWHERE) has
-# no working `fw_setenv`, so RAUC's stock `bootloader=uboot` backend cannot persist
+# WHY custom (decision D3): the pinned RK3588 loaders share no saved environment (none
+# on the Orange Pi, SPI flash on the Rock), so RAUC's stock `bootloader=uboot` backend cannot persist
 # BOOT_ORDER / bootcount. We keep that exact A/B+bootcount model in a checked record
 # on the FAT `boot` partition instead of U-Boot env — see ceralive-boot-state.sh.
 #
@@ -29,12 +29,15 @@
 #       Print the bootname of the slot marked primary (the one that boots next).
 #   set-primary  <bootname>     -> ceralive-boot-state set-primary <bootname>
 #       Mark <bootname> primary (RAUC calls this to activate a freshly-installed
-#       slot). Moves it to the head of BOOT_ORDER and resets its attempt budget.
+#       slot). Moves it to the head of BOOT_ORDER, resets its attempt budget and
+#       clears its proven bit. Refused when no proven slot would remain listed.
 #   get-state    <bootname>     -> ceralive-boot-state get-state <bootname>
 #       Print "good" or "bad" for <bootname>.
 #   set-state    <bootname> <good|bad>
 #                               -> ceralive-boot-state set-state <bootname> <...>
-#       Mark <bootname> good (healthy; reset attempts) or bad (faulty; drop it).
+#       Mark <bootname> good (healthy; reset attempts, set its proven bit) or bad
+#       (faulty; drop it from both copies of the record, or return an error). The only
+#       listed slot is the exception: it stays listed with its bit, and this succeeds.
 #
 # `bootname` is the RAUC slot bootname from system.conf (A or B), identical to the
 # slot identifiers ceralive-boot-state uses — no translation needed.
@@ -50,10 +53,10 @@ set -euo pipefail
 die() { printf 'ceralive-rauc-boot-adapter: %s\n' "$*" >&2; exit 1; }
 
 # Direct RAUC mark-active/mark-good calls do not run a bundle's install-check.
-require_v2_selector() {
+require_v3_selector() {
   bash "${CERALIVE_BOOT_SCRIPT_ABI:-/usr/lib/ceralive/boot-script-abi.sh}" \
     "${CERALIVE_BOOT_DIR:-/boot}/boot.scr" ||
-    die 'boot.scr is not a verified v2 selector; refusing to change the boot record'
+    die 'boot.scr is not a verified v3 selector; refusing to change the boot record'
 }
 
 # Locate the state helper: the installed device path first, then a sibling copy so
@@ -109,7 +112,7 @@ main() {
       ;;
     set-primary)
       local slot="${1:-}"; [[ -n "${slot}" ]] || die "set-primary needs a bootname"
-      require_v2_selector
+      require_v3_selector
       "${boot_state}" set-primary "${slot}"
       ;;
     get-state)
@@ -119,7 +122,7 @@ main() {
     set-state)
       local slot="${1:-}" state="${2:-}"
       [[ -n "${slot}" && -n "${state}" ]] || die "set-state needs: <bootname> <good|bad>"
-      require_v2_selector
+      require_v3_selector
       "${boot_state}" set-state "${slot}" "${state}"
       ;;
     -h|--help|"")

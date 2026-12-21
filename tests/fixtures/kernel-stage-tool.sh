@@ -262,13 +262,15 @@ EOF
     if [[ "${FAIL_TOOL:-}" == stale-readback && "${*: -1}" == "${FIXTURE}/state/kernel-state.json" ]]; then
       exit 0
     fi
-    [[ "${FAIL_RECORD_IO:-}" != rename || "${*: -1}" != "${CERALIVE_BOOT_STATE_FILE}" ]] || exit 1
     exec /usr/bin/mv "$@" ;;
+  dd)
+    [[ "${FAIL_RECORD_IO:-}" != spare-write || " $* " != *" of=${CERALIVE_BOOT_STATE_FILE}.2 "* ]] || exit 1
+    exec /usr/bin/dd "$@" ;;
   sync)
     event "sync $*"
     if [[ "${1:-}" == -f ]]; then
       case "${FAIL_RECORD_IO:-}:${2##*/}" in
-        temp-sync:.boot_state.*|record-sync:boot_state.txt|record-sync:boot) exit 1 ;;
+        spare-sync:boot_state.2|used-sync:boot_state.1) exit 1 ;;
       esac
       exec /usr/bin/sync "$@"
     fi

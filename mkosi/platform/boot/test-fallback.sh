@@ -16,11 +16,10 @@
 #      ENV (console/fdtfile differ per board) — nothing hardcoded.
 #   7. Run the selector's record-admission boundary; check the remaining
 #      U-Boot wiring for decrement, board config and PARTLABEL selection.
-#   8. Corruption resilience: the version-2 record (U-Boot `env export -c`) is the
-#      only authority. A truncated / empty / missing / bad-CRC / legacy-text /
-#      malformed record is refused loudly and never replaced by defaults, and a
-#      valid record survives every rewrite. Userspace replacement is a
-#      same-filesystem rename, so `mv` never degrades into copy-then-unlink.
+#   8. Corruption resilience: the version-3 record (U-Boot `env export -c`) is the
+#      only authority. When both copies are truncated / empty / missing / bad-CRC /
+#      legacy-text / malformed it is refused loudly and never replaced by defaults;
+#      one good copy is enough. Writes stay in place: no rename, no staging file.
 #
 # Run:  mkosi/platform/boot/test-fallback.sh
 #
@@ -35,7 +34,7 @@ INSTALL="${BOOT_DIR}/install-boot.sh"
 
 WORK="$(mktemp -d)"
 trap 'rm -rf "${WORK}"' EXIT
-STATE="${WORK}/boot_state.txt"
+STATE="${WORK}/boot_state"
 
 # Result bookkeeping + assertions: the ONE shared copy (tests/lib/assertions.sh).
 # It supplies PASS/FAIL, ok/bad and assert_eq/assert_contains with byte-identical
@@ -100,20 +99,24 @@ adapter set-primary B
 assert_eq "after set-primary B"     "B" "$(adapter get-primary)"
 assert_eq "B_LEFT reset to 3"       "3" "$(bs get-left B)"
 assert_eq "backend get-state A"     "good" "$(adapter get-state A)"
+if adapter set-state A bad 2>"${WORK}/adapter.log"; then bad "dropped the only proven slot during a trial"; \
+  else assert_contains "the only proven slot cannot be dropped during a trial" "${WORK}/adapter.log" "without a slot confirmed healthy"; fi
+assert_eq "refusal keeps both slots" "B A" "$(bs get-order)"
+adapter set-state B good
 adapter set-state A bad
 assert_eq "A marked bad -> dropped" "bad" "$(adapter get-state A)"
 assert_eq "BOOT_ORDER drops A"      "B" "$(bs get-order)"
 adapter set-state A good
 assert_eq "A marked good -> back"   "good" "$(adapter get-state A)"
-cp "${STATE}" "${WORK}/state.before"
+boot_record_copy "${STATE}" "${WORK}/state.before"
 printf 'echo legacy selector\n' >"${WORK}/legacy.cmd"
 boot_scr_compile "${WORK}/legacy.cmd" "${WORK}/boot.scr" || exit 1
 for op in 'set-primary A' 'set-state B bad'; do
   read -r -a args <<<"${op}"
   if ! adapter "${args[@]}" 2>"${WORK}/adapter.log" &&
-     grep -q 'boot.scr is not a verified v2 selector' "${WORK}/adapter.log" &&
-     cmp -s "${STATE}" "${WORK}/state.before"; then
-    ok "backend refuses ${op} beside a legacy selector without writing the v2 record"
+     grep -q 'boot.scr is not a verified v3 selector' "${WORK}/adapter.log" &&
+     boot_record_same "${STATE}" "${WORK}/state.before"; then
+    ok "backend refuses ${op} beside a legacy selector without writing the v3 record"
   else
     bad "backend ${op} did not refuse the mixed pair"
   fi
@@ -209,8 +212,8 @@ if [[ ! -f "${guardroot}/etc/rauc/system.conf" ]]; then ok "no system.conf writt
 
 echo
 echo "### 7. boot.scr.cmd (U-Boot path) matches the tested engine"
-assert_contains "decrements A counter (bootcount)" "${BOOT_DIR}/boot.scr.cmd" "setenv BOOT_A_LEFT \"\${cera_next}\""
-assert_contains "decrements B counter (bootcount)" "${BOOT_DIR}/boot.scr.cmd" "setenv BOOT_B_LEFT \"\${cera_next}\""
+assert_contains "decrements A counter (bootcount)" "${BOOT_DIR}/boot.scr.cmd" "setenv cera_al \"\${cera_next}\""
+assert_contains "decrements B counter (bootcount)" "${BOOT_DIR}/boot.scr.cmd" "setenv cera_bl \"\${cera_next}\""
 # The board's U-Boot has no CONFIG_CMD_SETEXPR, so an arithmetic decrement silently
 # no-ops and a dead slot retries forever. Executable proof: tests/boot-script-sanitize.test.sh.
 if grep -vE '^[[:space:]]*#' "${BOOT_DIR}/boot.scr.cmd" | grep -c 'setexpr' >/dev/null; then
@@ -219,26 +222,28 @@ else
   ok "boot.scr.cmd depends on no arithmetic command"
 fi
 assert_contains "aborts rather than booti-ing an unloaded kernel" "${BOOT_DIR}/boot.scr.cmd" "FATAL /boot/Image missing"
-assert_contains "persists state via fatwrite"      "${BOOT_DIR}/boot.scr.cmd" "fatwrite \${devtype} \${devnum}:1 \${loadaddr} boot_state.txt"
+assert_contains "persists state via fatwrite"      "${BOOT_DIR}/boot.scr.cmd" "fatwrite \${devtype} \${devnum}:1 \${loadaddr} boot_state.\${cera_copy}"
 selector_fat="${WORK}/selector-fat"
 mkdir -p "${selector_fat}"
 printf 'console=ttyS2,1500000\nfdtfile=rk3588-rock-5b-plus.dtb\ncera_transient_bootargs=owner-setting\n' \
   >"${selector_fat}/cera_board.env"
-boot_record "${selector_fat}/boot_state.txt" BOOT_STATE_VERSION=2 'BOOT_ORDER=A B' \
-  BOOT_A_LEFT=3 BOOT_B_LEFT=3 cera_transient_bootargs=foreign-setting
+boot_record "${selector_fat}/boot_state.1" BOOT_STATE_VERSION=3 BOOT_GENERATION=1 BOOT_A_OK=1 BOOT_B_OK=1 \
+  'BOOT_ORDER=A B' BOOT_A_LEFT=3 BOOT_B_LEFT=3 cera_transient_bootargs=foreign-setting
+cp "${selector_fat}/boot_state.1" "${selector_fat}/boot_state.2"
 boot_scr_run "${selector_fat}" "${WORK}/selector.result"
 assert_eq "checked record import does not alter a foreign environment variable" \
-  owner-setting "$(cat "${WORK}/selector.result.foreign")"
+  owner-setting "$(sort -u "${WORK}/selector.result.foreign")"
 [[ ! -s "${WORK}/selector.result.unchecked" ]] \
   && ok "CRC-valid state never reaches unchecked operations" \
   || bad "unchecked record operation: $(<"${WORK}/selector.result.unchecked")"
 
 printf 'BOOT_ORDER=A B\nBOOT_A_LEFT=3\nBOOT_B_LEFT=3\n' >"${WORK}/legacy-state"
-cp "${WORK}/legacy-state" "${selector_fat}/boot_state.txt"
+cp "${WORK}/legacy-state" "${selector_fat}/boot_state.1"
+cp "${WORK}/legacy-state" "${selector_fat}/boot_state.2"
 boot_scr_run "${selector_fat}" "${WORK}/selector.result"
 if [[ "$(<"${WORK}/selector.result")" == ABORTED &&
       ! -s "${WORK}/selector.result.loads" && ! -s "${WORK}/selector.result.writes" ]] &&
-   cmp -s "${WORK}/legacy-state" "${selector_fat}/boot_state.txt"; then
+   cmp -s "${WORK}/legacy-state" "${selector_fat}/boot_state.1" && cmp -s "${WORK}/legacy-state" "${selector_fat}/boot_state.2"; then
   ok "legacy text cannot admit a slot or cause a write"
 else
   bad "selector accepted or rewrote a legacy record"
@@ -254,27 +259,29 @@ assert_contains "accepts volatile one-boot arguments" "${BOOT_DIR}/boot.scr.cmd"
 assert_contains "clears volatile arguments before boot" "${BOOT_DIR}/boot.scr.cmd" 'setenv cera_transient_bootargs'
 
 echo
-echo "### 8. Corruption resilience — atomic write + CRC validation + fail-closed reads"
-# A power-loss during the FAT rewrite can leave boot_state.txt truncated, empty or
-# byte-flipped. A present file MUST fail loudly on any validation error rather than
-# fabricating a recovery state. U-Boot writes the same checksum-protected record
-# (`env export -c`), so a valid record is never mistaken for corruption, and a
-# missing or legacy text file is no record at all.
+echo "### 8. Corruption resilience — in-place writes + CRC validation + fail-closed reads"
+# A power-loss during a FAT rewrite can leave the copy being written truncated, empty
+# or byte-flipped. With both copies bad, reads MUST fail loudly rather than fabricate
+# a recovery state. U-Boot writes the same checksum-protected record (`env export
+# -c`), so a valid record is never mistaken for corruption, and a missing or legacy
+# text file is no record at all. tests/boot-record-pair.test.sh covers one bad copy.
 
 # 8a. init writes the 4 KiB record U-Boot's `env import -c` accepts.
 bs init >/dev/null
-assert_eq "init writes a 4096-byte record" 4096 "$(stat -c '%s' "${STATE}")"
-assert_eq "U-Boot imports the record init wrote" $'BOOT_STATE_VERSION=2\nBOOT_ORDER=A B' \
-  "$(python3 -I "${BOOT_DIR}/../../../tests/lib/uboot-env-c.py" import "${STATE}" 1000 BOOT_STATE_VERSION BOOT_ORDER | sort -r)"
+assert_eq "init writes two equal 4096-byte copies" "4096 same" \
+  "$(stat -c '%s' "${STATE}.1") $(cmp -s "${STATE}.1" "${STATE}.2" && echo same)"
+assert_eq "U-Boot imports the record init wrote" $'BOOT_STATE_VERSION=3\nBOOT_ORDER=A B\nBOOT_GENERATION=1' \
+  "$(python3 -I "${BOOT_DIR}/../../../tests/lib/uboot-env-c.py" import "${STATE}.1" 1000 BOOT_STATE_VERSION BOOT_GENERATION BOOT_ORDER | sort -r)"
 
 # 8b. A valid CRC is trusted: a decremented (non-default) state is NOT reset.
 bs boot-select >/dev/null            # A_LEFT 3 -> 2, rewritten with a fresh CRC
 assert_eq "valid CRC preserved (no false reset)" "2" "$(bs get-left A)"
 
-# 8c. BAD CRC -> loud refusal (the byte-flip / partial-write case). Offset 30 is
+# 8c. BAD CRC -> loud refusal (the byte-flip / partial-write case). Offset 42 is
 # BOOT_B_LEFT's digit: 1 -> 3 still decodes to valid fields, so only the CRC can refuse it.
 boot_record_state "${STATE}" 'B A' 1 1
-printf '3' | dd of="${STATE}" bs=1 seek=30 conv=notrunc status=none
+for n in 1 2; do printf '3' | dd of="${STATE}.${n}" bs=1 seek=42 conv=notrunc status=none; done
+assert_eq "the flipped byte is BOOT_B_LEFT's digit" 1 "$(tr '\0' '\n' <"${STATE}.1" | grep -c '^BOOT_B_LEFT=3$')"
 if bs get-order >"${STATE}.out" 2>&1; then bad "bad-CRC was accepted"
 elif grep -q 'CRC mismatch' "${STATE}.out"; then ok "bad-CRC is refused"
 else bad "bad-CRC refused for another reason: $(cat "${STATE}.out")"; fi
@@ -282,20 +289,21 @@ rm -f "${STATE}.out"
 
 # 8d. TRUNCATED file (cut off mid-write) -> loud refusal.
 boot_record_state "${STATE}" 'A B' 2 3
-truncate -s 40 "${STATE}"
+truncate -s 40 "${STATE}".[12]
 if bs get-order >/dev/null 2>&1; then bad "truncated state was accepted"; else ok "truncated state is refused"; fi
 
 # 8e. EMPTY file (0 bytes) -> loud refusal.
-: >"${STATE}"
+: >"${STATE}.1"
+: >"${STATE}.2"
 if bs get-order >/dev/null 2>&1; then bad "empty state was accepted"; else ok "empty state is refused"; fi
 
 # 8f. MISSING file -> refused; nothing is fabricated, in memory or on disk.
-rm -f "${STATE}"
+rm -f "${STATE}".[12]
 if bs get-order >/dev/null 2>&1; then bad "missing state was answered with defaults"; else ok "missing state is refused"; fi
-if [[ ! -e "${STATE}" ]]; then ok "missing -> no fabricated state file created"; else bad "missing -> unexpected state file created"; fi
+if [[ ! -e "${STATE}.1" && ! -e "${STATE}.2" ]]; then ok "missing -> no fabricated state file created"; else bad "missing -> unexpected state file created"; fi
 
-# 8g. The LEGACY text record (pre-v2 selector) is not a version-2 record: refused.
-printf 'BOOT_ORDER=A B\nBOOT_A_LEFT=2\nBOOT_B_LEFT=3\n' >"${STATE}"
+# 8g. The LEGACY text record (pre-checked selector) is not a version-3 record: refused.
+printf 'BOOT_ORDER=A B\nBOOT_A_LEFT=2\nBOOT_B_LEFT=3\n' | tee "${STATE}.1" >"${STATE}.2"
 if bs get-left A >/dev/null 2>&1; then bad "legacy text record was trusted"; else ok "legacy text record is refused"; fi
 
 boot_record_state "${STATE}" 'A A' 2 3
@@ -304,31 +312,22 @@ if bs get-order >/dev/null 2>&1; then bad "duplicate BOOT_ORDER was accepted"; e
 boot_record_state "${STATE}" 'B A' 3 999
 if bs get-left B >/dev/null 2>&1; then bad "counter above budget was accepted"; else ok "counter above budget is refused"; fi
 
-boot_record_state "${STATE}" 'A' 1 0
+boot_record_state "${STATE}" 'A' 1 0 10
 bs set-state A bad
 assert_eq "last bad slot remains the last-resort order" "A" "$(bs get-order)"
 assert_eq "last bad slot has zero attempts" "0" "$(bs get-left A)"
 assert_eq "all-bad state last-resorts deterministically" "A rootfs_a" "$(bs boot-select)"
 
-# 8h. Atomic replacement requires source and destination on the same filesystem.
-# Reject any cross-directory mv, then point the legacy staging override elsewhere;
-# init must still succeed because the temporary file belongs beside boot_state.txt.
-real_mv="$(command -v mv)"
-mv_guard_dir="${WORK}/mv-guard"; mkdir -p "${mv_guard_dir}" "${WORK}/elsewhere"
-cat >"${mv_guard_dir}/mv" <<'EOF'
-#!/usr/bin/env bash
-args=("$@")
-src="${args[${#args[@]}-2]}"
-dst="${args[${#args[@]}-1]}"
-[[ "$(dirname -- "${src}")" == "$(dirname -- "${dst}")" ]] || exit 97
-exec "${CERALIVE_TEST_REAL_MV}" "${args[@]}"
-EOF
-chmod +x "${mv_guard_dir}/mv"
-samefs_rc=0
-CERALIVE_BOOT_STATE_FILE="${STATE}" CERALIVE_BOOT_STATE_STAGEDIR="${WORK}/elsewhere" \
-  CERALIVE_TEST_REAL_MV="${real_mv}" PATH="${mv_guard_dir}:${PATH}" \
-  bash "${STATE_HELPER}" init >/dev/null || samefs_rc=$?
-assert_eq "state replacement stays on the boot filesystem" "0" "${samefs_rc}"
+# 8h. Both copies share one FAT. A rename or a new file rewrites directory entries and
+# cluster chains that both depend on, so a write must reuse each file as it is.
+bs init >/dev/null
+mkdir -p "${WORK}/no-mv"; printf '#!/bin/sh\nexit 97\n' >"${WORK}/no-mv/mv"; chmod +x "${WORK}/no-mv/mv"
+inodes_before="$(stat -c '%i' "${STATE}".[12])"
+files_before="$(ls -A "${WORK}")"
+in_place_rc=0; PATH="${WORK}/no-mv:${PATH}" bs set-state B bad || in_place_rc=$?
+assert_eq "record writes need no rename" "0" "${in_place_rc}"
+assert_eq "record writes keep both files" "${inodes_before}" "$(stat -c '%i' "${STATE}".[12])"
+assert_eq "record writes leave no other file" "${files_before}" "$(ls -A "${WORK}")"
 
 echo
 echo "### 9-10. Streaming health gate — offline satisfiable, dead encoder fatal (T15)"

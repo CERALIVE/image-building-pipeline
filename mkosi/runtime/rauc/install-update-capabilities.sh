@@ -53,13 +53,13 @@ if [[ -n "${KERNEL_STAGE_MIN_CERAUI}" && -r "${kernel_pins}" &&
   fi
 fi
 # kernel-stage-recover: the stager's `--recover` contract (exit 0 only once the attempt
-# is settled) over the version-2 boot-state record. CeraUI validates features against a
+# is settled) over the version-3 boot-state record. CeraUI validates features against a
 # closed list and refuses the whole file on an unknown one, so this also needs a
 # minimum CeraUI that knows the token. No released CeraUI does yet: unset stays OFF.
 KERNEL_STAGE_RECOVER_MIN_CERAUI="${KERNEL_STAGE_RECOVER_MIN_CERAUI-}"
 recover_feature=""
 if [[ -n "${kernel_feature}" && -n "${KERNEL_STAGE_RECOVER_MIN_CERAUI}" ]] &&
-  grep -Fxqs 'BOOT_STATE_RECORD_VERSION=2' "$root/usr/bin/ceralive-boot-state" &&
+  grep -Fxqs 'BOOT_STATE_RECORD_VERSION=3' "$root/usr/bin/ceralive-boot-state" &&
   grep -Fxqs 'readonly KERNEL_STAGE_RECOVER_CONTRACT_VERSION=2' \
     "$root/usr/lib/ceralive/ceralive-kernel-stage" &&
   dpkg --validate-version "${KERNEL_STAGE_RECOVER_MIN_CERAUI}" >/dev/null 2>&1 &&

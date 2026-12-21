@@ -277,7 +277,7 @@ build_missing_artifact_image() {
 @test "RK3588 rootfs explicitly and exclusively mounts shared XBOOTLDR state at /boot" {
   local root="$BATS_TEST_TMPDIR/rootfs-boot-mount"
   local conflict="$BATS_TEST_TMPDIR/rootfs-conflicting-boot-mount"
-  local state_file_default="STATE_FILE=\"\${CERALIVE_BOOT_STATE_FILE:-/boot/boot_state.txt}\""
+  local state_file_default="STATE_FILE=\"\${CERALIVE_BOOT_STATE_FILE:-/boot/boot_state}\""
   local install_env=(
     SERIAL_CONSOLE=ttyS2:1500000
     DTB_NAME=rk3588-rock-5b-plus.dtb
@@ -356,13 +356,16 @@ build_missing_artifact_image() {
     -d "${PREFLASH_LEGACY_SELECTOR_SOURCE:-$BATS_TEST_TMPDIR/legacy.cmd}" "$legacy"
   cp --reflink=auto --sparse=always "$base/image.raw" "$image"
   mcopy -o -i "$image@@$offset" "$legacy" ::/boot.scr
-  cmp <(mtype -i "$base/image.raw@@$offset" ::/boot_state.txt) \
-    <(mtype -i "$image@@$offset" ::/boot_state.txt)
+  local copy
+  for copy in 1 2; do
+    cmp <(mtype -i "$base/image.raw@@$offset" "::/boot_state.$copy") \
+      <(mtype -i "$image@@$offset" "::/boot_state.$copy")
+  done
 
   run bash "$PREFLASH" --image "$image" "${args[@]}"
   [ "$status" -eq 1 ]
   [[ "$output" == *"[FAIL] Boot partition:"* ]]
-  [[ "$output" == *"boot.scr is not a verified v2 selector"* ]]
+  [[ "$output" == *"boot.scr is not a verified v3 selector"* ]]
   [[ "$output" == *"[PASS] Boot state: BOOT_ORDER=A B"* ]]
 }
 
@@ -478,13 +481,14 @@ build_missing_artifact_image() {
   bytes="$(stat -c '%s' "$base/image.raw")"
   (( bytes >= 15000000000 )) || bytes=15000000000
   corrupt="$BATS_TEST_TMPDIR/stale-state.raw"
-  state="$BATS_TEST_TMPDIR/boot_state.txt"
+  state="$BATS_TEST_TMPDIR/boot_state"
   cp --sparse=always "$base/image.raw" "$corrupt"
   # Same envelope/CRC algorithm for both inputs. Only A's counter differs.
   for a in 3 99; do
     python3 -I "$PIPELINE_DIR/tests/lib/uboot-env-c.py" export 1000 "$state" \
-      BOOT_STATE_VERSION=2 'BOOT_ORDER=A B' "BOOT_A_LEFT=$a" BOOT_B_LEFT=3
-    mcopy -o -i "$corrupt@@16777216" "$state" ::/boot_state.txt
+      BOOT_STATE_VERSION=3 BOOT_GENERATION=1 BOOT_A_OK=1 BOOT_B_OK=1 'BOOT_ORDER=A B' "BOOT_A_LEFT=$a" BOOT_B_LEFT=3
+    mcopy -o -i "$corrupt@@16777216" "$state" ::/boot_state.1
+    mcopy -o -i "$corrupt@@16777216" "$state" ::/boot_state.2
     run bash "$PREFLASH" \
       --image "$corrupt" --bundle "$base/update.raucb" \
       --board rock-5b-plus --keyring "$base/keyring.pem" --target-size-bytes "$bytes"
@@ -496,8 +500,33 @@ build_missing_artifact_image() {
       [[ "$output" == *"[FAIL] Boot state"* && "$output" == *"invalid state fields"* ]]
     fi
   done
+  # Factory media with only one good copy has already lost its spare.
+  mcopy -o -i "$corrupt@@16777216" "$state" ::/boot_state.1
+  mdel -i "$corrupt@@16777216" ::/boot_state.2
+  mcopy -i "$base/image.raw@@16777216" ::/boot_state.1 "$state.good"
+  mcopy -o -i "$corrupt@@16777216" "$state.good" ::/boot_state.1
+  run bash "$PREFLASH" \
+    --image "$corrupt" --bundle "$base/update.raucb" \
+    --board rock-5b-plus --keyring "$base/keyring.pem" --target-size-bytes "$bytes"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"[FAIL] Boot state"* ]]
+  # Two good copies, but the older one would start only B if it had to speak alone.
+  for copy in 1 2; do
+    local order='A B' ok=1
+    if [[ "$copy" == 2 ]]; then order=B ok=0; fi
+    python3 -I "$PIPELINE_DIR/tests/lib/uboot-env-c.py" export 1000 "$state" BOOT_STATE_VERSION=3 \
+      "BOOT_GENERATION=$((3 - copy))" "BOOT_A_OK=$ok" BOOT_B_OK=1 "BOOT_ORDER=$order" "BOOT_A_LEFT=$((ok * 3))" BOOT_B_LEFT=3
+    mcopy -o -i "$corrupt@@16777216" "$state" "::/boot_state.$copy"
+  done
+  run bash "$PREFLASH" \
+    --image "$corrupt" --bundle "$base/update.raucb" \
+    --board rock-5b-plus --keyring "$base/keyring.pem" --target-size-bytes "$bytes"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"[FAIL] Boot state"* ]]
+
   printf 'BOOT_ORDER=A B\nBOOT_A_LEFT=3\nBOOT_B_LEFT=3\n' >"$state"
-  mcopy -o -i "$corrupt@@16777216" "$state" ::/boot_state.txt
+  mcopy -o -i "$corrupt@@16777216" "$state" ::/boot_state.1
+  mcopy -o -i "$corrupt@@16777216" "$state" ::/boot_state.2
 
   run bash "$PREFLASH" \
     --image "$corrupt" --bundle "$base/update.raucb" \
@@ -505,7 +534,7 @@ build_missing_artifact_image() {
     --target-size-bytes "$bytes"
   [ "$status" -ne 0 ]
   [[ "$output" == *"[FAIL] Boot state"* ]]
-  [[ "$output" == *"not a version-2 record"* ]]
+  [[ "$output" == *"not a version-3 record"* ]]
 }
 
 @test "blocking v2 gate includes boot fallback rollback real RAUC and preflash negatives" {

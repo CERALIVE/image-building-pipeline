@@ -2,6 +2,9 @@
 # RAUC 1.15.2 runs this before its handler can change slot status or contents.
 set -euo pipefail
 set -f
+# Every refusal below ends here and prints one line: the step that did not hold.
+reason='The bundle targets are not the slots of this device.'
+trap '(( $? == 0 )) || printf "<< error %s\n" "${reason}"' EXIT
 # Certificate rotation has no OS image and cannot install a selector. Only
 # exempt the existing cert-only handler path, not unknown or mixed payloads.
 seen_cert=0
@@ -17,9 +20,8 @@ for index in ${RAUC_TARGET_SLOTS:-}; do
   esac
 done
 [[ -n $root || $seen_cert == 0 ]] || exit 0
-if [[ "${RAUC_META_CERALIVE_BOOT_STATE_VERSION:-}" != 2 ]]; then
-  message='is13_bundle_generation_refused: This device requires a v2 bundle; pre-v2 bundles cannot be installed.'
-  printf '<< error %s\n' "${message}"
+if [[ "${RAUC_META_CERALIVE_BOOT_STATE_VERSION:-}" != 3 ]]; then
+  reason='is13_bundle_generation_refused: This device requires a v3 bundle; pre-v3 bundles cannot be installed.'
   exit 1
 fi
 [[ -n $root ]] || exit 0 # Single-slot media have no rootfs target.
@@ -29,26 +31,59 @@ target=${!bootname:-}
 [[ ${!slot_class:-} == rootfs ]] || exit 1
 case "${RAUC_CURRENT_BOOTNAME:-}:$target" in A:B|B:A) ;; *) exit 1 ;; esac
 
+# RAUC runs the bundle's signed install-check only after this handler. Ask it now, so
+# that a refused bundle leaves an update already waiting on this slot alone.
+reason='The RAUC system configuration cannot be read.'
+compatible="$(sed -n 's/^compatible=//p' "${RAUC_SYSTEM_CONFIG:-/etc/rauc/system.conf}")" || exit 1
+verdict="$(RAUC_SYSTEM_COMPATIBLE="$compatible" RAUC_MF_COMPATIBLE="${RAUC_META_CERALIVE_COMPATIBLE:-}" \
+  "${RAUC_BUNDLE_MOUNT_POINT:-}/install-check.sh" install-check 2>&1)" || {
+  reason=${verdict##*$'\n'}
+  exit 1
+}
+
 # Do not call back into RAUC. After install-check, its default handler
 # durably unlists this slot through the adapter before saving pending.
+reason='The update state directory on /data is not available.'
 dir=${CERALIVE_UPDATE_STATE_DIR:-/data/ceralive/update-state}
 [[ -n ${CERALIVE_UPDATE_STATE_DIR:-} ]] || mountpoint -q /data
 # shellcheck source=mkosi/runtime/ceralive-kernel-state-lib.sh
 source "${CERALIVE_KERNEL_STATE_LIB:-/usr/lib/ceralive/ceralive-kernel-state-lib.sh}"
-kernel_lock_activation 0
 [[ ! -L $dir ]]
+reason='Another process holds the activation lock. Retry when it has finished.'
+kernel_lock_activation 0
+reason='The update state directory on /data is not available.'
 if [[ ! -d $dir ]]; then
   install -d -m 0750 "$dir"
 fi
+reason='The kernel journal cannot be read. Retry after a healthy boot.'
 kernel_load_state "$dir"
 case "$KERNEL_STATE" in
   staging|staged|armed|activating|activated)
+    reason='The running slot is an unconfirmed kernel trial. Retry after a healthy boot.'
     [[ $KERNEL_TARGET == "$target" && $KERNEL_BOOTED == "$RAUC_CURRENT_BOOTNAME" ]]
+    reason='The waiting kernel update could not be retired.'
     kernel_transition failed kernel_interrupted ;;
 esac
+reason='The records of the target slot could not be retired.'
 if [[ $KERNEL_TARGET == "$target" ]]; then
   "${SYNC_BIN:-sync}" "$KERNEL_STATE_FILE"
   rm -f -- "$dir/kernel-stage-intent.json"
 fi
-rm -f -- "$dir/activation-armed" "$dir/slot-overlay-$target.json"
-"${SYNC_BIN:-sync}" "$dir"
+# Set the arm marker and the target overlay aside, flush, and only then delete them. If a
+# step fails they go back: RAUC then writes nothing, so a waiting update stays armed.
+aside=$dir/.retiring
+names=(activation-armed "slot-overlay-$target.json")
+put_back() {
+  for name in "${names[@]}"; do
+    [[ ! -e $aside/$name && ! -L $aside/$name ]] || mv -- "$aside/$name" "$dir/$name"
+  done
+  rmdir -- "$aside"
+}
+rm -rf -- "$aside"
+mkdir -m 0700 -- "$aside"
+for name in "${names[@]}"; do
+  [[ ! -e $dir/$name && ! -L $dir/$name ]] || mv -- "$dir/$name" "$aside/$name" || { put_back; exit 1; }
+done
+"${SYNC_BIN:-sync}" "$dir" || { put_back; exit 1; }
+# The retirement is durable now. Nothing reads what is left here, and the next run removes it.
+rm -rf -- "$aside" || true
