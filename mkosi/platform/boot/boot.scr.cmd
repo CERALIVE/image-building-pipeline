@@ -83,6 +83,7 @@ setenv cera_read_copy 'setenv BOOT_STATE_VERSION; setenv BOOT_GENERATION; setenv
 
 # A CRC only proves the bytes are the ones a writer meant: the fields must still be
 # exactly what both writers produce.
+setenv cera_use 0
 for cera_copy in 1 2; do
   run cera_read_copy
   if test "${BOOT_STATE_VERSION}" != "${cera_state_version}"; then setenv cera_good 0; fi
@@ -91,66 +92,43 @@ for cera_copy in 1 2; do
   if test "${BOOT_ORDER}" = "B A"; then setenv cera_seen 1; fi
   if test "${BOOT_ORDER}" = "A"; then setenv cera_seen 1; fi
   if test "${BOOT_ORDER}" = "B"; then setenv cera_seen 1; fi
-  if test "${cera_seen}" = "0"; then setenv cera_good 0; fi
-  setenv cera_seen 0
-  if test "${BOOT_A_LEFT}" = "0"; then setenv cera_seen 1; fi
-  if test "${BOOT_A_LEFT}" = "1"; then setenv cera_seen 1; fi
-  if test "${BOOT_A_LEFT}" = "2"; then setenv cera_seen 1; fi
-  if test "${BOOT_A_LEFT}" = "3"; then setenv cera_seen 1; fi
-  if test "${cera_seen}" = "0"; then setenv cera_good 0; fi
-  setenv cera_seen 0
-  if test "${BOOT_B_LEFT}" = "0"; then setenv cera_seen 1; fi
-  if test "${BOOT_B_LEFT}" = "1"; then setenv cera_seen 1; fi
-  if test "${BOOT_B_LEFT}" = "2"; then setenv cera_seen 1; fi
-  if test "${BOOT_B_LEFT}" = "3"; then setenv cera_seen 1; fi
-  if test "${cera_seen}" = "0"; then setenv cera_good 0; fi
-  setenv cera_seen 0
-  if test "${BOOT_A_OK}|${BOOT_B_OK}" = "0|0"; then setenv cera_seen 1; fi
-  if test "${BOOT_A_OK}|${BOOT_B_OK}" = "0|1"; then setenv cera_seen 1; fi
-  if test "${BOOT_A_OK}|${BOOT_B_OK}" = "1|0"; then setenv cera_seen 1; fi
-  if test "${BOOT_A_OK}|${BOOT_B_OK}" = "1|1"; then setenv cera_seen 1; fi
-  if test "${cera_seen}" = "0"; then setenv cera_good 0; fi
-  setenv cera_seen 0
-  if test "${BOOT_GENERATION}" -gt 0; then setenv cera_seen 1; fi
-  if test "${cera_seen}" = "0"; then setenv cera_good 0; fi
+  setenv cera_a 0; setenv cera_b 0
+  for n in 0 1 2 3; do
+    if test "${BOOT_A_LEFT}" = "${n}"; then setenv cera_a 1; fi
+    if test "${BOOT_B_LEFT}" = "${n}"; then setenv cera_b 1; fi
+  done
+  setenv cera_ok 0
+  for n in 0 1; do
+    if test "${BOOT_A_OK}" = "${n}"; then setenv cera_ok "${cera_ok}a"; fi
+    if test "${BOOT_B_OK}" = "${n}"; then setenv cera_ok "${cera_ok}b"; fi
+  done
+  if test "${cera_ok}" = "0ba"; then setenv cera_ok 0ab; fi
+  setenv cera_n 0
+  if test "${BOOT_GENERATION}" -gt 0; then setenv cera_n 1; fi
+  if test "${cera_seen}${cera_a}${cera_b}${cera_n}${cera_ok}" != "11110ab"; then setenv cera_good 0; fi
   setenv cera_good_${cera_copy} "${cera_good}"
-  setenv cera_gen_${cera_copy} "${BOOT_GENERATION}"
-  setenv cera_order_${cera_copy} "${BOOT_ORDER}"
-  setenv cera_al_${cera_copy} "${BOOT_A_LEFT}"
-  setenv cera_bl_${cera_copy} "${BOOT_B_LEFT}"
-  setenv cera_ao_${cera_copy} "${BOOT_A_OK}"
-  setenv cera_bo_${cera_copy} "${BOOT_B_OK}"
-done
-
-# --- choose the copy that speaks for the device. The numbers are compared, never
-#     computed. Two good copies with one generation but different slots or OK bits
-#     are not something a writer leaves: no copy is used.
-setenv cera_use 0
-if test "${cera_good_1}${cera_good_2}" = "10"; then setenv cera_use 1; fi
-if test "${cera_good_1}${cera_good_2}" = "01"; then setenv cera_use 2; fi
-if test "${cera_good_1}${cera_good_2}" = "11"; then
-  if test ${cera_gen_1} -gt ${cera_gen_2}; then setenv cera_use 1; fi
-  if test ${cera_gen_2} -gt ${cera_gen_1}; then setenv cera_use 2; fi
-  if test "${cera_gen_1}|${cera_order_1}|${cera_ao_1}|${cera_bo_1}" = "${cera_gen_2}|${cera_order_2}|${cera_ao_2}|${cera_bo_2}"; then
-    setenv cera_use 1
-    if test ${cera_al_1} -gt ${cera_al_2}; then setenv cera_use 2; fi
-    if test ${cera_bl_1} -gt ${cera_bl_2}; then setenv cera_use 2; fi
+  setenv cera_newer 0
+  if test "${cera_good}${cera_use}" = "10"; then setenv cera_newer 1; fi
+  if test "${cera_good}${cera_use}" = "11"; then
+    if test ${BOOT_GENERATION} -gt ${cera_gen}; then setenv cera_newer 1; fi
+    if test "${BOOT_GENERATION}" = "${cera_gen}"; then
+      if test ${cera_al} -gt ${BOOT_A_LEFT}; then setenv cera_newer 1; fi
+      if test ${cera_bl} -gt ${BOOT_B_LEFT}; then setenv cera_newer 1; fi
+      if test "${BOOT_ORDER}|${BOOT_A_OK}|${BOOT_B_OK}" != "${cera_order}|${cera_ao}|${cera_bo}"; then setenv cera_newer 0; setenv cera_use 0; fi
+    fi
   fi
-fi
+  if test "${cera_newer}" = "1"; then
+    setenv cera_use "${cera_copy}"; setenv cera_gen "${BOOT_GENERATION}"; setenv cera_order "${BOOT_ORDER}"
+    setenv cera_al "${BOOT_A_LEFT}"; setenv cera_bl "${BOOT_B_LEFT}"; setenv cera_ao "${BOOT_A_OK}"; setenv cera_bo "${BOOT_B_OK}"
+  fi
+done
 if test "${cera_use}" = "0"; then
-  echo "CeraLive: both boot state copies missing, damaged or not version ${cera_state_version} — no slot is booted"
+  echo "CeraLive: both boot state copies missing, damaged or not version ${cera_state_version} - no slot is booted"
   echo "CeraLive: automatic slot selection stopped; recovery.scr boots a chosen slot by hand"
   exit
 fi
-if test "${cera_use}" = "1"; then
-  setenv cera_gen "${cera_gen_1}"; setenv cera_order "${cera_order_1}"
-  setenv cera_al "${cera_al_1}"; setenv cera_bl "${cera_bl_1}"; setenv cera_ao "${cera_ao_1}"; setenv cera_bo "${cera_bo_1}"
-  setenv cera_spare 2
-else
-  setenv cera_gen "${cera_gen_2}"; setenv cera_order "${cera_order_2}"
-  setenv cera_al "${cera_al_2}"; setenv cera_bl "${cera_bl_2}"; setenv cera_ao "${cera_ao_2}"; setenv cera_bo "${cera_bo_2}"
-  setenv cera_spare 1
-fi
+setenv cera_spare 1
+if test "${cera_use}" = "1"; then setenv cera_spare 2; fi
 echo "CeraLive: boot state copies good=${cera_good_1}${cera_good_2} using=${cera_use} generation=${cera_gen}"
 echo "BOOT_ORDER=${cera_order} A_LEFT=${cera_al} A_OK=${cera_ao} B_LEFT=${cera_bl} B_OK=${cera_bo}"
 

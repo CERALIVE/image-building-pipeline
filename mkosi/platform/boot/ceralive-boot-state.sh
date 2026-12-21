@@ -198,11 +198,7 @@ load_state() {
   local one="" two="" error1="" error2="" g1 o1 k1 a1 b1 g2 o2 k2 a2 b2
   if read_copy "${STATE_FILE}.1"; then copy_fields one; fi
   error1="${COPY_ERROR}"
-  if [[ -n "${one}" ]] && cmp -s -- "${STATE_FILE}.1" "${STATE_FILE}.2" 2>/dev/null; then
-    two="${one}"
-  elif read_copy "${STATE_FILE}.2"; then
-    copy_fields two
-  fi
+  if read_copy "${STATE_FILE}.2"; then copy_fields two; fi
   error2="${COPY_ERROR}"
   [[ -n "${one}${two}" ]] || die "no usable boot state: ${STATE_FILE}.1 ${error1}; ${STATE_FILE}.2 ${error2}"
   IFS='|' read -r g1 o1 k1 a1 b1 <<<"${one}"
@@ -222,25 +218,24 @@ load_state() {
   BOOT_A_LEFT="${a1}"; BOOT_B_LEFT="${b1}"
 }
 
-# write_copy <file> <base64 record> — overwrite in place, flush, read back.
+# write_copy <file> — overwrite in place, flush, read back.
 write_copy() {
-  base64 -d <<<"$2" | dd of="$1" bs="${BOOT_STATE_RECORD_SIZE}" iflag=fullblock conv=notrunc status=none &&
+  encode_record | dd of="$1" bs="${BOOT_STATE_RECORD_SIZE}" iflag=fullblock conv=notrunc status=none &&
     { [[ "$(stat -c '%s' "$1")" == "${BOOT_STATE_RECORD_SIZE}" ]] || truncate -s "${BOOT_STATE_RECORD_SIZE}" -- "$1"; } &&
     sync -f "$1" || return 1
   # On FAT, follow filesystem writeback with a device cache flush.
-  sync "$1" && cmp -s -- <(base64 -d <<<"$2") "$1"
+  sync "$1" && cmp -s -- <(encode_record) "$1"
 }
 
 store_state() {
-  local purpose="${1:-}" encoded n good=0
+  local purpose="${1:-}" n good=0
   if [[ "${purpose}" != "spend" ]]; then
     BOOT_GENERATION=$(( ${BOOT_GENERATION:-0} + 1 + STATE_UNREADABLE ))
   fi
   state_fields_valid || die "refusing to write invalid state to ${STATE_FILE}"
   mkdir -p "$(dirname "${STATE_FILE}")"
-  encoded="$(encode_record | base64 -w0)" || die "cannot encode state for ${STATE_FILE}"
   for n in $(( 3 - STATE_COPY )) "${STATE_COPY}"; do
-    if write_copy "${STATE_FILE}.${n}" "${encoded}"; then
+    if write_copy "${STATE_FILE}.${n}"; then
       good=$(( good + 1 ))
     else
       printf '%s: %s.%s did not read back as written\n' "${BOOT_STATE_TOOL}" "${STATE_FILE}" "${n}" >&2
