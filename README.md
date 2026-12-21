@@ -922,8 +922,8 @@ the GPG-verified architecture index before its `.deb` is downloaded.
 The engine pin is `cerastream=2026.12.0`, the minimum version required by
 CeraUI v2026.12.2. The engine provides
 `cerastream-ipc-1` and depends on `gstreamer1.0-libuvcsrc`. The Rust sender is
-pinned to `srtla=4.3.0`; see the
-[December 5 pin receipt](docs/first-party-pin-currency.md#cerastream-and-srtla-pin-receipt-2026-12-05).
+pinned to `srtla=4.3.1`; see the
+[December 21 pin receipt](docs/first-party-pin-currency.md#srtla-pin-receipt-2026-12-21).
 The RK3588 plugin pin is `1.14.4+ceralive.8`. Its `rgaconvert` fit mode can
 preserve the input aspect ratio by adding black bars. The platform layer
 fetches the release URL and verifies its SHA-256. The commented rollback rows
