@@ -59,8 +59,9 @@ uses the presence of RAUC activation, not the RK3588 order or receipts.
 `os_install_decision` in `ceralive-kernel-state-lib.sh` is shared by activation,
 health, mirroring and staging. A completed installation waits until its
 selection is proven. A slot still next to boot is protected even if already
-selected. RAUC's `pending` means an incomplete write, not an installation
-waiting to start: the installation fields still describe the previous image.
+selected. When RAUC reports an installation status, only `ok` means success.
+`pending` retains the previous identity and `failed` records a new one, but
+neither can be activated. Once idle, a healthy source can replace either.
 A named marker authorizes selection, not a grant of more attempts. The gate
 uses the same rules for A and B. Passing it does not bypass kernel, health,
 RAUC idle or source identity checks.
@@ -289,6 +290,10 @@ re-arm a cancelled kernel because it is still staged.
 Not promised: if faulty storage or a manual restore puts back an older valid
 file, the device may act on it. If the boot record itself is damaged, automatic
 boot stops and needs manual recovery.
+
+If power is lost after RAUC saves `ok` but before the post-install hook removes
+an old kernel overlay, the slot stays excluded and updates are blocked until
+the OS is installed again successfully.
 
 Linux flushes the storage cache after writing back the FAT boot record. This
 keeps a refused kernel unlisted and protects the first OS install even when

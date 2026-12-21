@@ -95,13 +95,13 @@ history_install() {
   jq -c --arg mode "$mode" --arg stamp "$CUT_INSTALLED" '
     (.slots[][] | select(.state=="inactive").slot_status) |=
     if $mode=="pending" then .status="pending" | del(.checksum)
-    else .status="ok" | del(.activated) |
+    else .status=(if $mode=="failed" then "failed" else "ok" end) | del(.activated) |
       .installed={timestamp:$stamp,count:((.installed.count // 0)+1)} |
       .checksum.sha256=("c"*64) |
       if $mode=="different" then .bundle.hash=("f"*64) else . end end' \
     "$FIXTURE/rauc.json" >"$FIXTURE/new"
   mv "$FIXTURE/new" "$FIXTURE/rauc.json"
-  if [[ $mode != pending ]]; then
+  if [[ $mode != pending && $mode != failed ]]; then
     rm -f "$FIXTURE/state/slot-overlay-$(stage_target).json"
   fi
   if [[ -n ${HISTORY_FLUSHES:-} ]]; then cut_snapshot data; fi

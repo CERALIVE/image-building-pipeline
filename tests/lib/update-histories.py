@@ -102,8 +102,8 @@ def edges(phase, source, other):
     # A cut after the unlist flush retains the previous status; a second
     # boundary retains pending. A completed status save exposes a waiting OS.
     if phase in ("ready", "waiting"):
-        for op in ("unlist", "pending", "complete", "same", "different"):
-            after = phase if op == "unlist" else "ready" if op == "pending" else "waiting"
+        for op in ("unlist", "pending", "failed", "complete", "same", "different"):
+            after = phase if op == "unlist" else "ready" if op in ("pending", "failed") else "waiting"
             yield op, f"history_install {op}", after
         yield "reboot", f"cut_boot {source}; cut_health; stage_recover", phase
         if phase == "ready":
@@ -146,7 +146,7 @@ def cut_phase(before, after, image, name, source, other, previous):
     slots = order[b"BOOT_ORDER"].decode().split()
     primary = next(s for s in slots if int(order[f"BOOT_{s}_LEFT".encode()]))
     running = json.loads(image[F / "rauc.json"])["booted"]
-    if name in ("complete", "same", "different", "pending"):
+    if name in ("complete", "same", "different", "pending", "failed"):
         assert slots == [source]
         return before if image[F / "rauc.json"] == previous[F / "rauc.json"] else after
     if after == "staged":

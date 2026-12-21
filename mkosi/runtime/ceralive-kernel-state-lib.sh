@@ -65,7 +65,9 @@ os_install_decision() {
       return 0
     fi
   fi
-  if [[ $status == pending ]]; then
+  # RAUC records a new timestamp and count even on failure. Older records
+  # without a status still use the identity checks below.
+  if [[ -n $status && $status != ok ]]; then
     OS_DECISION=incomplete
     return 0
   fi

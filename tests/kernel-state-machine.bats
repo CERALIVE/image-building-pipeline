@@ -2111,6 +2111,25 @@ direct_reinstall() {
 @test "handoff matrix: direct reinstall A cut after pending save" { direct_reinstall A pending; }
 @test "handoff matrix: rollback without direct reinstall" { direct_reinstall B control; }
 
+@test "handoff matrix: failed OS write stays excluded but both writers can replace it" {
+  source "$ROOT/tests/lib/update-cuts.sh"
+  cut_fixture
+  export CUT_INSTALLED=2027-01-01T00:00:00Z
+  history_install failed
+  cut_boot A
+  cut_health
+  stage_recover
+  local arm=0 mirror=0 stage=0
+  bash "$ACTIVATE_SCRIPT" --arm || arm=$?
+  [ "$(real_selector get-order)" = A ]
+  [ "$(real_selector get-left B)" = 0 ]
+  cut_mirror || mirror=$?
+  stage_run || stage=$?
+  echo "CELL install/B/failed arm=$arm mirror=$mirror stage=$stage"
+  [ "$arm/$mirror/$stage" = 1/0/0 ]
+  assert_state staged
+}
+
 @test "bounded update histories preserve admission and boot continuity" {
   source "$ROOT/tests/lib/update-cuts.sh"
   cut_fixture
