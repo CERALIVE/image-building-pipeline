@@ -76,9 +76,12 @@ neither slot would then be proven.
 `BOOT_ORDER` returns success but does not remove it. The slot stays listed with 0 attempts
 and keeps its bit, so it starts as the last resort at every start. This comes from the
 earlier formats. It applies to a single-slot device, and to A/B media once the other slot is
-unlisted. The update scripts never reach it: RAUC, the mirror and the kernel stager mark only
-the other slot bad, and only while the running slot is listed. A manual
-`rauc status mark-bad booted` does. `test-fallback.sh` checks the result.
+unlisted. The update scripts never reach it, because each marks a slot bad only while the other
+slot stays listed. RAUC, the mirror and the kernel stager mark the other slot bad, with the
+running slot listed. The health check, and the stager when it settles a refused kernel trial,
+mark the running slot bad, through `kernel_exclude_refused_target`, which first requires the
+other slot to be listed. A manual `rauc status mark-bad booted` does reach it.
+`test-fallback.sh` checks the result.
 
 The layout was checked offline against upstream U-Boot v2026.01 and v2026.04
 (`cmd/nvedit.c`, `lib/hashtable.c`) and both shipped edge configs (`ENV_REDUNDANT`
@@ -102,7 +105,10 @@ block-cache read-back are unproven until a board run.
   good copy, so it is not rewritten and keeps the selection; and if the restoring write fails
   too (a second fault), the selection can stand. In both cases the tool reads the copies
   again and, whenever the old record is not what the next start will find, says that the
-  selection can take effect. At least one copy stays good. A removal that reached only one copy also returns an error, but
+  selection can take effect. In every tested schedule, at least one copy reads back good
+  when the command returns. The tests see a write that was never flushed as written. After a
+  power cut it may be lost, so such a write followed by a torn restore (two faults) can still
+  leave both copies bad. A removal that reached only one copy also returns an error, but
   it stays: the slot may be half written, and listing it again would be worse.
 - **A skipped number.** If one copy cannot be read, the next write raises the generation by
   two, so a copy that comes back later cannot tie with it.

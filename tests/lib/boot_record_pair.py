@@ -360,7 +360,8 @@ def check_tool_faults(work, pair, faults, verb, slot):
 def check_undo(work, sequence):
     """A selection with a fault scheduled for its Nth record write: (N, fault) pairs, where
     the fault fails, is lost, is torn or is never flushed. A schedule may name writes that
-    never run. The undo of a failed selection must never leave both copies bad. With one
+    never run. The undo of a failed selection must leave a copy that reads back good when the
+    command returns. A never-flushed write counts as written here, as the tool sees it. With one
     fault, the new slot starts only if that fault damaged the copy in use. Whenever the new
     selection is what a reader now finds, the error must say that it can take effect.
     Returns the (N, fault) of every write that ran."""
