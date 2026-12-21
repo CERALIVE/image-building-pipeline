@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "checked_at": "2026-12-21T05:31:33.671134+00:00",
+  "checked_at": "2026-12-21T06:33:35.028287+00:00",
   "releases": [
     {
       "component": "CeraUI",
@@ -39,10 +39,10 @@
     },
     {
       "component": "gstreamer-rockchip",
-      "tag": "1.14.4+ceralive.7",
-      "published_at": "2026-09-20T13:40:43Z",
+      "tag": "1.14.4+ceralive.8",
+      "published_at": "2026-12-21T05:48:31Z",
       "packages": {
-        "gstreamer1.0-rockchip-ceralive[arm64]": "1.14.4+ceralive.7"
+        "gstreamer1.0-rockchip-ceralive[arm64]": "1.14.4+ceralive.8"
       }
     },
     {
