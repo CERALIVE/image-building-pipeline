@@ -484,3 +484,42 @@ SH
   [ ! -e "$CERALIVE_HEALTHY_STATE_FILE" ]
   cmp "$CERALIVE_BOOT_STATE_FILE" "$BATS_TEST_TMPDIR/old-boot-state"
 }
+
+replay_hostname_retry() {
+  export TEST_HEALTH_SYSTEMCTL="$SYSTEMCTL_BIN" TEST_HEALTH_SCRIPT="$ROOT/mkosi/runtime/ceralive-healthcheck.sh"
+  local ctl="$BATS_TEST_TMPDIR/hostname-systemctl"
+  cat > "$ctl" <<'SH'
+#!/bin/bash
+printf '%s\n' "$*" >> "$TEST_CALLS"
+# Run the queued health check inline so the test sees its result.
+[[ $1 == --no-block && $2 == restart ]] || exit 90
+[[ " $* " == *" ceralive-healthcheck.service "* ]] || exit 91
+SYSTEMCTL_BIN="$TEST_HEALTH_SYSTEMCTL" bash "$TEST_HEALTH_SCRIPT"
+SH
+  chmod +x "$ctl"
+  source <(sed -n '/^CONSUMER_UNITS=(/,/^)/p; /^restart_identity_consumers() {/,/^}/p' \
+    "$ROOT/mkosi/customize/postinst.d/hostname.sh")
+  SYSTEMCTL_BIN="$ctl" restart_identity_consumers
+}
+
+@test "hostname retry confirms a slot when the failed first check recovers" {
+  TEST_SERVICE_FAIL=1 run bash "$ROOT/mkosi/runtime/ceralive-healthcheck.sh"
+  [ "$status" -ne 0 ]
+  assert_no_match -q mark-good "$TEST_CALLS"
+  run replay_hostname_retry
+  [ "$status" -eq 0 ]
+  grep -Fxq 'mark-good B' "$TEST_CALLS"
+  [ "$(bash "$TEST_STATE_HELPER" get-left B)" = 3 ]
+  assert_no_match -E 'ceralive-(slot-sync|boot-script-sync)' "$TEST_CALLS"
+}
+
+@test "hostname retry leaves the slot unconfirmed when the check fails again" {
+  export TEST_SERVICE_FAIL=1
+  run bash "$ROOT/mkosi/runtime/ceralive-healthcheck.sh"
+  [ "$status" -ne 0 ]
+  run replay_hostname_retry
+  [ "$status" -eq 1 ]
+  [ "$(grep -cx check-service "$TEST_CALLS")" = 2 ]
+  assert_no_match -q mark-good "$TEST_CALLS"
+  [ "$(bash "$TEST_STATE_HELPER" get-left B)" = 0 ]
+}
