@@ -296,6 +296,12 @@ HTML
 }
 
 # --- credential handoff -------------------------------------------------------
+arm_profile_cleanup() {
+  trap 'rm -f -- "${PROFILE_TEMP}" "${PROFILE_FILE}"' EXIT
+  trap 'exit 143' TERM
+  trap 'exit 130' INT
+}
+
 # The display name is not ownership. Load a fresh, in-memory NM profile and hand
 # its UUID and the serving AP identity to the worker.
 # Builtins write the network name and password into a 0600 keyfile, named by
@@ -318,9 +324,7 @@ write_user_profile() {
   PROFILE_FILE="${NM_RUNTIME_DIR}/${uuid}.nmconnection"
   [[ ! -e "${PROFILE_FILE}" && ! -L "${PROFILE_FILE}" ]] || return 1
   mkdir -p -- "${NM_RUNTIME_DIR}" && PROFILE_TEMP="$(mktemp "${NM_RUNTIME_DIR}/.portal.XXXXXX")" || return 1
-  trap 'rm -f -- "${PROFILE_TEMP}" "${PROFILE_FILE}"' EXIT
-  trap 'exit 143' TERM
-  trap 'exit 130' INT
+  arm_profile_cleanup
   if ! {
       printf '# ceralive-portal %s\n' "${uuid}"
       printf '[connection]\nid=%s\nuuid=%s\ntype=wifi\nautoconnect=false\n\n' "${USER_CON_NAME}" "${uuid}"
@@ -340,9 +344,9 @@ write_user_profile() {
 # Publish a complete pair before asking the manager. Serialize only competing
 # form writes, never a lifecycle job. A refused second POST leaves the first
 # accepted submission in place. The worker drains handlers before reading.
-trigger_connect() (
-  local temp previous='' fd
-  exec {fd}<"${RUN_DIR}" && flock -w 2 "${fd}" || return 1
+trigger_connect() {
+  local temp previous=''
+  flock -w 2 9 || return 1
   [[ -f "${SOCKET_DROPIN}" && "$(sed -n 's/^ap_uuid=//p' "${ACTIVE_FLAG}")" == "$2" ]] || return 1
   if [[ -f "${SUBMISSION_FILE}" ]]; then previous="$(<"${SUBMISSION_FILE}")"; fi
   temp="$(mktemp "${SUBMISSION_FILE}.XXXXXX")" || return 1
@@ -350,11 +354,19 @@ trigger_connect() (
     rm -f -- "${temp}"
     return 1
   fi
-  "${SYSTEMCTL}" --no-block --job-mode=fail start ceralive-provision-connect.service >/dev/null 2>&1 && return 0
+  # Remove the keyfile iff the join was not accepted. A signal can arrive
+  # after systemd queues the job but before systemctl returns. Ignore it
+  # until this same shell has disarmed cleanup or rolled back the pair.
+  trap '' TERM INT
+  if "${SYSTEMCTL}" --no-block --job-mode=fail start ceralive-provision-connect.service >/dev/null 2>&1; then
+    trap - EXIT TERM INT
+    return 0
+  fi
   if [[ -n "${previous}" ]]; then printf '%s\n' "${previous}" >"${SUBMISSION_FILE}"
   else rm -f -- "${SUBMISSION_FILE}"; fi
+  arm_profile_cleanup
   return 1
-)
+} 9<"${RUN_DIR}"
 
 handle_post() {
   local body="$1" ssid psk uuid profiles ap_uuid response
@@ -399,7 +411,6 @@ handle_post() {
 
   response="$(render_connecting "${ssid}")"
   if trigger_connect "${uuid}" "${ap_uuid}"; then
-    trap - EXIT TERM INT
     send_response "200 OK" "${response}"
   else
     "${NMCLI}" connection delete uuid "${uuid}" >/dev/null 2>&1 ||

@@ -378,6 +378,37 @@ OUT="$(STUB_QUEUE_RC=1 STUB_FAULT="fail|nmcli connection delete uuid ${SUBMISSIO
 [[ -z "$(ls -A "${CERALIVE_NM_RUNTIME_DIR}")" ]] &&
   pass "queue refusal removes keyfile even when deletion fails" || fail "queue refusal removes keyfile even when deletion fails"
 
+echo "== Signals after the manager decides but before it replies =="
+for signal in TERM INT; do
+  for queue_rc in 0 1; do
+    reset_state
+    setup_recovery_ap || exit 1
+    form='ssid=PrivateNet-333-reload&psk=PrivateKey-333-reload'
+    printf 'POST / HTTP/1.1\r\nContent-Length: %s\r\n\r\n%s' "${#form}" "${form}" |
+      STUB_QUEUE_SIGNAL="${signal}" STUB_QUEUE_RC="${queue_rc}" \
+      bash -c 'export FIXTURE_PROCESS=$$; exec bash "$@"' _ "${PORTAL}" serve >/dev/null
+    [[ -e "${FIXTURE_JOBS}/signalled" ]] || fail "${signal} reached the handler"
+    if [[ "${queue_rc}" == 0 ]]; then
+      # Drop the cached profile. Reload only from the accepted join's file,
+      # checking both submitted values before the worker tries to use it.
+      [[ -f "${KEYFILE}" && -f "${RUN}/submission" && -f "${FIXTURE_JOBS}/queued-worker" ]] ||
+        fail "${signal} keeps the queued job, submission and keyfile"
+      rm -f "${FIXTURE_NM}/${SUBMISSION}"
+      STUB_JOIN_CASE=reload "${NMCLI}" connection load "${KEYFILE}" >/dev/null
+      rc=0
+      run_queued_worker >/dev/null 2>&1 || rc=$?
+      [[ "${rc}" == 0 && -e "${FIXTURE_NM}/credentials-verified" &&
+         "$(<"${FIXTURE_NM}/${SUBMISSION}")" == $'PrivateNet-333-reload\n*\nyes\nyes' ]] &&
+        pass "${signal} preserves accepted credentials across reload" ||
+        fail "${signal} preserves accepted credentials across reload (worker rc=${rc})"
+    else
+      [[ ! -e "${KEYFILE}" && ! -e "${RUN}/submission" && ! -e "${FIXTURE_JOBS}/queued-worker" &&
+         ! -e "${FIXTURE_NM}/${SUBMISSION}" ]] &&
+        pass "${signal} during refusal removes the submission" || fail "${signal} during refusal removes the submission"
+    fi
+  done
+done
+
 echo "== Scenario C3: detached join diagnostics stay private =="
 seed_legacy_state() {
   reset_state

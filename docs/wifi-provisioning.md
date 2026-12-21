@@ -160,8 +160,10 @@ request:
    memory, as it does for `nmcli ... save no`. It deletes the file with the
    profile and moves the profile to `/etc` when the worker saves the join.
    The worker receives only the UUID pair.
-   Until systemd accepts the join, the handler removes both file paths on
-   exit, including SIGTERM and SIGINT, even if NetworkManager refuses deletion.
+   Before queueing, the handler removes both file paths on exit, including
+   SIGTERM and SIGINT. It ignores those signals while waiting for the queue
+   reply. A successful reply leaves the keyfile for the worker. On refusal,
+   the handler removes the file even if NetworkManager refuses deletion.
    If the handler cannot run its cleanup, the next setup start removes stale
    `.portal.*` files and unlisted keyfiles marked with the portal's UUID comment.
    The handler discards both
