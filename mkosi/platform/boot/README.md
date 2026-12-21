@@ -88,11 +88,13 @@ block-cache read-back are unproven until a board run.
   good copy. The files are never renamed: both share one partition, and that would rewrite
   the file table both depend on. The file table changes only when a write recreates a
   missing copy or corrects the length of one that was cut short.
-- **A failed selection starts nothing new.** If a selection cannot reach both copies, the old
-  record is put back above the new one before the command returns its error. If that write
-  fails too, the error says that the selection can still take effect. A removal that reached
-  only one copy also returns an error, but it stays: the slot may be half written, and
-  listing it again would be worse.
+- **A failed selection starts nothing new, within one fault.** If a selection cannot reach
+  both copies, the old record is put back above the new one before the command returns its
+  error. Two exceptions, both reported in the error: if the failed write damaged the copy in
+  use, the spare is the last good copy, so it is not rewritten and keeps the selection; and if
+  the restoring write fails too (a second fault), the selection still stands. Either way at
+  least one copy stays good. A removal that reached only one copy also returns an error, but
+  it stays: the slot may be half written, and listing it again would be worse.
 - **A skipped number.** If one copy cannot be read, the next write raises the generation by
   two, so a copy that comes back later cannot tie with it.
 - **No defaults.** When neither copy is a valid record (missing, unreadable, wrong size, bad

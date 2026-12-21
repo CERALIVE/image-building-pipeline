@@ -320,8 +320,9 @@ def arguments(verb, slot):
 
 def check_tool_faults(work, pair, faults, verb, slot):
     """One command while a copy that still reads refuses, loses, tears or never flushes
-    its writes. A failed selection must not change what starts next. A failed removal may
-    take the slot off the list, never put one on it."""
+    its writes. A failed selection must not change what starts next, unless its write
+    damaged the copy in use: then the spare is the last good copy and keeps the selection.
+    A failed removal may take the slot off the list, never put one on it."""
     use, r = read(pair)
     spare, after, new = 1 - use, list(pair), change(r, verb, slot, False)
     done = []
@@ -331,7 +332,8 @@ def check_tool_faults(work, pair, faults, verb, slot):
         if not done[-1] and verb != "good":
             break
     success = len(done) == 2 and (all(done) or verb == "good" and any(done))
-    if new and not success and verb == "primary":
+    restored = new and not success and verb == "primary" and decode_or_none(after[use])
+    if restored:
         after[spare] = written(after[spare], encode(r._replace(gen=new.gen + 1)), faults[spare])
     with tempfile.TemporaryDirectory(dir=work) as folder:
         base = Path(folder)
@@ -344,11 +346,47 @@ def check_tool_faults(work, pair, faults, verb, slot):
         assert (run.returncode == 0) == success, where
         assert load(base / "fat") == tuple(after), f"{where} left {list(map(decode_or_none, load(base / 'fat')))}"
     left = read(tuple(after))[1]
-    if not success and verb == "primary":
+    if restored:
         assert left[1:] == r[1:], where
         assert [s for s, _ in starts(tuple(after))] == [s for s, _ in starts(pair)], where
+    elif new and not success and verb == "primary":
+        assert left == new and "can take effect at the next start" in run.stderr, where
     elif not success:
         assert left[1:] in (r[1:], new[1:]) if new else left == r, where
+
+
+def check_undo(work, sequence):
+    """A selection whose Nth record write fails, is lost or is torn: (N, fault) pairs. The
+    undo of a failed selection must never leave both copies bad. With one fault, the new
+    slot starts only if that fault damaged the copy in use."""
+    pair = (encode(Record(10, "A", (3, 0), (1, 0))),) * 2
+    use, r = read(pair)
+    new, faults, after, calls = change(r, "primary", "B", False), dict(sequence), list(pair), [0]
+
+    def put(i, record):
+        calls[0] += 1
+        after[i] = written(after[i], encode(record), faults.get(calls[0]))
+        return not faults.get(calls[0])
+
+    success = put(1 - use, new) and put(use, new)
+    if not success and decode_or_none(after[use]):
+        put(1 - use, r._replace(gen=new.gen + 1))
+    with tempfile.TemporaryDirectory(dir=work) as folder:
+        base = Path(folder)
+        (base / "fat").mkdir()
+        (base / "log").mkdir()
+        save(base / "fat", pair)
+        env = {**tool_env(work, base, (None, None)), "FAULT_SEQ": " ".join(f"{n}:{f}" for n, f in sequence)}
+        run = subprocess.run(["bash", str(TOOL), "set-primary", "B"], capture_output=True, text=True, timeout=60, env=env)
+        where = f"faults {sequence}: rc={run.returncode} {run.stderr}"
+        assert (run.returncode == 0) == success, where
+        assert load(base / "fat") == tuple(after), f"{where} left {list(map(decode_or_none, load(base / 'fat')))}"
+    state = read(tuple(after))
+    assert state, f"{where}: no good copy left"
+    if len(sequence) == 1 and not success and not (sequence[0] == (2, "torn")):
+        assert state[1][1:] == r[1:], where
+    if state[1][1:] == new[1:] and not success:
+        assert "can take effect at the next start" in run.stderr, where
 
 
 def check_tool(work, pair, verb, slot):
@@ -397,6 +435,11 @@ def check_tool(work, pair, verb, slot):
 # records what each flush would make durable. It does not flush: no case cuts real power.
 DD = """#!/bin/bash
 case "$*" in *boot_state.1*) fault=${FAULT_1:-} ;; *boot_state.2*) fault=${FAULT_2:-} ;; esac
+# FAULT_SEQ="2:torn 3:fail": the Nth record write of the command gets that fault instead.
+if [[ -n ${FAULT_SEQ:-} ]]; then
+  n=$(( $(cat "$FLUSH_LOG.calls" 2>/dev/null || echo 0) + 1 )); echo "$n" >"$FLUSH_LOG.calls"
+  fault=; for item in $FAULT_SEQ; do [[ ${item%%:*} != "$n" ]] || fault=${item#*:}; done
+fi
 case "${fault:-}" in
   fail) exit 1 ;;
   lost) exec cat >/dev/null ;;
@@ -455,6 +498,10 @@ def main():
         Record(10, "A", (3, 0), (1, 0)), Record(10, "A B", (3, 2), (1, 1)), Record(10, "B A", (3, 1), (1, 0)))
         for fault in [(f, None) for f in LINUX_FAULTS] + [(None, f) for f in LINUX_FAULTS] for command in commands]
 
+    # Linux: a selection with a fault on any of its three possible writes, one or more.
+    undo = [tuple((n, f) for n, f in zip((1, 2, 3), kinds) if f)
+            for kinds in product((None, "fail", "lost", "torn"), repeat=3) if any(kinds)]
+
     with tempfile.TemporaryDirectory() as folder:
         work = Path(folder)
         for name, text in (("shims/sync", SHIM), ("faults/dd", DD)):
@@ -468,10 +515,11 @@ def main():
             jobs += [pool.submit(check_selector, selector, *case) for case in faulty]
             jobs += [pool.submit(check_tool, work, *case) for case in equal + shaped]
             jobs += [pool.submit(check_tool_faults, work, *case) for case in stuck]
+            jobs += [pool.submit(check_undo, work, sequence) for sequence in undo]
             failures = [str(job.exception()) for job in jobs if job.exception()]
         selector.close()
     print(f"boot record: selector {len(pairs)} copies, {len(broken_pairs)} damaged, {len(faulty)} write faults; "
-          f"tool {len(equal)} commands, {len(shaped)} with one bad copy, {len(stuck)} write faults; {len(failures)} failed")
+          f"tool {len(equal)} commands, {len(shaped)} with one bad copy, {len(stuck)} write faults, {len(undo)} fault sequences of a selection; {len(failures)} failed")
     for failure in failures[:5]:
         print("FAIL", failure)
     return bool(failures)
