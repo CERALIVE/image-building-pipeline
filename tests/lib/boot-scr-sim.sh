@@ -8,8 +8,6 @@
 #       both version-3 copies, <base>.1 and <base>.2. OK is the proven bits of A and B
 #       (default 11), GEN the generation (default 1)
 #   boot_record_copy <base> <base>, boot_record_same <base> <base>   both copies
-#   boot_record_fields <base>              order, attempts and proven bits of the record
-#       in use, without the generation, which every write raises
 #   boot_scr_run <fat-dir> <result>        one power-on; <result> holds
 #       slot|root|part|order|a_left|b_left at booti, RESET, ABORTED (script exit:
 #       the bootflow scan moves on) or SERROR (wild write). <result>.writes lists
@@ -35,10 +33,6 @@ boot_record_state() {
 }
 boot_record_copy() { /usr/bin/cp -- "$1.1" "$2.1" && /usr/bin/cp -- "$1.2" "$2.2"; }
 boot_record_same() { cmp -s -- "$1.1" "$2.1" && cmp -s -- "$1.2" "$2.2"; }
-boot_record_fields() {
-  CERALIVE_BOOT_STATE_FILE="$1" bash "${BOOT_SCR_SIM_LIB}/../../mkosi/platform/boot/ceralive-boot-state.sh" dump |
-    grep -E '^BOOT_(ORDER|[AB]_LEFT|[AB]_OK)='
-}
 boot_scr_compile() { mkimage -A arm64 -O linux -T script -C none -n 'Selector fixture' -d "$1" "$2" >/dev/null; }
 
 # shellcheck disable=SC1090,SC2034,SC2154

@@ -328,14 +328,15 @@ confirm_layout() {
 @test "late activation overlay damage cannot select an excluded slot" {
   "$BOOT_STATE_BIN" set-state B bad
   bash "$ACTIVATE_SCRIPT" --arm
-  local excluded
-  excluded="$(boot_record_fields "$CERALIVE_BOOT_STATE_FILE")"
+  # Activation proves the exclusion by repeating it, which raises the generation once.
+  boot_record_copy "$CERALIVE_BOOT_STATE_FILE" "$FIXTURE/excluded"
+  CERALIVE_BOOT_STATE_FILE="$FIXTURE/excluded" "$BOOT_STATE_BIN" set-state B bad
   run env CRASH_BOUNDARY=late-activation bash "$ACTIVATE_SCRIPT" --now
   echo "activation=$status order=$("$BOOT_STATE_BIN" get-order) calls=$(<"$FIXTURE/calls")"
   jq -e '.kernel.version=="7.3.0-ceralive2"' "$FIXTURE/state/slot-overlay-B.json"
   [ "$status" -eq 1 ]
   [[ "$output" == *"kernel overlay"* ]]
-  [ "$(boot_record_fields "$CERALIVE_BOOT_STATE_FILE")" = "$excluded" ]
+  boot_record_same "$FIXTURE/excluded" "$CERALIVE_BOOT_STATE_FILE"
   [ ! -s "$FIXTURE/calls" ]
   [ -f "$FIXTURE/state/activation-armed" ]
   assert_state activating
@@ -676,7 +677,8 @@ SH
 refuse_booted_target() {
   boot_record_copy "$CERALIVE_BOOT_STATE_FILE" "$FIXTURE/order-before"
   if [[ "${2:-}" == exclude ]]; then
-    # Require exactly the selector change that removes B, not a refreshed A.
+    # Require exactly the selector change that removes B, not a refreshed A. When B is
+    # already out, the health check still proves it by writing the record once more.
     CERALIVE_BOOT_STATE_FILE="$FIXTURE/order-before" "$BOOT_STATE_BIN" set-state B bad
   fi
   cp -r "$FIXTURE/state" "$FIXTURE/before-health"
@@ -686,8 +688,7 @@ refuse_booted_target() {
   [ "$status" -eq 1 ]
   [[ "$output" == *"kernel identity"* ]]
   cmp "$FIXTURE/calls-before" "$FIXTURE/calls"
-  # A refusal may repeat the exclusion, which only raises the generation.
-  [ "$(boot_record_fields "$FIXTURE/order-before")" = "$(boot_record_fields "$CERALIVE_BOOT_STATE_FILE")" ]
+  boot_record_same "$FIXTURE/order-before" "$CERALIVE_BOOT_STATE_FILE"
   diff -qr "$FIXTURE/before-health" "$FIXTURE/state"
 }
 
@@ -716,7 +717,7 @@ refuse_booted_target() {
   assert_state rolled_back
   jq -e 'length==1' "$FIXTURE/state/kernel-quarantine.json"
   [ "$("$BOOT_STATE_BIN" get-left B)" = 0 ]
-  refuse_booted_target
+  refuse_booted_target 7.2.0-ceralive9 exclude
   [ ! -e "$CERALIVE_HEALTHY_STATE_FILE" ]
 }
 
@@ -753,7 +754,7 @@ refuse_booted_target() {
   jq -e '.status=="invalid"' "$FIXTURE/state/slot-overlay-B.json"
   jq -e '.target_write=="possible"' "$FIXTURE/state/kernel-stage-intent.json"
   [ "$("$BOOT_STATE_BIN" get-order)" = A ]
-  refuse_booted_target "$EXPECTED_VERSION"
+  refuse_booted_target "$EXPECTED_VERSION" exclude
   [ ! -e "$CERALIVE_HEALTHY_STATE_FILE" ]
 }
 
@@ -1364,7 +1365,7 @@ SH
   )
   rm "$FIXTURE/state/kernel-state.json"
   echo rauc.slot=B >"$FIXTURE/cmdline"
-  refuse_booted_target "$EXPECTED_VERSION"
+  refuse_booted_target "$EXPECTED_VERSION" exclude
   reboot_slot A
   bash "$HEALTH_SCRIPT"
   [ "$("$BOOT_STATE_BIN" get-order)" = A ]

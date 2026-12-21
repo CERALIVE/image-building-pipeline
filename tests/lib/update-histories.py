@@ -232,6 +232,8 @@ def probe(image, phase, turn):
             alone = record and record.order == source and record.proven() == [source]
             if first != second or not (both if writer == "cut_mirror" else alone):
                 return f"{writer} left {record}"
+            if run(f'[[ $(real_selector get-primary) == {source} ]]', root=root).returncode:
+                return f"{writer} lost healthy slot"
     if results != [expected, expected]:
         return f"expected={expected} mirror={results[0]} stage={results[1]}"
     return None
