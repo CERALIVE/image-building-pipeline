@@ -162,20 +162,34 @@ x86 retains its native GRUB path and has neither RK3588 fence. Fresh single-slot
 media pass admission but have no inactive rootfs to receive an OS update.
 
 On RK3588 the **running image** supplies `ceralive-pre-install`. For a v3
-rootfs image it checks that the target bootname is opposite the running one, then
-runs the bundle's own `install-check`. RAUC runs that check only after this handler, so
-asking it first means that a bundle it refuses changes nothing: an update already
-waiting on that slot stays armed.
-For an accepted bundle, under the activation lock, it ends any live target kernel attempt
-as `failed` with reason `kernel_interrupted`, removes its write intent, drops the arm
-marker and removes the target overlay. It flushes the journal and directory.
+rootfs image it checks that the target bootname is opposite the running one, then runs
+the bundle's own `install-check`, because RAUC runs that check only after this handler.
+Then, under the activation lock, it retires what waits on the target slot. It ends any
+live target kernel attempt as `failed` with reason `kernel_interrupted`, removes its write
+intent, removes the arm marker and the target overlay. It flushes the journal and directory.
 Dropping the marker also cancels the arm of an OS update already waiting on that slot,
-even if RAUC then stops before it writes, for example because an image does not fit. The
-waiting update then stays complete and can be armed again.
+even if RAUC then stops before it writes. The waiting update stays complete and can be
+armed again.
 If retirement fails, RAUC stops before writing. The handler also refuses the install
 while another process holds the activation lock, while the running slot is an
 unconfirmed kernel trial, or when the kernel journal cannot be read. Retry after a
 healthy boot. Each refusal prints one line with its reason.
+
+What a refusal or a later error leaves behind:
+
+- A refusal before the retirement changes nothing. These are a wrong target, an older
+  bundle, every refusal of the bundle's check, the state directory, the lock, the journal
+  and a running trial.
+- If the final directory flush fails, the marker and the overlay are put back, so a
+  waiting OS update stays armed. Only if putting them back fails too is that arm cancelled.
+- A kernel attempt waiting on the target slot is ended before its journal is flushed. If
+  that flush or removing its write intent then fails (`The waiting kernel update could not
+  be retired.` or `The records of the target slot could not be retired.`), the install is
+  refused but the kernel attempt stays ended and must be staged again.
+- After the handler passes, RAUC can still stop before it writes the slot, for example
+  when it cannot remove the target from both copies of the boot record, or when an image
+  does not fit. The arm is then already cancelled.
+
 An older running image still uses its old handler, including for the install
 that delivers this change. The protection starts after booting the new image.
 
@@ -188,9 +202,10 @@ write nor a saved `failed` result can use the old kernel permission at
 shutdown. Once RAUC saves `ok`, explicit arming works even if power fails
 before the post-install hook. A new install does not inherit an earlier arm.
 
-RAUC's service log carries the refusal reason. On a v3 root every refusal comes from the
-pre-install handler, and RAUC's `LastError` then shows only a generic handler error. On
-an older root the bundle hook refuses, and `LastError` carries its reason. CeraUI can
+RAUC's service log carries the refusal reason. On a v3 root the handler's refusals,
+including those of the bundle check it runs, show only a generic handler error in RAUC's
+`LastError`. On an older root the bundle hook refuses, and `LastError` carries its reason.
+Errors after the handler, such as a failed removal of the target, carry RAUC's own message. CeraUI can
 still show its generic `rauc_install_failed`; this change adds no UI mapping. English and
 es-419 release docs must tell users to back up settings and fresh-flash the
 board-matched image instead of retrying OTA, downgrading or reinitializing the

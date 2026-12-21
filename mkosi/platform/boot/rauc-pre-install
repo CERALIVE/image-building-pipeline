@@ -69,5 +69,20 @@ if [[ $KERNEL_TARGET == "$target" ]]; then
   "${SYNC_BIN:-sync}" "$KERNEL_STATE_FILE"
   rm -f -- "$dir/kernel-stage-intent.json"
 fi
-rm -f -- "$dir/activation-armed" "$dir/slot-overlay-$target.json"
-"${SYNC_BIN:-sync}" "$dir"
+# Set the arm marker and the target overlay aside, flush, and only then delete them. If a
+# step fails they go back: RAUC then writes nothing, so a waiting update stays armed.
+aside=$dir/.retiring
+names=(activation-armed "slot-overlay-$target.json")
+put_back() {
+  for name in "${names[@]}"; do
+    [[ ! -e $aside/$name && ! -L $aside/$name ]] || mv -- "$aside/$name" "$dir/$name"
+  done
+  rmdir -- "$aside"
+}
+rm -rf -- "$aside"
+mkdir -m 0700 -- "$aside"
+for name in "${names[@]}"; do
+  [[ ! -e $dir/$name && ! -L $dir/$name ]] || mv -- "$dir/$name" "$aside/$name" || { put_back; exit 1; }
+done
+"${SYNC_BIN:-sync}" "$dir" || { put_back; exit 1; }
+rm -rf -- "$aside"

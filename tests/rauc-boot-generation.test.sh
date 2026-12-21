@@ -470,7 +470,15 @@ pre_refusal running-trial 'The running slot is an unconfirmed kernel trial.'
 pre_journal staged B A
 pre_refusal unflushed-kernel 'The waiting kernel update could not be retired.' SYNC_BIN=false
 rm "${pre_state}/kernel-state.json"
+# An OS update waits on B. A refusal at the last flush must leave it armed.
+printf '"B"\n' >"${pre_state}/activation-armed"
+printf '{"status":"confirmed"}\n' >"${pre_state}/slot-overlay-B.json"
+before="$(cd "${pre_state}" && find . -printf '%P %y %m\n' | sort && sha256sum activation-armed slot-overlay-B.json)"
 pre_refusal unflushed-records 'The records of the target slot could not be retired.' SYNC_BIN=false
+[[ "$(cd "${pre_state}" && find . -printf '%P %y %m\n' | sort && sha256sum activation-armed slot-overlay-B.json)" == "${before}" ]] \
+  && ok 'pre-install unflushed-records: the waiting update stays armed' || bad "pre-install unflushed-records: $(ls -la "${pre_state}")"
+out="$(pre_install 2>&1)" && [[ -z "${out}" && ! -e "${pre_state}/activation-armed" && ! -e "${pre_state}/slot-overlay-B.json" &&
+  ! -e "${pre_state}/.retiring" ]] && ok 'pre-install admission retires a waiting OS update' || bad "pre-install retirement: ${out}"
 pre_journal staged B A
 out="$(pre_install 2>&1)" && [[ -z "${out}" ]] && grep -q '"state":"failed"' "${pre_state}/kernel-state.json" \
   && ok 'pre-install admission prints nothing and retires the waiting kernel' || bad "pre-install admission: ${out}"
