@@ -48,12 +48,13 @@
 # WRITES overwrite each copy in place, the copy in use last, and read it back before
 # the other one is touched: a power cut leaves one good copy. The file table that both
 # copies depend on is rewritten only to recreate a missing copy or correct its length.
-# Removing or selecting a slot succeeds only in both copies. When a selection fails, the
-# old record is put back above the new one, so it never starts the new slot, unless
-# restoring would risk both copies: when the failed write damaged the copy in use, the
-# spare is the last good one and is left holding the selection. Two write faults in one
-# command are outside the one-fault bound. A removal that reached one copy stays: the
-# slot may be half written, and must not be listed again. Confirming a healthy slot succeeds with one copy, so a bad copy cannot
+# Removing or selecting a slot succeeds only in both copies. If selection fails on
+# the spare, try to restore the old record there. If the second write fails, leave
+# the flushed spare alone. Even after an activation error the new slot can start
+# as a normal trial at the next restart. The old slot stays listed with its attempts
+# and proven bit, so a bad update still falls back. A removal that reached one copy
+# stays: the slot may be half written, and must not be listed again.
+# Confirming a healthy slot succeeds with one copy, so a bad copy cannot
 # use up a healthy system's attempts. The CRC is the gzip trailer
 # CRC-32 — the same algorithm as U-Boot's crc32() — because gzip ships everywhere this
 # runs (`cksum -a crc32b` needs coreutils 9.6).
@@ -264,14 +265,13 @@ store_state() {
     fi
   done
   (( good < need )) || return 0
-  # A failed selection must not change what starts next, but the spare may hold the new
-  # record, and it would speak. Put the old record back there, above it. A failed removal
-  # stays: taking a slot off the list is safe, and putting it back may not be.
   if [[ "${purpose}" == "select" ]]; then
+    # After the second write fails, a read can return cached bytes. The spare
+    # may be the only good copy on the card. Restore only if we never touched
+    # the copy in use.
+    (( good == 0 )) ||
+      die "only the spare was verified; the failed selection can take effect at the next start"
     n=$(( BOOT_GENERATION + 1 ))
-    # Rewrite the spare only while the copy in use is still a record: it may be the last one.
-    read_copy "${STATE_FILE}.${STATE_COPY}" ||
-      die "${STATE_FILE}.${STATE_COPY} is damaged; the failed selection can take effect at the next start"
     use_fields "${STATE_LOADED}"; BOOT_GENERATION="${n}"
     if ! write_copy "${STATE_FILE}.${spare}"; then
       # Read both copies again, as the next start will, and say if the old record is not it.
