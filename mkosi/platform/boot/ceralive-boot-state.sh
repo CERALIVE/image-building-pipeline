@@ -84,9 +84,6 @@ BOOT_STATE_RECORD_VERSION=3
 BOOT_STATE_RECORD_SIZE=4096
 
 BOOT_STATE_TOOL="ceralive-boot-state"
-# A `set-state bad` that would empty BOOT_ORDER keeps the slot as the sole entry:
-# an empty order would leave the U-Boot selector's last resort nothing to boot at all.
-BOOT_STATE_KEEP_LAST_SLOT=1
 BOOT_STATE_OK_BITS=1
 
 # The shared core: beside this file in the repo tree, or at its installed device

@@ -291,7 +291,7 @@ def check_selector(selector, pair, faults=(None, None)):
 
 def change(r, verb, slot, one_unreadable):
     """The record a command must write, or None when it must refuse."""
-    i, others = SLOTS.index(slot), [s for s in r.slots() if s != slot]
+    others = [s for s in r.slots() if s != slot]
     if verb == "good":
         # The other slot used up its attempts without passing a health check, so it may
         # have broken since it last passed one: it is no longer a last resort.
@@ -299,10 +299,7 @@ def change(r, verb, slot, one_unreadable):
         new = r._replace(order=r.order if slot in r.slots() else f"{r.order} {slot}",
                          left=put(r.left, slot, TRIES), ok=ok)
     elif verb == "bad":
-        # The only listed slot has nowhere to go: it keeps its place and its bit, so
-        # it stays the last resort.
-        keep = 0 if others else r.ok[i]
-        new = r._replace(order=" ".join(others) or slot, left=put(r.left, slot, 0), ok=put(r.ok, slot, keep))
+        new = r._replace(order=" ".join(others), left=put(r.left, slot, 0), ok=put(r.ok, slot, 0))
     else:
         new = r._replace(order=" ".join([slot, *others]), left=put(r.left, slot, TRIES), ok=put(r.ok, slot, 0))
     return new._replace(gen=r.gen + 1 + one_unreadable) if new.proven() else None

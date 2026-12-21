@@ -313,9 +313,19 @@ boot_record_state "${STATE}" 'B A' 3 999
 if bs get-left B >/dev/null 2>&1; then bad "counter above budget was accepted"; else ok "counter above budget is refused"; fi
 
 boot_record_state "${STATE}" 'A' 1 0 10
-bs set-state A bad
-assert_eq "last bad slot remains the last-resort order" "A" "$(bs get-order)"
-assert_eq "last bad slot has zero attempts" "0" "$(bs get-left A)"
+boot_record_copy "${STATE}" "${WORK}/before-bad" || exit 1
+if bs set-state A bad 2>"${WORK}/last-slot.log"; then
+  bad "removed the only listed slot or reported success without removing it"
+else
+  assert_eq "refuses to remove the only listed slot" \
+    "ceralive-boot-state: refusing to leave BOOT_ORDER without a slot confirmed healthy" "$(<"${WORK}/last-slot.log")"
+fi
+if boot_record_same "${STATE}" "${WORK}/before-bad"; then ok "refusal leaves both copies unchanged"
+else bad "refusal changed the boot record"; fi
+assert_eq "the only slot stays listed" "A" "$(bs get-order)"
+assert_eq "refusal preserves the last attempt" "1" "$(bs get-left A)"
+assert_eq "the last attempt still starts A" "A rootfs_a" "$(bs boot-select)"
+assert_eq "booting A spends the last attempt" "0" "$(bs get-left A)"
 assert_eq "all-bad state last-resorts deterministically" "A rootfs_a" "$(bs boot-select)"
 
 # 8h. Both copies share one FAT. A rename or a new file rewrites directory entries and

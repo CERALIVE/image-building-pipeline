@@ -68,11 +68,6 @@ BOOT_ATTEMPTS="${CERALIVE_BOOT_ATTEMPTS:-3}"
 GRUB_EDITENV="${GRUB_EDITENV:-grub-editenv}"
 
 BOOT_STATE_TOOL="x86-boot-state"
-# On x86 a `set-state bad` may empty BOOT_ORDER: load_state re-defaults an empty
-# grubenv to "A B", so an emptied order self-heals on the next read rather than
-# leaving a known-bad slot nominated. Making the two platforms agree here would be
-# a behaviour change, so the extraction keeps each side's existing answer.
-BOOT_STATE_KEEP_LAST_SLOT=0
 # The grubenv keeps no OK bits: the last resort stays the head of BOOT_ORDER.
 BOOT_STATE_OK_BITS=0
 
