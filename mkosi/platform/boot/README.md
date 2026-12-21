@@ -50,7 +50,7 @@ and reads with `env import -c <addr> 1000 <the same names>`:
 |---|---|
 | `BOOT_ORDER` | The slots that may start, first choice first. An unlisted slot is never tried. |
 | `BOOT_A_LEFT`, `BOOT_B_LEFT` | Starts left before the next slot is tried, 0 to 3. It only bounds retries. |
-| `BOOT_A_OK`, `BOOT_B_OK` | 1 once the slot passed its health check, is a verified copy of one that did, or is the factory system. A new update starts at 0. |
+| `BOOT_A_OK`, `BOOT_B_OK` | 1 once the slot passed its health check, is a verified copy of one that did, or is the factory system. A new update starts at 0. It goes back to 0 when the other slot is confirmed while this one has no attempts left. |
 | `BOOT_GENERATION` | Goes up on every Linux write. U-Boot never changes it. |
 
 The record is the **only** automatic admission authority. `get-state` keeps RAUC's
@@ -151,17 +151,27 @@ block-cache read-back are unproven until a board run.
    bit is 1. A new OS or kernel update has no bit until it is healthy, so one that never
    worked is not chosen. If no listed slot has it, nothing starts.
 
-**Known gap: the bit says that a slot was healthy once, not that it still is.** Only
-selecting or dropping a slot clears it. If a package update breaks a confirmed slot A, its
-bit stays set:
+**When the bit goes.** Selecting or dropping a slot clears its bit. Confirming a slot also
+clears the other slot's bit when that slot has no attempts left: it used them up without
+passing a health check, so it may have broken since its last one, for example through a
+package update. The sequence this prevents:
 
-1. A fails three starts and has no attempts left. B starts and is confirmed.
+1. A package update breaks the confirmed slot A. A fails three starts and has no attempts
+   left. B starts and is confirmed, which clears A's bit.
 2. The power fails during the next three starts of B, each time before it is healthy.
-3. Now neither slot has attempts, and both have the bit. The last resort is A, the first
-   one listed. The device then starts the broken A at every start. It does not recover by
-   itself; someone must start B with `recovery.scr`.
+3. Now neither slot has attempts. The last resort is B, the only one with the bit. Without
+   the rule it was A, the first one listed, and the device started the broken A every time.
 
-Mirroring B to A, or removing A from the list, before step 2 prevents this.
+A slot that lost its attempts only to power cuts loses the bit the same way. It gets it back
+when the next mirror copies the confirmed slot onto it.
+
+**What the rule does not prevent.** The mirror image of that sequence: power cuts use up the
+attempts of A although A still works. B starts and is confirmed, which clears A's bit. A
+package update then breaks B before the mirror copies B onto A. B fails three starts, and B,
+the only slot with the bit, is the last resort at every start, although A would still work.
+Without the rule A kept its bit and was the last resort. This needs power cuts before B is
+confirmed and a breaking package update before the next mirror, so it is less likely than
+the sequence above. `tests/boot-script-sanitize.test.sh` runs both.
 
 ### The decrement in step 4 uses NO arithmetic command
 
@@ -285,7 +295,7 @@ with the operation as `$1` and the slot `bootname` (A/B) as the trailing argumen
 | `get-primary` | first slot in `BOOT_ORDER` with attempts left, else the last resort (the one that boots next) |
 | `set-primary <name>` | move `<name>` to the head of `BOOT_ORDER`, reset its attempts, clear its proven bit (activate a freshly-installed slot); refused if no proven slot would remain listed |
 | `get-state <name>` | `good` / `bad` |
-| `set-state <name> good\|bad` | `good`: reset attempts + set its proven bit; `bad`: zero attempts, clear the bit and drop it from `BOOT_ORDER` in both copies, or return an error. The only listed slot is kept with its bit and the command succeeds (see above) |
+| `set-state <name> good\|bad` | `good`: reset attempts + set its proven bit, and clear the other slot's bit if it has no attempts left; `bad`: zero attempts, clear the bit and drop it from `BOOT_ORDER` in both copies, or return an error. The only listed slot is kept with its bit and the command succeeds (see above) |
 
 Debian bookworm's RAUC 1.8 reads `rauc.slot=` natively and invokes the four
 state/primary operations. RAUC 1.11+ prefers the optional `get-current` operation,

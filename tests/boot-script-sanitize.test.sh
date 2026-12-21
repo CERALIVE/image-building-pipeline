@@ -248,6 +248,32 @@ adapter() {
 adapter set-state B bad
 decide "${dir}" 'A|rootfs_a|2|A|2|0' linux-interop-revoked
 
+# A package update breaks the confirmed slot A. Its attempts run out, B takes over and is
+# confirmed, then every start of B is interrupted before it is healthy. The last resort
+# must then be B, which passed last, and never the broken A.
+dir="$(fat_dir broken-after-confirm "${V3[@]}" 'BOOT_ORDER=A B' BOOT_A_LEFT=3 BOOT_B_LEFT=3)"
+adapter mark-good A
+for left in 2 1 0; do decide "${dir}" "A|rootfs_a|2|A B|${left}|3" broken-a-fails; done
+decide "${dir}" 'B|rootfs_b|3|A B|0|2' broken-a-b-takes-over
+adapter mark-good B
+for left in 2 1 0; do decide "${dir}" "B|rootfs_b|3|A B|0|${left}" broken-a-b-interrupted; done
+for _ in 1 2 3; do decide "${dir}" 'B|rootfs_b|3|A B|0|0' broken-a-last-resort; done
+[[ "$(adapter dump | grep -E '^BOOT_[AB]_OK=' | tr '\n' ' ')" == 'BOOT_A_OK=0 BOOT_B_OK=1 ' ]] \
+  || { printf 'FAIL broken-after-confirm: %s\n' "$(adapter dump 2>&1)" >&2; exit 1; }
+
+# The rule's known limit, the mirror image: power cuts use up the attempts of a working A,
+# B is confirmed, and a package update breaks B before the mirror copies it onto A. A lost
+# its bit when B was confirmed, so the broken B is the last resort. Without the rule, A was.
+dir="$(fat_dir broken-before-mirror "${V3[@]}" 'BOOT_ORDER=A B' BOOT_A_LEFT=3 BOOT_B_LEFT=3)"
+adapter mark-good A
+for left in 2 1 0; do decide "${dir}" "A|rootfs_a|2|A B|${left}|3" mirror-image-a-interrupted; done
+decide "${dir}" 'B|rootfs_b|3|A B|0|2' mirror-image-b-takes-over
+adapter mark-good B
+for left in 2 1 0; do decide "${dir}" "B|rootfs_b|3|A B|0|${left}" mirror-image-b-fails; done
+for _ in 1 2 3; do decide "${dir}" 'B|rootfs_b|3|A B|0|0' mirror-image-last-resort; done
+[[ "$(adapter dump | grep -E '^BOOT_[AB]_OK=' | tr '\n' ' ')" == 'BOOT_A_OK=0 BOOT_B_OK=1 ' ]] \
+  || { printf 'FAIL broken-before-mirror: %s\n' "$(adapter dump 2>&1)" >&2; exit 1; }
+
 # Factory media: the shipped installer's seed boots the intended slot.
 for slots in false true; do
   dir="${TMP}/factory-${slots}"

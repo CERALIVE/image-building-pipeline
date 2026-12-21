@@ -7,8 +7,8 @@ ceralive-boot-state.sh, and then both of those real programs run against it.
 Invariants. update-histories.py repeats them over the real update scripts.
   1. Never start a slot that is not listed or that may be half written.
   2. Never lose the last proven slot. It stays listed, and it is the last resort.
-     "Proven" is the stored bit: healthy once. A slot that broke later keeps it, so
-     this does not promise that the last resort works.
+     "Proven" is the stored bit: passed a health check, and has not used up its
+     attempts since while the other slot passed one.
   3. One bad copy never stops boot: missing, damaged, stale, cut or unwritable.
   4. The next update is not blocked once a write reaches both copies again.
 
@@ -293,8 +293,11 @@ def change(r, verb, slot, one_unreadable):
     """The record a command must write, or None when it must refuse."""
     i, others = SLOTS.index(slot), [s for s in r.slots() if s != slot]
     if verb == "good":
+        # The other slot used up its attempts without passing a health check, so it may
+        # have broken since it last passed one: it is no longer a last resort.
+        ok = tuple(1 if s == slot else 0 if r.left[j] == 0 else r.ok[j] for j, s in enumerate(SLOTS))
         new = r._replace(order=r.order if slot in r.slots() else f"{r.order} {slot}",
-                         left=put(r.left, slot, TRIES), ok=put(r.ok, slot, 1))
+                         left=put(r.left, slot, TRIES), ok=ok)
     elif verb == "bad":
         # The only listed slot has nowhere to go: it keeps its place and its bit, so
         # it stays the last resort.

@@ -7,7 +7,8 @@
 # CLI. The PERSISTENCE differs: RK3588's loaders share no saved environment, so
 # its state is a CRC-guarded record on the FAT boot partition, while x86's GRUB has
 # a real persistent environment block. Only the RK3588 record also stores one
-# BOOT_<name>_OK bit per slot: 1 once that slot has proven itself healthy. Everything
+# BOOT_<name>_OK bit per slot: 1 once that slot has proven itself healthy, and 0 again
+# once it has failed since (see cmd_set_state). Everything
 # above that line lived twice; it lives here now, and each platform ships a thin
 # adapter that supplies only its own storage.
 #
@@ -171,6 +172,8 @@ cmd_get_state() {
 }
 
 # set-state <slot> good|bad — good: reset attempts (slot proved itself this boot).
+# It also clears the other slot's OK bit if that slot has no attempts left: it failed
+# since it last passed a health check, so it is no longer a last resort.
 # bad: zero attempts AND remove from BOOT_ORDER so the selector skips it. A slot kept
 # because it is the only one also keeps its OK bit: it is still the last resort.
 cmd_set_state() {
@@ -181,6 +184,9 @@ cmd_set_state() {
     good)
       set_left "${slot}" "${BOOT_ATTEMPTS}"
       set_ok "${slot}" 1
+      local peer=A
+      [[ "${slot}" != A ]] || peer=B
+      [[ "$(left_of "${peer}")" != 0 ]] || set_ok "${peer}" 0
       in_order "${slot}" || BOOT_ORDER="$(printf '%s %s' "${BOOT_ORDER}" "${slot}" | tr -s ' ')"
       store_state confirm
       ;;
