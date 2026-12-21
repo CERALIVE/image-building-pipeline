@@ -85,4 +85,5 @@ for name in "${names[@]}"; do
   [[ ! -e $dir/$name && ! -L $dir/$name ]] || mv -- "$dir/$name" "$aside/$name" || { put_back; exit 1; }
 done
 "${SYNC_BIN:-sync}" "$dir" || { put_back; exit 1; }
-rm -rf -- "$aside"
+# The retirement is durable now. Nothing reads what is left here, and the next run removes it.
+rm -rf -- "$aside" || true

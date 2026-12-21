@@ -479,6 +479,14 @@ pre_refusal unflushed-records 'The records of the target slot could not be retir
   && ok 'pre-install unflushed-records: the waiting update stays armed' || bad "pre-install unflushed-records: $(ls -la "${pre_state}")"
 out="$(pre_install 2>&1)" && [[ -z "${out}" && ! -e "${pre_state}/activation-armed" && ! -e "${pre_state}/slot-overlay-B.json" &&
   ! -e "${pre_state}/.retiring" ]] && ok 'pre-install admission retires a waiting OS update' || bad "pre-install retirement: ${out}"
+# After the flush the retirement is durable: failing to delete what was set aside is no refusal.
+mkdir "${work}/rm-fails"
+printf '%s\n' '#!/bin/bash' '[[ $* != *.retiring || ! -d ${*: -1} ]] || exit 1' 'exec /usr/bin/rm "$@"' >"${work}/rm-fails/rm"
+chmod +x "${work}/rm-fails/rm"
+printf '"B"\n' >"${pre_state}/activation-armed"
+out="$(pre_install PATH="${work}/rm-fails:${PATH}" 2>&1)" && [[ -z "${out}" && ! -e "${pre_state}/activation-armed" &&
+  -d "${pre_state}/.retiring" ]] && out="$(pre_install 2>&1)" && [[ ! -e "${pre_state}/.retiring" ]] \
+  && ok 'pre-install: a leftover set-aside folder admits, and the next run removes it' || bad "pre-install leftover: ${out}"
 pre_journal staged B A
 out="$(pre_install 2>&1)" && [[ -z "${out}" ]] && grep -q '"state":"failed"' "${pre_state}/kernel-state.json" \
   && ok 'pre-install admission prints nothing and retires the waiting kernel' || bad "pre-install admission: ${out}"
