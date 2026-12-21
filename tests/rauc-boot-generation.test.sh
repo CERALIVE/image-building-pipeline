@@ -85,6 +85,9 @@ dispatch() {
   export RAUC_META_CERALIVE_BOOT_STATE_VERSION
   RAUC_META_CERALIVE_BOOT_STATE_VERSION="$(field "${content}/manifest.raucm" meta.ceralive boot-state-version)"
   export RAUC_TARGET_SLOTS='1 2'
+  export RAUC_CURRENT_BOOTNAME=A RAUC_SLOT_BOOTNAME_1=B RAUC_SLOT_CLASS_1=rootfs
+  export CERALIVE_UPDATE_STATE_DIR="$work/state" CERALIVE_ACTIVATION_LOCK="$work/activation.lock"
+  export CERALIVE_KERNEL_STATE_LIB="$repo/mkosi/runtime/ceralive-kernel-state-lib.sh"
   export RAUC_IMAGE_CLASS_1='' RAUC_IMAGE_CLASS_2=''
   if [[ -n "$(field "${content}/manifest.raucm" image.rootfs filename)" ]]; then RAUC_IMAGE_CLASS_1=rootfs; fi
   if [[ -n "$(field "${content}/manifest.raucm" image.certs filename)" ]]; then RAUC_IMAGE_CLASS_2=certs; fi

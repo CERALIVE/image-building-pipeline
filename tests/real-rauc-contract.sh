@@ -181,7 +181,10 @@ trap 'rc=$?; printf "real RAUC command failed: line=%s status=%s command=%s\n" "
 
 start_service() {
   local log="$1" _
-  run_service() { exec sudo -n env PATH="${WORK}/bin:${PATH}" CERALIVE_BOOT_DIR="${WORK}/fat" rauc -d -c "${CONF}" service --override-boot-slot=A; }
+  run_service() { exec sudo -n env PATH="${WORK}/bin:${PATH}" CERALIVE_BOOT_DIR="${WORK}/fat" \
+    CERALIVE_UPDATE_STATE_DIR="${WORK}/data/update-state" CERALIVE_ACTIVATION_LOCK="${WORK}/activation.lock" \
+    CERALIVE_KERNEL_STATE_LIB="${PIPELINE_DIR}/mkosi/runtime/ceralive-kernel-state-lib.sh" \
+    rauc -d -c "${CONF}" service --override-boot-slot=A; }
   run_service >"${log}" 2>&1 &
   service_pid=$!
   for _ in $(seq 1 100); do

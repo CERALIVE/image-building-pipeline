@@ -153,6 +153,23 @@ even when the board matches. Certificate-only rotation remains independent.
 x86 retains its native GRUB path and has neither RK3588 fence. Fresh single-slot
 media pass admission but have no inactive rootfs to receive an OS update.
 
+On RK3588 the **running image** supplies `ceralive-pre-install`. For a v2
+rootfs image it checks that the target bootname is opposite the running one.
+Under the activation lock it ends any live target kernel attempt as `failed`
+with reason `kernel_interrupted`, removes its write intent, drops the arm
+marker and removes the target overlay. It flushes the journal and directory.
+If retirement fails, RAUC stops before writing. This happens before the
+bundle's install-check, so even a later rejection drops a staged kernel.
+An older running image still uses its old handler, including for the install
+that delivers this change. The protection starts after booting the new image.
+
+After admission, RAUC marks the destination bad through the v2 adapter before
+saving `pending` or writing the image. This removes the destination from the
+order without renewing the running slot's attempts. Neither an interrupted
+write nor a saved `failed` result can use the old kernel permission at
+shutdown. Once RAUC saves `ok`, explicit arming works even if power fails
+before the post-install hook. A new install does not inherit an earlier arm.
+
 RAUC's service log carries the refusal reason. The bundle hook also returns its
 reason through RAUC's `LastError`; a configured pre-install handler instead
 reports a generic handler error there. CeraUI can still show its generic
@@ -272,9 +289,10 @@ Slot-sync refuses `kernel_staged_pending` for every nonterminal staging or
 activation state. A waiting OS install is protected even if RAUC still shows
 an older activation. Both writers retire the receipt and index and invalidate
 the target before repair. After a verified mirror slot-sync durably copies the booted overlay
-or removes the target overlay when the booted slot has none. A full RAUC
-post-install hook clears only the installed rootfs slot's overlay after restoring
-its own GPT label. Cert-only installs do not retire rootfs overlays.
+or removes the target overlay when the booted slot has none. After restoring
+the installed rootfs label, the post-install hook repeats the target overlay
+removal. Both hooks check the image class: a certificate-only bundle can have
+a rootfs in its target group but must not change that rootfs or its records.
 
 ## Limits
 
@@ -290,10 +308,6 @@ re-arm a cancelled kernel because it is still staged.
 Not promised: if faulty storage or a manual restore puts back an older valid
 file, the device may act on it. If the boot record itself is damaged, automatic
 boot stops and needs manual recovery.
-
-If power is lost after RAUC saves `ok` but before the post-install hook removes
-an old kernel overlay, the slot stays excluded and updates are blocked until
-the OS is installed again successfully.
 
 Linux flushes the storage cache after writing back the FAT boot record. This
 keeps a refused kernel unlisted and protects the first OS install even when
@@ -363,8 +377,10 @@ tests cover overlay replacement and retirement. These host tests do not replace
 the two-board kernel drill or privileged loop/chroot acceptance.
 
 `tests/lib/update-histories.py` explores legal command prefixes through depth
-five using the directory-backed RAUC fixture and real selector, health,
-activation, mirror and kernel scripts. It branches at recorded flushes,
+five using the directory-backed RAUC fixture and real pre-install, selector,
+health, activation, mirror and kernel scripts. It includes completed, failed
+and interrupted installs over staged and armed kernels and a cut between
+`ok` and post-install. It branches at recorded flushes,
 including the interval between unlisting and status publication. Clock steps
 change fixture times, not the host clock. Each equivalent prefix carries a
 count; each writer starts from its own copy of the saved state. Counts are

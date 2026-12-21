@@ -805,7 +805,7 @@ SH
 SH
   chmod +x "$FIXTURE/bin/e2label"
   touch "$FIXTURE/device"
-  RAUC_TARGET_SLOTS=1 RAUC_SLOT_CLASS_1=rootfs RAUC_SLOT_DEVICE_1="$FIXTURE/device" \
+  RAUC_TARGET_SLOTS=1 RAUC_SLOT_CLASS_1=rootfs RAUC_IMAGE_CLASS_1=rootfs RAUC_SLOT_DEVICE_1="$FIXTURE/device" \
     PATH="$FIXTURE/bin:$PATH" bash "$ROOT/mkosi/runtime/rauc/ceralive-post-install"
   [ ! -e "$FIXTURE/state/slot-overlay-B.json" ]
   printf 'cccccccc-cccc-4ccc-8ccc-cccccccccccc\n' >"$FIXTURE/boot-id"
@@ -2022,7 +2022,7 @@ factory_install() {
     printf '#!/bin/sh\necho rootfs_a\n' >"$FIXTURE/tools/lsblk"
     chmod +x "$FIXTURE/tools/lsblk"
     ln -s /usr/bin/true "$FIXTURE/tools/e2label"
-    RAUC_TARGET_SLOTS=1 RAUC_SLOT_CLASS_1=rootfs RAUC_SLOT_DEVICE_1="$FIXTURE/by-partlabel/rootfs_a" \
+    RAUC_TARGET_SLOTS=1 RAUC_SLOT_CLASS_1=rootfs RAUC_IMAGE_CLASS_1=rootfs RAUC_SLOT_DEVICE_1="$FIXTURE/by-partlabel/rootfs_a" \
       bash "$ROOT/mkosi/runtime/rauc/ceralive-post-install"
     cut_next_kernel 5
     assert_install_waiting
@@ -2128,6 +2128,106 @@ direct_reinstall() {
   echo "CELL install/B/failed arm=$arm mirror=$mirror stage=$stage"
   [ "$arm/$mirror/$stage" = 1/0/0 ]
   assert_state staged
+}
+
+replace_kernel() {
+  source "$ROOT/tests/lib/update-cuts.sh"
+  cut_fixture
+  export CUT_INSTALLED=2027-01-01T00:00:00Z
+  stage_run
+  case "$1" in
+    confirmed)
+      bash "$ACTIVATE_SCRIPT" --arm
+      bash "$ACTIVATE_SCRIPT" --now
+      cut_boot B
+      cut_health
+      cut_mirror
+      [ "$(jq -r .status "$FIXTURE/state/slot-overlay-A.json")" = confirmed ] ;;
+    armed) bash "$ACTIVATE_SCRIPT" --arm ;;
+  esac
+  local source target left arm=0 pick
+  source=$(jq -r .booted "$FIXTURE/rauc.json")
+  target=$(stage_target)
+  left=$(real_selector get-left "$source")
+  history_install "$2"
+  [ "$(real_selector get-left "$source")" = "$left" ]
+  [ "$(real_selector get-order)" = "$source" ]
+  if [[ "$3" == reboot ]]; then
+    cut_boot "$source"
+    cut_health
+    stage_recover
+  fi
+  bash "$ACTIVATE_SCRIPT"
+  if [[ $1 == armed ]]; then
+    arm=unused
+  else
+    bash "$ACTIVATE_SCRIPT" --arm || arm=$?
+    if (( ! arm )); then bash "$ACTIVATE_SCRIPT" --now; fi
+  fi
+  echo "OS $1/$2/$3 arm=$arm next=$(real_selector get-primary) order=$(real_selector get-order)"
+  if [[ $2 == complete || $2 == before-post ]]; then
+    [ "$arm" = 0 ]
+    cut_boot "$target"
+    cut_health
+    stage_recover
+    cut_mirror
+  else
+    for left in 2 1 0 0; do
+      pick=$(real_selector boot-select)
+      echo "selected $pick"
+      [ "${pick%% *}" = "$source" ]
+      [ "$(real_selector get-left "$source")" = "$left" ]
+      [ "$(real_selector get-left "$target")" = 0 ]
+    done
+    run bash "$ACTIVATE_SCRIPT" --arm
+    [ "$status" = 1 ]
+    [ ! -e "$FIXTURE/state/activation-armed" ]
+  fi
+}
+
+@test "OS replacement: confirmed overlay and cut after ok" { replace_kernel confirmed before-post reboot; }
+@test "OS replacement: staged kernel and complete install" { replace_kernel staged complete reboot; }
+@test "OS replacement: staged kernel and failed write" { replace_kernel staged failed direct; }
+@test "OS replacement: staged kernel and interrupted write" { replace_kernel staged pending reboot; }
+@test "OS replacement: armed kernel and failed write at shutdown" { replace_kernel armed failed direct; }
+@test "OS replacement: armed kernel and failed write after reboot" { replace_kernel armed failed reboot; }
+@test "OS replacement: armed kernel and interrupted write" { replace_kernel armed pending reboot; }
+
+@test "OS replacement: certificate rotation and invalid target preserve kernel permission" {
+  source "$ROOT/tests/lib/update-cuts.sh"
+  cut_fixture
+  stage_run
+  bash "$ACTIVATE_SCRIPT" --arm
+  cp -a "$FIXTURE/state" "$FIXTURE/before"
+  export RAUC_CURRENT_BOOTNAME=A RAUC_TARGET_SLOTS='1 2' RAUC_SLOT_CLASS_1=rootfs RAUC_SLOT_BOOTNAME_1=B
+  export RAUC_SLOT_CLASS_2=certs RAUC_IMAGE_CLASS_2=certs
+  bash "$ROOT/mkosi/platform/boot/rauc-pre-install"
+  bash "$ROOT/mkosi/runtime/rauc/ceralive-post-install"
+  export RAUC_IMAGE_CLASS_1=rootfs RAUC_META_CERALIVE_BOOT_STATE_VERSION=2
+  run env RAUC_SLOT_BOOTNAME_1=A bash "$ROOT/mkosi/platform/boot/rauc-pre-install"
+  [ "$status" = 1 ]
+  run env RAUC_CURRENT_BOOTNAME=B RAUC_SLOT_BOOTNAME_1=A bash "$ROOT/mkosi/platform/boot/rauc-pre-install"
+  [ "$status" = 1 ]
+  diff -r "$FIXTURE/before" "$FIXTURE/state"
+}
+
+@test "OS replacement: failed journal or directory flush stops before RAUC writes" {
+  source "$ROOT/tests/lib/update-cuts.sh"
+  cut_fixture
+  stage_run
+  bash "$ACTIVATE_SCRIPT" --arm
+  cp "$FIXTURE/rauc.json" "$FIXTURE/original"
+  export CUT_INSTALLED=2027-01-01T00:00:00Z
+  local path
+  for path in "$FIXTURE/state/kernel-state.json" "$FIXTURE/state"; do
+    export FAIL_SYNC=$path
+    run history_install complete
+    [ "$status" = 1 ]
+    cmp "$FIXTURE/original" "$FIXTURE/rauc.json"
+  done
+  unset FAIL_SYNC
+  history_install complete
+  bash "$ACTIVATE_SCRIPT" --arm
 }
 
 @test "bounded update histories preserve admission and boot continuity" {

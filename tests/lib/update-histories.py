@@ -55,8 +55,9 @@ def record(image, command, clock):
         for line in log.read_text().splitlines():
             base = Path(line)
             files = [*base.glob("state/*"), *base.iterdir()]
-            cuts.append({BOOT if p.name == BOOT.name else F / p.relative_to(base): p.read_bytes()
-                         for p in files if p.is_file() and ".tmp." not in p.name})
+            cut = {BOOT if p.name == BOOT.name else F / p.relative_to(base): p.read_bytes()
+                   for p in files if p.is_file() and ".tmp." not in p.name}
+            cuts.append((cut, base.name.startswith("retire.")))
         return result, saved, cuts
 
 
@@ -101,8 +102,13 @@ def edges(phase, source, other):
     # Operations are legal only while the current device can request them.
     # A cut after the unlist flush retains the previous status; a second
     # boundary retains pending. A completed status save exposes a waiting OS.
+    if phase in ("staged", "kernel-armed"):
+        for op in ("pending", "failed", "complete", "before-post"):
+            yield op, f"history_install {op}", "ready" if op in ("pending", "failed") else "waiting"
+        if phase == "staged":
+            yield "kernel-arm", 'bash "$ACTIVATE_SCRIPT" --arm', "kernel-armed"
     if phase in ("ready", "waiting"):
-        for op in ("unlist", "pending", "failed", "complete", "same", "different"):
+        for op in ("unlist", "pending", "failed", "complete", "same", "different", "before-post"):
             after = phase if op == "unlist" else "ready" if op in ("pending", "failed") else "waiting"
             yield op, f"history_install {op}", after
         yield "reboot", f"cut_boot {source}; cut_health; stage_recover", phase
@@ -146,8 +152,17 @@ def cut_phase(before, after, image, name, source, other, previous):
     slots = order[b"BOOT_ORDER"].decode().split()
     primary = next(s for s in slots if int(order[f"BOOT_{s}_LEFT".encode()]))
     running = json.loads(image[F / "rauc.json"])["booted"]
-    if name in ("complete", "same", "different", "pending", "failed"):
+    if name == "retire":
+        assert image[BOOT] == previous[BOOT] and image[F / "rauc.json"] == previous[F / "rauc.json"]
+        if before in ("staged", "kernel-armed") and journal.get("state") == "failed":
+            return "ready"
+        return before
+    if name in ("complete", "same", "different", "pending", "failed", "before-post", "unlist"):
         assert slots == [source]
+        # RAUC has returned from pre-install. The kernel is retired even
+        # between mark-bad and the first change to the old OS status.
+        if before in ("staged", "kernel-armed"):
+            return "ready" if image[F / "rauc.json"] == previous[F / "rauc.json"] else after
         return before if image[F / "rauc.json"] == previous[F / "rauc.json"] else after
     if after == "staged":
         assert primary == running
@@ -180,7 +195,8 @@ def search(pool):
         for (key, clock), weight in frontier.items():
             phase = key[0]
             image = images[key]
-            source, other = restore(image)
+            source = key[1]
+            other = "B" if source == "A" else "A"
             for name, command, after in [
                 ("backward", "", phase), ("forward", "", phase), *edges(phase, source, other)
             ]:
@@ -188,7 +204,14 @@ def search(pool):
                 step = {"backward": 0, "forward": 2}.get(name, clock)
                 next_key = key
                 if command:
-                    edge = key, name, clock if name in ("select", "selected-cut", "complete", "same", "different") else 1
+                    # Same-version and ordinary completion execute identical fixture
+                    # writes. Keep both histories, but replay the common edge once.
+                    operation = "complete" if name == "same" else name
+                    # With no old overlay, the modelled post-install unlink is
+                    # a no-op. Exercise the cut separately whenever one exists.
+                    if name == "before-post" and STATE / f"slot-overlay-{other}.json" not in image:
+                        operation = "complete"
+                    edge = key, operation, clock if operation in ("select", "selected-cut", "complete", "different", "before-post") else 1
                     if edge not in transitions:
                         result, saved, cuts = record(image, command, clock)
                         if result.returncode:
@@ -199,8 +222,8 @@ def search(pool):
                             images.setdefault(next_key, saved)
                             transitions[edge] = next_key
                         boundaries[edge] = []
-                        for cut in cuts:
-                            kind = cut_phase(phase, after, cut, name, source, other, image)
+                        for cut, retiring in cuts:
+                            kind = cut_phase(phase, after, cut, "retire" if retiring else name, source, other, image)
                             identity = facts(cut, kind)
                             if identity not in probes:
                                 if kind == "recover":
@@ -210,7 +233,10 @@ def search(pool):
                                     if settled.returncode:
                                         raise AssertionError((path, kind, settled.stdout[-500:]))
                                     cut, kind = snapshot(), "ready"
-                                probes[identity] = pool.submit(probe, cut, kind)
+                                settled_key = facts(cut, kind)
+                                if settled_key not in probes:
+                                    probes[settled_key] = pool.submit(probe, cut, kind)
+                                probes[identity] = probes[settled_key]
                             boundaries[edge].append(identity)
                     for index, identity in enumerate(boundaries[edge], 1):
                         cut_total += weight

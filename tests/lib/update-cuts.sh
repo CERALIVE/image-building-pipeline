@@ -89,7 +89,13 @@ cut_mirror() { RSYNC_BIN=/usr/bin/rsync bash "$CERALIVE_SLOT_SYNC_LIB" run; }
 # The installer's mark-bad is durable before it saves pending status, and
 # pending keeps the previous install identity until the image is complete.
 history_install() {
-  local mode=$1
+  local mode=$1 target running
+  target=$(stage_target)
+  running=$(jq -r .booted "$FIXTURE/rauc.json")
+  HISTORY_FLUSH_PHASE=retire RAUC_META_CERALIVE_BOOT_STATE_VERSION=2 RAUC_CURRENT_BOOTNAME="$running" \
+    RAUC_TARGET_SLOTS='2 3' RAUC_SLOT_CLASS_2=rootfs RAUC_SLOT_BOOTNAME_2="$target" \
+    RAUC_IMAGE_CLASS_2=rootfs RAUC_SLOT_CLASS_3=certs \
+    bash "$ROOT/mkosi/platform/boot/rauc-pre-install" || return 1
   "$RAUC_BIN" status mark-bad other
   [[ $mode != unlist ]] || return 0
   jq -c --arg mode "$mode" --arg stamp "$CUT_INSTALLED" '
@@ -101,8 +107,8 @@ history_install() {
       if $mode=="different" then .bundle.hash=("f"*64) else . end end' \
     "$FIXTURE/rauc.json" >"$FIXTURE/new"
   mv "$FIXTURE/new" "$FIXTURE/rauc.json"
-  if [[ $mode != pending && $mode != failed ]]; then
-    rm -f "$FIXTURE/state/slot-overlay-$(stage_target).json"
+  if [[ $mode != pending && $mode != failed && $mode != before-post ]]; then
+    rm -f "$FIXTURE/state/slot-overlay-$target.json"
   fi
   if [[ -n ${HISTORY_FLUSHES:-} ]]; then cut_snapshot data; fi
 }
@@ -147,7 +153,7 @@ cut_snapshot() {
   if [[ -n ${HISTORY_FLUSHES:-} ]]; then
     if [[ $1 == data || $1 == boot ]]; then
       local dest
-      dest=$(mktemp -d "$HISTORY_FLUSHES/flush.XXXXXXXX")
+      dest=$(mktemp -d "$HISTORY_FLUSHES/${HISTORY_FLUSH_PHASE:-flush}.XXXXXXXX")
       /usr/bin/cp -a "$FIXTURE"/{state,rauc.json,cmdline,boot-id} "$CERALIVE_BOOT_STATE_FILE" "$dest/"
       printf '%s\n' "$dest" >>"$CUT_LOG"
     fi

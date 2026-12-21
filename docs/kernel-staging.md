@@ -140,9 +140,15 @@ lost sidecar: the overlay then decides, because every writer invalidates it befo
 first target write. Recovery never re-admits OTHER: RAUC activation is the only
 readmission. Acknowledgement must not delete these records. A later verified slot-sync
 mirror replaces the target overlay with the booted slot's record or absence.
-Activation/reconciliation and full RAUC overlay retirement are owned by their
-respective helpers, not this transaction; see the
-[activation and recovery contract](ota-activation.md). The capability is advertised
+On RK3588, starting a v2 OS install drops the target's staged or armed kernel
+even if installation later fails. The running image's pre-install handler
+ends the attempt and flushes retirement before RAUC can write. RAUC unlists
+the target before writing, leaving the running slot's attempts unchanged.
+After a failed write, stage the kernel again from a healthy source. A complete
+OS install needs its own arm, not a second install. Certificate rotation does
+not cancel a kernel. Older running images lack this protection until the new
+image boots. See the [activation and recovery contract](ota-activation.md).
+The capability is advertised
 only by images that carry the stager and pin CeraUI at or above the default minimum
 `2026.10.1`; the images that carry it, `2026.10.102` and `2026.11.1`, are published to the beta channel only.
 `kernel-stage-recover` additionally needs the version-2 adapter and this stager, and a
