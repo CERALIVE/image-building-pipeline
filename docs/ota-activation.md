@@ -134,7 +134,8 @@ boot-state programs, their executable modes and their RAUC handler bindings.
 If the rootfs ships a selector for boot-script sync, its v3 image must have a
 matching checksum and the approved body for the build's label policy.
 A bundle may omit both selector files, as the rollback probe does, to leave
-the live selector in place.
+the live selector in place. The builder also writes the boot partition label that the
+checked rootfs uses into the signed bundle, and the hook compares it with the device.
 On the device, selector sync requires two verified v3 selectors and a readable
 v3 record before it can write anything to the boot FAT. Direct RAUC state
 changes, including activation, also require the live selector to verify as v3.
@@ -142,6 +143,12 @@ changes, including activation, also require the live selector to verify as v3.
 - `is13_booted_slot_not_admitted`: after a manual recovery boot, boot from a
   slot already listed by the selector before retrying. If no admitted slot
   boots, back up settings and reflash. Do not manually mark a slot good.
+- `is13_bundle_partition_labels_mismatch`: the bundle was built for the other
+  partition label set. A production bundle does not install on a bench card
+  (`xboot`, `xrootfs_a`, `xrootfs_b`), and a bench bundle does not install on a
+  production device. Use a bundle built with the same `--bench-labels` value as the
+  device. A bundle that names no label set is refused too. Without this check the
+  install succeeded and the new slot then looked for partitions that do not exist.
 - `is13_boot_media_unverified`: another attached CeraLive or Armbian disk
   with the same `boot` or `rootfs_*` partition labels can make the inventory
   ambiguous. Power down, remove the extra media, and retry from the intended

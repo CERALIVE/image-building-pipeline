@@ -252,6 +252,8 @@ stage_rk_boot_admission() {
     *) return 0 ;;
   esac
   verify_rk_boot_payload "${content}/rootfs.ext4" "${boot}" || return 1
+  # The slot's fstab and system.conf were just checked against this label set.
+  resolve_partlabel boot >"${content}/boot-partlabel" || return 1
   install -m 0755 "${boot}/rauc-install-check" "${content}/install-check.sh" || return 1
   install -m 0644 "${boot}/boot-script-abi.sh" "${boot}/ceralive-boot-state.sh" \
     "${boot}/../boot-state-core.sh" "${content}/" || return 1

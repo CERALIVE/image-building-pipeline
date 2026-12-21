@@ -330,7 +330,7 @@ COMPATIBLE_STRING=ceralive-rock-5b-plus BUNDLE_VERSION=runtime-contract BUNDLE_O
   # shellcheck source=../lib/build-bundle.sh
   source "${PIPELINE_DIR}/lib/build-bundle.sh"
   rauc --keyring="${RAUC_ROOT_CA}" extract "${BUNDLE}" "${WORK}/legacy-content"
-  rm -- "${WORK}/legacy-content/"{install-check.sh,layout-check,boot-script-abi.sh,ceralive-boot-state.sh,boot-state-core.sh}
+  rm -- "${WORK}/legacy-content/"{install-check.sh,layout-check,boot-partlabel,boot-script-abi.sh,ceralive-boot-state.sh,boot-state-core.sh}
   write_manifest "${WORK}/legacy-content/manifest.raucm" ceralive-rock-5b-plus runtime-contract-pre-v3
   bundle_with_rauc "${WORK}/legacy-content" "${LEGACY_BUNDLE}"
 ) >"${WORK}/legacy-bundle.log" 2>&1

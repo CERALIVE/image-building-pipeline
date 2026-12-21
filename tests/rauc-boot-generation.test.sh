@@ -321,12 +321,17 @@ run_case() {
     other-disk) TEST_FAT='179:9 vfat /'; printf '179:9 part mmcblk1 1 boot\n' >>"${TEST_INVENTORY}" ;;
     ambiguous-slot) printf '179:10 part mmcblk1 2 rootfs_a\n' >>"${TEST_INVENTORY}" ;;
     partn-unavailable) export TEST_NO_PARTN=1 ;;
+    production-bundle-on-bench)
+      FIXTURE_PREFIX=x; sed -i -E 's/(boot|rootfs_[ab])$/x\1/' "${TEST_INVENTORY}" ;;
+    bench-bundle-on-production) content="${work}/rk-bench.content" ;;
+    undeclared-labels) content="${work}/undeclared.content" ;;
     unlisted-a|unlisted-b|listed-b|bench-b)
       local order=B unlisted=A
       case "${name}" in
         unlisted-b) TEST_ROOT='179:3'; order=A; unlisted=B ;;
         listed-b) TEST_ROOT='179:3'; FIXTURE_SLOT=b ;;
-        bench-b) TEST_ROOT='179:3'; FIXTURE_SLOT=b; FIXTURE_PREFIX=x; sed -i -E 's/(boot|rootfs_[ab])$/x\1/' "${TEST_INVENTORY}" ;;
+        bench-b) TEST_ROOT='179:3'; FIXTURE_SLOT=b; FIXTURE_PREFIX=x; content="${work}/rk-bench.content"
+          sed -i -E 's/(boot|rootfs_[ab])$/x\1/' "${TEST_INVENTORY}" ;;
       esac
       # A slot can only be dropped once the other one is confirmed.
       local step
@@ -377,6 +382,13 @@ run_case unlisted-a ab is13_booted_slot_not_admitted
 run_case unlisted-b ab is13_booted_slot_not_admitted
 run_case listed-b ab ''
 run_case bench-b ab ''
+# The label set of the bundle and of the device must be the same one.
+cp -a -- "${work}/rk.content" "${work}/undeclared.content" || exit 1
+rm -f -- "${work}/undeclared.content/boot-partlabel"
+for name in production-bundle-on-bench bench-bundle-on-production undeclared-labels; do
+  run_case "${name}" ab is13_bundle_partition_labels_mismatch
+  [[ "$(wc -l <"${work}/verdict")" == 1 ]] && ok "${name}: one reason line" || bad "${name}: $(<"${work}/verdict")"
+done
 
 # Every pre-install refusal prints exactly one line on RAUC's handler channel: why.
 pre_state="${work}/pre-state"

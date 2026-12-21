@@ -579,8 +579,11 @@ Evidence: `tests/partlabel-guard.test.sh` (matching GPT, mismatched B-slot fstab
 same-disk, cross-disk, duplicate-label and mark-good refusal); registered in
 `tests/registry.tsv`. Offline guard and cross-disk transcripts are retained in
 operator-local scratch evidence, not in this standalone repository. Direct RAUC
-installs outside this flash tool remain an
-independent deployment route and are not claimed to receive the pre-write check.
+installs outside this flash tool now have their own check. The signed RK3588 bundle
+names its label set, and its install check refuses a device with the other set before
+anything is written (`is13_bundle_partition_labels_mismatch`, proven by
+`tests/rauc-boot-generation.test.sh` on the host only). Bundles signed before that
+change do not carry the check.
 **Location:** `lib/orchestrate.sh` (`CERALIVE_BENCH_LABELS` export + the
 `stage_repart_dir` label rewrite), `mkosi/customize/postinst.d/persistence.sh`
 (the `/data` fstab entry), `mkosi/platform/boot/install-boot.sh` (the `/boot`

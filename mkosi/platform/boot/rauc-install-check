@@ -37,11 +37,17 @@ booted="$(awk -v fat="${fat_dev}" -v root="${root_dev}" '
            (root_label == a || root_label == b) && seen[label] == 1 &&
            seen[a] == 1 && disks[a] == disk && parts[a] == 2 &&
            (seen[b] == 0 || (seen[b] == 1 && disks[b] == disk && parts[b] == 3)))) exit 1
-    print (root_label == a ? "A" : "B")
+    print (root_label == a ? "A" : "B"), label
   }
 ' <<<"${inventory}")" || media_unverified
+read -r booted boot_label <<<"${booted}"
 
 here="$(cd -- "$(dirname -- "$0")" && pwd -P)"
+# The signed bundle names the label set its fstab and system.conf use. On a device
+# with the other set (production or bench) the new slot would look for partitions
+# that do not exist.
+[[ "${boot_label}" == "$(cat -- "${here}/boot-partlabel" 2>/dev/null)" ]] ||
+  reject is13_bundle_partition_labels_mismatch 'The bundle was built for other partition labels (production or bench) than this device has. No update was installed.'
 bash "${here}/boot-script-abi.sh" "${boot}/boot.scr" ||
   reject is13_boot_selector_requires_reflash 'Boot selector is not verified as v3. Back up your settings and fresh-flash the v3 image.'
 order="$(CERALIVE_BOOT_STATE_FILE="${boot}/boot_state" CERALIVE_BOOT_STATE_CORE="${here}/boot-state-core.sh" \
