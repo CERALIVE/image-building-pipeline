@@ -924,17 +924,12 @@ CeraUI v2026.12.2. The engine provides
 `cerastream-ipc-1` and depends on `gstreamer1.0-libuvcsrc`. The Rust sender is
 pinned to `srtla=4.3.1`; see the
 [December 21 pin receipt](docs/first-party-pin-currency.md#srtla-pin-receipt-2026-12-21).
-The RK3588 plugin pin is `1.14.4+ceralive.7`, retaining its platform-layer
-URL+SHA route; both the superseded `.6` fork row and the original Radxa row are
-kept commented above it as rollback levers. On top of `.6`'s compositor
-pre-scale, bt709 colorimetry, pool-reference and allocator-lifetime fixes it
-adds the C6b explicit-colour and im2d compatibility boundary, a bounded
-`rgaconvert` stop with independent fence quarantine, a bounded DMA-BUF handle
-cache, real RKVENC fault detection driving the existing encoder restart, an
-encoder teardown-admission fix, and a delayed `rgacompositor` primary that no
-longer kills composition. Its checksum was independently computed from the
-downloaded release bytes and matched its published `.sha256` sidecar.
-Exact serving proof for the preceding `.6` plugin and `2026.9.4` engine pins:
+The RK3588 plugin pin is `1.14.4+ceralive.8`. Its `rgaconvert` fit mode can
+preserve the input aspect ratio by adding black bars. The platform layer
+fetches the release URL and verifies its SHA-256. The commented rollback rows
+in `manifests/rk3588-userspace-deb-versions.txt` retain `.7` as the first
+choice and the original Radxa build as the second.
+Exact serving proof for the older `.6` plugin and `2026.9.4` engine pins:
 [`Media pin receipt`](docs/first-party-pin-currency.md#media-pin-serving-receipt--2026-09-16).
 These are package-pin updates, not a claim that a new device image has been
 built, flashed or hardware-qualified.

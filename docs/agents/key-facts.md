@@ -3460,7 +3460,7 @@ no replacement userspace build is needed.
 
 - **Pin file:** `manifests/rk3588-userspace-deb-versions.txt` — one record per
   package (`package  filename  sha256  url`). Four packages:
-  `gstreamer1.0-rockchip-ceralive` 1.14.4+ceralive.7 (hw_accel_gstreamer_plugins), and
+  `gstreamer1.0-rockchip-ceralive` 1.14.4+ceralive.8 (hw_accel_gstreamer_plugins), and
   `rockchip-multimedia-config` 1.0.2-1 / `librga2-ceralive` 1.10.5+ceralive.1 / `librockchip-mpp1` 1.5.0-1
   (gstreamer_runtime_packages). `librockchip-mpp-dev` 1.5.0-1 was a sixth and is
   RETIRED — verdict `REMOVE`, evidence in `manifests/packages/removed.md`, guard
@@ -3470,24 +3470,25 @@ no replacement userspace build is needed.
   `gstreamer1.0-rockchip-ceralive` links the VERSIONED `librockchip_mpp.so.1` and depends
   on the runtime package alone. Do not re-add it to "mirror the proven asset
   set" — that is why it was there, and the proven half is `librockchip-mpp1`,
-  which is untouched. The old Radxa plugin row remains commented directly above
-  the CeraLive release-asset row as the one-line rollback lever. Sources:
+  which is untouched. The original Radxa plugin is the second rollback choice
+  after the previous CeraLive release. Sources:
   CERALIVE/gstreamer-rockchip for the plugin, tsukumijima for MPP and multimedia
   config, and CERALIVE/librga for the R1 RGA release.
   The `.2` plugin release adds `libgstrockchiprga.so` with `rgaconvert` and
   `rgacompositor`; `.1` predates those factories. The superseded `.6` release
   carried compositor pre-scale, bt709 colorimetry, pool-reference and
-  allocator-lifetime fixes; the active `.7` pin adds the C6b explicit-colour and
+  allocator-lifetime fixes; `.7` added the C6b explicit-colour and
   im2d compatibility boundary, a bounded `rgaconvert` stop with independent fence
   quarantine, a bounded DMA-BUF handle cache, real RKVENC fault detection driving
-  the existing encoder restart, an encoder teardown-admission fix, and lets a
-  delayed `rgacompositor` primary start without killing composition. Its checksum
+  the existing encoder restart, an encoder teardown-admission fix, and support
+  for a delayed `rgacompositor` primary without killing composition. Its checksum
   was independently computed from the downloaded release bytes and matched its
-  published `.sha256` sidecar before pinning; the `.6` row is retained commented
-  directly above it as the one-line rollback.
+  published `.sha256` sidecar before pinning. The active `.8` pin adds
+  `rgaconvert` fit mode. The `.7` row immediately above it is commented out
+  for rollback.
   It stays platform-layer only, never in `REPOS` or `FIRST_PARTY_APT_PKGS`.
-  The pipeline pins the released bytes, and since 2026-09-21 both boards have
-  run this exact package from a production slot: the Rock 5B+ and the Orange
+  The 2026-09-21 installed-package receipt covers `.7`, not `.8`.
+  The Rock 5B+ and the Orange
   Pi 5+ each promoted the image built from this manifest (PR #183 pins plus the
   PR #187 cerastream `2026.9.6` pin) to RAUC slot A, booted it, and read
   `gstreamer1.0-rockchip-ceralive 1.14.4+ceralive.7` back through `dpkg-query`
