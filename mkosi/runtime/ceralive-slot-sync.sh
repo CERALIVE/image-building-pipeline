@@ -51,7 +51,7 @@
 #      no usable non-hotspot IPv4 default route is up (IS-13: an offline device
 #      keeps its untouched rollback slot).
 #   8. the selector pair is not the qualified one (boot.scr importing the
-#      version-2 record, a record reading as version 2) or the booted slot is not
+#      version-3 record, a record reading as version 3) or the booted slot is not
 #      listed in the record's order, so revoking OTHER could leave nothing to boot.
 # After mark-bad, the record's order must no longer list OTHER before anything
 # writes it: `bad` alone can mean an exhausted slot the selector still boots.
@@ -585,8 +585,8 @@ native_grub_backend() {
 }
 
 # gate_selector <booted-bootname> — the RK3588 selector pair both writers rely on: a
-# boot.scr that imports the version-2 record (it loads no rootfs from a damaged one)
-# and a record that reads as version 2, with the booted slot listed in its order.
+# boot.scr that imports the version-3 record (it loads no rootfs from a damaged one)
+# and a record that reads as version 3, with the booted slot listed in its order.
 # Sets SELECTOR_ORDER, the durable order as read back from the record.
 gate_selector() {
   SELECTOR_ORDER=""

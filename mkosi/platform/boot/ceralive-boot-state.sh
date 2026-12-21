@@ -17,36 +17,48 @@
 # /boot). The same file is read and written by the in-U-Boot selector script
 # (`boot.scr`) and by userspace (RAUC adapter, this script).
 #
-# RECORD FORMAT, version 2 (boot_state.txt keeps its name; the bytes are binary).
-# It is exactly what U-Boot writes with
-#   env export -c -s 0x1000 <addr> BOOT_A_LEFT BOOT_B_LEFT BOOT_ORDER BOOT_STATE_VERSION
-# and reads back with `env import -c <addr> 1000 <the same four names>`:
+# RECORD FORMAT, version 3. Two copies, <state file>.1 and <state file>.2, each
+# exactly what U-Boot writes with
+#   env export -c -s 0x1000 <addr> BOOT_A_LEFT BOOT_A_OK BOOT_B_LEFT BOOT_B_OK
+#       BOOT_GENERATION BOOT_ORDER BOOT_STATE_VERSION
+# and reads back with `env import -c <addr> 1000 <the same names>`:
 #   bytes 0..3     CRC-32 (zlib/IEEE) of bytes 4..4095, little-endian
 #   bytes 4..      NUL-terminated KEY=VALUE entries, sorted by key:
-#                    BOOT_A_LEFT=3  BOOT_B_LEFT=3  BOOT_ORDER=A B  BOOT_STATE_VERSION=2
+#                    BOOT_A_LEFT=3  BOOT_A_OK=1  BOOT_B_LEFT=3  BOOT_B_OK=1
+#                    BOOT_GENERATION=1  BOOT_ORDER=A B  BOOT_STATE_VERSION=3
 #   then           NUL padding to 4096 bytes in total
 # A slot is ADMITTED while it is listed in BOOT_ORDER; its *_LEFT counter only
-# bounds the retries (3->2->1->0). `get-state` keeps RAUC's u-boot-adapter
-# meaning ("good" = listed with attempts left), so "bad" does NOT prove a slot is
-# excluded — writers prove exclusion with `get-order`.
+# bounds the retries (3->2->1->0). Its *_OK bit is 1 once it passed its health check,
+# is a verified copy of a slot that did, or is the factory system; only such a slot
+# may be the last resort. `get-state` keeps RAUC's u-boot-adapter meaning ("good" =
+# listed with attempts left), so "bad" does NOT prove a slot is excluded — writers
+# prove exclusion with `get-order`.
 #
-# THE RECORD IS THE ONLY AUTHORITY. There are no defaults: a missing, unreadable,
-# wrong-size, bad-CRC, wrong-version or malformed record is a hard error for every
-# command except `init`, so no mutation can be built on fabricated state, and
-# boot.scr refuses to load any rootfs from such a record. The guarantee covers
-# detectable corruption; it cannot detect a replay of an earlier authentic record.
-# Writes are made durable beside the destination, replaced with a same-filesystem
-# `mv -f` (cross-filesystem `mv` is copy-then-unlink, not atomic) and read back.
-# The CRC is the gzip trailer CRC-32 — the same algorithm as U-Boot's crc32() —
-# because gzip ships everywhere this runs (`cksum -a crc32b` needs coreutils 9.6).
+# WHICH COPY SPEAKS. The higher BOOT_GENERATION. Every write here raises it, so a copy
+# that comes back from the past loses; U-Boot never changes it, so at the same
+# generation only the counters differ and the lower ones are newer. A copy that cannot
+# be read may hold a number we have not seen, so the next write then skips one.
+#
+# THE RECORD IS THE ONLY AUTHORITY. There are no defaults: with no good copy (missing,
+# unreadable, wrong-size, bad-CRC, wrong-version or malformed) every command except
+# `init` is a hard error, so no mutation can be built on fabricated state, and
+# boot.scr refuses to load any rootfs.
+#
+# WRITES overwrite each copy in place, the copy in use last, and read it back before
+# the other one is touched: a power cut leaves one good copy, and the file table that
+# both copies depend on is not rewritten. Removing or selecting a slot succeeds only
+# in both copies; confirming a healthy one succeeds with one, so a bad copy cannot use
+# up a healthy system's attempts. The CRC is the gzip trailer
+# CRC-32 — the same algorithm as U-Boot's crc32() — because gzip ships everywhere this
+# runs (`cksum -a crc32b` needs coreutils 9.6).
 #
 # BOOTLOADER ALGORITHM (the `boot-select` subcommand) is a faithful userspace twin
 # of the on-device `boot.scr` selector: pick the first slot in BOOT_ORDER whose
 # *_LEFT > 0, decrement that counter, persist, and emit the slot + its rootfs
-# PARTLABEL. When every counter is exhausted it falls back to the head of
-# BOOT_ORDER (last-resort boot). Keeping the two in lockstep lets the offline test
-# (test-fallback.sh) PROVE the failed-boot -> decrement -> fallback behaviour
-# without hardware (MUST-DO: prove fallback via stub).
+# PARTLABEL. When every counter is exhausted it falls back to the first listed slot
+# whose *_OK is 1 (last-resort boot). Keeping the two in lockstep lets the offline
+# tests PROVE the failed-boot -> decrement -> fallback behaviour without hardware
+# (MUST-DO: prove fallback via stub).
 #
 # This script ships ON the device (/usr/bin/ceralive-boot-state) and is also driven
 # by the build-time test, so it is deliberately SELF-CONTAINED: no dependency on the
@@ -56,19 +68,19 @@
 
 set -euo pipefail
 
-# State file location + attempt budget are env-overridable (the test points them at
-# a tmp file); NEVER hardcode a board specific here.
-STATE_FILE="${CERALIVE_BOOT_STATE_FILE:-/boot/boot_state.txt}"
+# State file location (without the copy number) + attempt budget are env-overridable
+# (the test points them at a tmp file); NEVER hardcode a board specific here.
+STATE_FILE="${CERALIVE_BOOT_STATE_FILE:-/boot/boot_state}"
 BOOT_ATTEMPTS="${CERALIVE_BOOT_ATTEMPTS:-3}"
 # The record layout boot.scr imports; capability installers grep this exact line.
-BOOT_STATE_RECORD_VERSION=2
+BOOT_STATE_RECORD_VERSION=3
 BOOT_STATE_RECORD_SIZE=4096
 
 BOOT_STATE_TOOL="ceralive-boot-state"
 # A `set-state bad` that would empty BOOT_ORDER keeps the slot as the sole entry:
-# the U-Boot selector's last-resort branch boots BOOT_ORDER's head, and an empty
-# order would leave it nothing to boot at all.
+# an empty order would leave the U-Boot selector's last resort nothing to boot at all.
 BOOT_STATE_KEEP_LAST_SLOT=1
+BOOT_STATE_OK_BITS=1
 
 # The shared core: beside this file in the repo tree, or at its installed device
 # path. CERALIVE_BOOT_STATE_CORE overrides both for a staged/test layout.
@@ -87,26 +99,27 @@ source "${BOOT_STATE_CORE}"
 
 # ---------------------------------------------------------------------------
 # PERSISTENCE — the only thing that is RK3588-specific. The record is the single
-# source of truth; we read it into BOOT_ORDER / BOOT_A_LEFT / BOOT_B_LEFT, the
-# shared core mutates them in memory, then we rewrite it atomically and read it
-# back.
+# source of truth; we read it into the BOOT_* fields, the shared core mutates them in
+# memory, then we rewrite both copies and read them back.
 # ---------------------------------------------------------------------------
+BOOT_GENERATION=""
+STATE_COPY=2       # the copy in use; init has none and writes copy 1 first
+STATE_UNREADABLE=0 # 1 while the other copy cannot be read
+COPY_ERROR=""
 
 # record_entries — the KEY=VALUE entries in U-Boot's export order (sorted by key).
 record_entries() {
-  printf 'BOOT_A_LEFT=%s\0' "${BOOT_A_LEFT}"
-  printf 'BOOT_B_LEFT=%s\0' "${BOOT_B_LEFT}"
-  printf 'BOOT_ORDER=%s\0' "${BOOT_ORDER}"
-  printf 'BOOT_STATE_VERSION=%s\0' "${BOOT_STATE_RECORD_VERSION}"
+  printf '%s\0' "BOOT_A_LEFT=${BOOT_A_LEFT}" "BOOT_A_OK=${BOOT_A_OK}" "BOOT_B_LEFT=${BOOT_B_LEFT}" \
+    "BOOT_B_OK=${BOOT_B_OK}" "BOOT_GENERATION=${BOOT_GENERATION}" "BOOT_ORDER=${BOOT_ORDER}" \
+    "BOOT_STATE_VERSION=${BOOT_STATE_RECORD_VERSION}"
 }
 
-# record_data <entries-producer...> — the 4092 data bytes: entries, then NUL padding.
+# record_data — the 4092 data bytes: entries, then NUL padding.
 record_data() {
-  local entries
-  entries="$("$@" | od -An -v -tx1 | tr -d ' \n')"
-  (( ${#entries} / 2 < BOOT_STATE_RECORD_SIZE - 4 )) || return 1
-  "$@"
-  head -c "$(( BOOT_STATE_RECORD_SIZE - 4 - ${#entries} / 2 ))" /dev/zero
+  local size
+  size="$(record_entries | wc -c)" || return 1
+  record_entries
+  head -c "$(( BOOT_STATE_RECORD_SIZE - 4 - size ))" /dev/zero
 }
 
 # crc32_le — the zlib CRC-32 of stdin as an unsigned decimal (gzip's trailer field).
@@ -115,83 +128,142 @@ crc32_le() { gzip -c -n | tail -c 8 | od -An -tu4 --endian=little | awk 'NF==2 {
 
 encode_record() {
   local crc escaped
-  crc="$(record_data record_entries | crc32_le)" || return 1
+  crc="$(record_data | crc32_le)" || return 1
   [[ "${crc}" =~ ^[0-9]+$ ]] || return 1
   printf -v escaped '\\x%02x\\x%02x\\x%02x\\x%02x' \
     $(( crc & 255 )) $(( (crc >> 8) & 255 )) $(( (crc >> 16) & 255 )) $(( (crc >> 24) & 255 ))
   printf '%b' "${escaped}"
-  record_data record_entries
+  record_data
 }
 
 # Are the parsed fields well-formed? BOOT_ORDER a sequence of valid slots, counters
-# non-negative integers within the budget.
+# non-negative integers within the budget, one bit per slot and a generation.
 state_fields_valid() {
   case "${BOOT_ORDER}" in A|B|"A B"|"B A") ;; *) return 1 ;; esac
-  [[ "${BOOT_A_LEFT}" =~ ^[0-3]$ && "${BOOT_B_LEFT}" =~ ^[0-3]$ ]]
+  [[ "${BOOT_A_LEFT}" =~ ^[0-3]$ && "${BOOT_B_LEFT}" =~ ^[0-3]$ &&
+     "${BOOT_A_OK}" =~ ^[01]$ && "${BOOT_B_OK}" =~ ^[01]$ && "${BOOT_GENERATION}" =~ ^[1-9][0-9]{0,14}$ ]]
 }
 
-load_state() {
-  BOOT_ORDER=""; BOOT_A_LEFT=""; BOOT_B_LEFT=""
-  local size stored actual entry key version="" seen=" "
-  [[ -e "${STATE_FILE}" || -L "${STATE_FILE}" ]] || die "state file ${STATE_FILE} is missing"
-  [[ -f "${STATE_FILE}" ]] || die "state file ${STATE_FILE} is not a regular file"
-  [[ -r "${STATE_FILE}" ]] || die "state file ${STATE_FILE} is unreadable"
-  size="$(stat -c '%s' "${STATE_FILE}")" || die "cannot read state file ${STATE_FILE}"
-  [[ "${size}" == "${BOOT_STATE_RECORD_SIZE}" ]] \
-    || die "state file ${STATE_FILE} is truncated or not a version-${BOOT_STATE_RECORD_VERSION} record (${size} bytes)"
-  stored="$(head -c 4 "${STATE_FILE}" | od -An -tu4 --endian=little | tr -d ' ')" \
-    || die "cannot read state file ${STATE_FILE}"
-  actual="$(tail -c +5 "${STATE_FILE}" | crc32_le)" || die "cannot read state file ${STATE_FILE}"
-  [[ -n "${stored}" && "${stored}" == "${actual}" ]] || die "state file ${STATE_FILE} is corrupt: CRC mismatch"
+# read_copy <file> — decode one copy into the BOOT_* fields, or say why it is no
+# record in COPY_ERROR and fail.
+read_copy() {
+  local file="$1" size stored actual entry key version="" seen=" "
+  BOOT_ORDER=""; BOOT_A_LEFT=""; BOOT_B_LEFT=""; BOOT_A_OK=""; BOOT_B_OK=""; BOOT_GENERATION=""
+  COPY_ERROR="is missing"
+  [[ -e "${file}" || -L "${file}" ]] || return 1
+  COPY_ERROR="is not a regular file"
+  [[ -f "${file}" ]] || return 1
+  COPY_ERROR="is unreadable"
+  [[ -r "${file}" ]] && size="$(stat -c '%s' "${file}")" || return 1
+  COPY_ERROR="is truncated or not a version-${BOOT_STATE_RECORD_VERSION} record (${size} bytes)"
+  [[ "${size}" == "${BOOT_STATE_RECORD_SIZE}" ]] || return 1
+  COPY_ERROR="is corrupt: CRC mismatch"
+  stored="$(head -c 4 "${file}" | od -An -tu4 --endian=little | tr -d ' ')" &&
+    actual="$(tail -c +5 "${file}" | crc32_le)" && [[ -n "${stored}" && "${stored}" == "${actual}" ]] || return 1
   while IFS= read -r entry; do
     [[ -n "${entry}" ]] || break
-    [[ "${entry}" == *=* ]] || die "state file ${STATE_FILE} is corrupt: malformed entry"
+    COPY_ERROR="is corrupt: malformed entry"
+    [[ "${entry}" == *=* ]] || return 1
     key="${entry%%=*}"
-    [[ "${seen}" != *" ${key} "* ]] || die "state file ${STATE_FILE} is corrupt: duplicate ${key}"
+    COPY_ERROR="is corrupt: duplicate ${key}"
+    [[ "${seen}" != *" ${key} "* ]] || return 1
     seen+="${key} "
     case "${key}" in
       BOOT_ORDER)         BOOT_ORDER="${entry#*=}" ;;
       BOOT_A_LEFT)        BOOT_A_LEFT="${entry#*=}" ;;
       BOOT_B_LEFT)        BOOT_B_LEFT="${entry#*=}" ;;
+      BOOT_A_OK)          BOOT_A_OK="${entry#*=}" ;;
+      BOOT_B_OK)          BOOT_B_OK="${entry#*=}" ;;
+      BOOT_GENERATION)    BOOT_GENERATION="${entry#*=}" ;;
       BOOT_STATE_VERSION) version="${entry#*=}" ;;
-      *) die "state file ${STATE_FILE} is corrupt: unexpected variable" ;;
+      *) COPY_ERROR="is corrupt: unexpected variable"; return 1 ;;
     esac
-  done < <(tail -c +5 "${STATE_FILE}" | tr '\0' '\n')
-  [[ "${version}" == "${BOOT_STATE_RECORD_VERSION}" ]] \
-    || die "state file ${STATE_FILE} is not a version-${BOOT_STATE_RECORD_VERSION} record"
-  state_fields_valid || die "state file ${STATE_FILE} is corrupt: invalid state fields"
-  cmp -s <(record_data record_entries) <(tail -c +5 "${STATE_FILE}") \
-    || die "state file ${STATE_FILE} is corrupt: noncanonical data or padding"
+  done < <(tail -c +5 "${file}" | tr '\0' '\n')
+  COPY_ERROR="is not a version-${BOOT_STATE_RECORD_VERSION} record"
+  [[ "${version}" == "${BOOT_STATE_RECORD_VERSION}" ]] || return 1
+  COPY_ERROR="is corrupt: invalid state fields"
+  state_fields_valid || return 1
+  COPY_ERROR="is corrupt: noncanonical data or padding"
+  cmp -s <(record_data) <(tail -c +5 "${file}") || return 1
+  COPY_ERROR=""
+}
+
+# copy_fields <variable> — the fields read_copy decoded, as one line.
+copy_fields() {
+  printf -v "$1" '%s|%s|%s|%s|%s' "${BOOT_GENERATION}" "${BOOT_ORDER}" "${BOOT_A_OK}${BOOT_B_OK}" \
+    "${BOOT_A_LEFT}" "${BOOT_B_LEFT}"
+}
+
+load_state() {
+  local one="" two="" error1="" error2="" g1 o1 k1 a1 b1 g2 o2 k2 a2 b2
+  if read_copy "${STATE_FILE}.1"; then copy_fields one; fi
+  error1="${COPY_ERROR}"
+  if [[ -n "${one}" ]] && cmp -s -- "${STATE_FILE}.1" "${STATE_FILE}.2" 2>/dev/null; then
+    two="${one}"
+  elif read_copy "${STATE_FILE}.2"; then
+    copy_fields two
+  fi
+  error2="${COPY_ERROR}"
+  [[ -n "${one}${two}" ]] || die "no usable boot state: ${STATE_FILE}.1 ${error1}; ${STATE_FILE}.2 ${error2}"
+  IFS='|' read -r g1 o1 k1 a1 b1 <<<"${one}"
+  IFS='|' read -r g2 o2 k2 a2 b2 <<<"${two}"
+  STATE_COPY=1; STATE_UNREADABLE=0
+  if [[ -z "${one}" || -z "${two}" ]]; then
+    STATE_UNREADABLE=1
+    [[ -n "${one}" ]] || STATE_COPY=2
+  elif (( g1 == g2 )); then
+    [[ "${o1}|${k1}" == "${o2}|${k2}" ]] || die "${STATE_FILE}.1 and .2 disagree at generation ${g1}"
+    if (( a2 < a1 || b2 < b1 )); then STATE_COPY=2; fi
+  elif (( g2 > g1 )); then
+    STATE_COPY=2
+  fi
+  if [[ "${STATE_COPY}" == "2" ]]; then g1="${g2}" o1="${o2}" k1="${k2}" a1="${a2}" b1="${b2}"; fi
+  BOOT_GENERATION="${g1}"; BOOT_ORDER="${o1}"; BOOT_A_OK="${k1:0:1}"; BOOT_B_OK="${k1:1:1}"
+  BOOT_A_LEFT="${a1}"; BOOT_B_LEFT="${b1}"
+}
+
+# write_copy <file> <base64 record> — overwrite in place, flush, read back.
+write_copy() {
+  base64 -d <<<"$2" | dd of="$1" bs="${BOOT_STATE_RECORD_SIZE}" iflag=fullblock conv=notrunc status=none &&
+    { [[ "$(stat -c '%s' "$1")" == "${BOOT_STATE_RECORD_SIZE}" ]] || truncate -s "${BOOT_STATE_RECORD_SIZE}" -- "$1"; } &&
+    sync -f "$1" || return 1
+  # On FAT, follow filesystem writeback with a device cache flush.
+  sync "$1" && cmp -s -- <(base64 -d <<<"$2") "$1"
 }
 
 store_state() {
-  local dir order="${BOOT_ORDER}" a_left="${BOOT_A_LEFT}" b_left="${BOOT_B_LEFT}" tmp
-  state_fields_valid || die "refusing to write invalid state to ${STATE_FILE}"
-  dir="$(dirname "${STATE_FILE}")"
-  mkdir -p "${dir}"
-  tmp="$(mktemp "${dir}/.boot_state.XXXXXX")" \
-    || die "cannot create staging file beside ${STATE_FILE}"
-  encode_record >"${tmp}" || { rm -f -- "${tmp}"; die "cannot encode state for ${STATE_FILE}"; }
-  if ! sync -f "${tmp}" || ! mv -f -T -- "${tmp}" "${STATE_FILE}"; then
-    rm -f -- "${tmp}"
-    die "cannot persist state file ${STATE_FILE}"
+  local purpose="${1:-}" encoded n good=0
+  if [[ "${purpose}" != "spend" ]]; then
+    BOOT_GENERATION=$(( ${BOOT_GENERATION:-0} + 1 + STATE_UNREADABLE ))
   fi
-  sync -f "${STATE_FILE}" || die "cannot flush state file ${STATE_FILE}"
-  # On FAT, follow filesystem writeback with a device cache flush.
-  sync "${STATE_FILE}" || die "cannot flush storage for ${STATE_FILE}"
-  # A write that does not decode to exactly what was meant is a failed write.
-  load_state
-  [[ "${BOOT_ORDER}|${BOOT_A_LEFT}|${BOOT_B_LEFT}" == "${order}|${a_left}|${b_left}" ]] \
-    || die "state file ${STATE_FILE} did not read back as written"
+  state_fields_valid || die "refusing to write invalid state to ${STATE_FILE}"
+  mkdir -p "$(dirname "${STATE_FILE}")"
+  encoded="$(encode_record | base64 -w0)" || die "cannot encode state for ${STATE_FILE}"
+  for n in $(( 3 - STATE_COPY )) "${STATE_COPY}"; do
+    if write_copy "${STATE_FILE}.${n}" "${encoded}"; then
+      good=$(( good + 1 ))
+    else
+      printf '%s: %s.%s did not read back as written\n' "${BOOT_STATE_TOOL}" "${STATE_FILE}" "${n}" >&2
+      # Stop before the copy in use: the old record then still stands.
+      [[ -n "${purpose}" ]] || break
+    fi
+  done
+  (( good == 2 )) || [[ -n "${purpose}" && "${good}" == "1" ]] ||
+    die "cannot persist boot state: ${good} of 2 copies of ${STATE_FILE} written"
 }
 
-boot_state_dump_backend() { printf 'STATE_FILE=%s\n' "${STATE_FILE}"; }
+boot_state_dump_backend() {
+  local n
+  printf 'STATE_FILE=%s\n' "${STATE_FILE}"
+  printf 'BOOT_GENERATION=%s\nBOOT_A_OK=%s\nBOOT_B_OK=%s\n' "${BOOT_GENERATION}" "${BOOT_A_OK}" "${BOOT_B_OK}"
+  for n in 1 2; do (read_copy "${STATE_FILE}.${n}" && printf 'COPY_%s=good\n' "${n}" || printf 'COPY_%s=%s\n' "${n}" "${COPY_ERROR}"); done
+}
 
 boot_state_usage() {
   {
     printf 'Usage: ceralive-boot-state <command> [args]\n'
     boot_state_command_lines
-    printf '\nState file: $CERALIVE_BOOT_STATE_FILE (default %s)\n' "${STATE_FILE}"
+    printf '\nState file: $CERALIVE_BOOT_STATE_FILE, copies .1 and .2 (default %s)\n' "${STATE_FILE}"
     printf 'Attempts:   $CERALIVE_BOOT_ATTEMPTS (default %s)\n' "${BOOT_ATTEMPTS}"
   } >&2
 }

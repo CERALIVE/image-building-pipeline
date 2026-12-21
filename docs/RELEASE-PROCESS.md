@@ -428,6 +428,33 @@ Steps, in order:
 A release may proceed only after all four sub-harnesses pass on the physical
 board and cleanup is recorded. A successful build job is not that proof.
 
+### RK3588 boot record v3 board gate
+
+[PARTIAL: host-verified, no board has run it.] **Do not publish an RK3588 image with the
+version-3 boot record until all 12 tests below pass on both the Rock 5B+ and the Orange
+Pi 5 Plus** ([ADR-0019](https://github.com/CERALIVE/ceralive/blob/master/docs/adr/0019-rk3588-boot-record-v3.md)).
+One board does not qualify the other. Use a spare card, record every start over the serial
+cable and use a switchable power supply. Leave the Rock on one power input throughout.
+`ceralive-boot-state dump` prints the record and the state of each copy.
+
+| # | What the person does | Pass |
+|---|---|---|
+| 1 | Flash the spare card and start from fully off. | Starts alone. The serial log shows `copies good=11`. |
+| 2 | Restart ten times, waiting for healthy each time. | The running slot returns to 3 attempts. `/boot/boot_state.1` and `.2` are identical. |
+| 3 | Delete `/boot/boot_state.1` and restart. Repeat with `.2`. | Starts alone. The missing file is back and `dump` shows two good copies. |
+| 4 | Fill one copy with junk, then cut one short. Repeat for the other. | Same as test 3. |
+| 5 | Save one copy, let a bad update be rejected, put the saved copy back, restart. | The rejected slot stays out of `ceralive-boot-state get-order`. |
+| 6 | Delete both copies and restart. | Starts nothing. The log says `no slot is booted`. Write down what the screen and lights show, then try the documented recovery. |
+| 7 | Install a good update and let it finish. | The new system is confirmed, then copied to the other slot. `dump` shows both `OK` bits at 1. |
+| 8 | Install an update that cannot start, then do not touch the board. | The old system returns by itself. |
+| 9 | After test 8 returns to the old system, pull the power three times before it is healthy, then start again. | The old system starts. The log says `last-resort booting confirmed slot`. |
+| 10 | Cut the power at three moments: while U-Boot writes the record, while Linux confirms health, while an update removes the old slot. 60 cuts for each. | Always starts alone and never starts a rejected slot. |
+| 11 | Mount `/boot` read-only through `/etc/fstab`, restart eight times, then try an update. If a card can be write-protected, also start once from it. | Keeps starting a confirmed slot. The update is refused and nothing changes. On the protected card the log says `could not persist and read back`. |
+| 12 | Offer an older image, then offer the new image to a card with an older record. | Both are refused with a clear message and nothing is written. |
+
+Sixty clean cuts only show a failure rate below about 5% for that moment, board and card.
+About 300 are needed for 1%. Repeat test 10 on eMMC and NVMe before claiming it for them.
+
 ---
 
 ## 4. Build and sign
@@ -496,8 +523,8 @@ The raw disk's large logical size is flash geometry, not transport size. The
 assembler creates it sparse and every build-time parity check operates on those
 uncompressed bytes. After the build-log census, `release-candidate-build.yml`
 runs `preflash-verify.sh` against that uncompressed `.raw`. It checks the actual
-FAT selector's v2 ABI and matches its script body to the production source,
-separately from decoding the v2 record and checking the manual recovery script.
+FAT selector's v3 ABI and matches its script body to the production source,
+separately from decoding both copies of the v3 record and checking the manual recovery script.
 For a compact factory
 profile the build verifies fit against the declared media floor, not a
 measurement. Physical preflash must still use the actual sector count.
@@ -1508,7 +1535,9 @@ same shipped scripts without hardware):
    `mkosi/platform/x86/README.md` §2 for the x86 mirror of this contract)
    **automatically falls back** to the last-known-good slot. The device
    resumes streaming on the old, still-good software with **zero operator
-   intervention**.
+   intervention**. On RK3588 this also holds if the power fails before the old
+   slot is healthy again: when no attempts are left, only a slot that has passed
+   its health check can start.
 5. The `OTA-during-stream guard` (`ceralive-update`, see root `AGENTS.md` /
    this repo's `docs/agents/key-facts.md` KEY FACTS) additionally refuses to even **start**
    installing an update while `cerastream.service` / `srtla.service` /

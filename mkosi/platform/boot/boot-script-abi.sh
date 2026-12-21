@@ -18,4 +18,4 @@ data_crc="$(tail -c +65 -- "${script}" | crc)"
    "${data_crc}" == "$(word 24)" ]] || exit 1
 marker="$(dd if="${script}" bs=1 skip=72 count="${text_size}" status=none |
   LC_ALL=C grep -aE '^[[:blank:]]*setenv[[:blank:]]+cera_state_version([[:blank:]]|$)')"
-[[ "${marker}" == 'setenv cera_state_version 2' ]]
+[[ "${marker}" == 'setenv cera_state_version 3' ]]

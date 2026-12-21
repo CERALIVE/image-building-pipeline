@@ -103,7 +103,7 @@ dispatch() {
   fi
   printf 'slot wrote\n' >"${CERALIVE_BOOT_DIR}/slot"
   printf 'status wrote\n' >"${CERALIVE_BOOT_DIR}/slot-status"
-  printf 'record wrote\n' >"${CERALIVE_BOOT_DIR}/boot_state.txt"
+  printf 'record wrote\n' >"${CERALIVE_BOOT_DIR}/boot_state.1"
 }
 
 mkdir -p "${work}/old/etc/rauc" "${work}/old.content" "${work}/cert.content" "${work}/mixed.content"
@@ -123,7 +123,7 @@ mkdir -p "${payload}"
 cp "${work}/ab/fat/boot.scr" "${payload}/"
 (cd "${payload}" && sha256sum boot.scr >boot.scr.sha256)
 capture_bundle rk-with-selector "${BOARD_ID}" "${work}/ab/root" \
-  && ok 'v2 rootfs with a verified selector reaches signing' \
+  && ok 'v3 rootfs with a verified selector reaches signing' \
   || bad "valid selector bundle rejected: $(<"${work}/rk-with-selector.build.log")"
 
 refuse_bundle() {
@@ -137,11 +137,11 @@ refuse_bundle() {
   fi
 }
 {
-  printf 'setenv cera_state_version 2\n'
+  printf 'setenv cera_state_version 3\n'
   if [[ -n "${TEST_LEGACY_SELECTOR_SOURCE:-}" ]]; then
     cat -- "${TEST_LEGACY_SELECTOR_SOURCE}"
   else
-    # A valid v2 declaration and fresh checksums do not approve the selector.
+    # A valid v3 declaration and fresh checksums do not approve the selector.
     printf 'setenv BOOT_ORDER "A B"\n'
   fi
 } >"${work}/wrong-body.cmd"
@@ -171,13 +171,13 @@ ln -s ceralive-boot-state.saved "${helper}" || exit 1
 refuse_bundle rk-symlink-helper "${work}/ab/root" 'not a regular file: /usr/bin/ceralive-boot-state'
 rm "${helper}"; cp -p "${helper}.saved" "${helper}" || exit 1
 printf '\n# not the approved entry point\n' >>"${helper}"
-refuse_bundle rk-stale-helper "${work}/ab/root" 'lacks the current v2 /usr/bin/ceralive-boot-state'
+refuse_bundle rk-stale-helper "${work}/ab/root" 'lacks the current v3 /usr/bin/ceralive-boot-state'
 mv -f "${helper}.saved" "${helper}" || exit 1
 
 conf="${work}/ab/root/etc/rauc/system.conf"
 cp "${conf}" "${work}/system.conf" || exit 1
 printf '\n[handlers]\nbootloader-custom-backend=/bin/true\n' >>"${conf}"
-refuse_bundle rk-shadowed-handler "${work}/ab/root" 'lacks the v2 RAUC handler bindings'
+refuse_bundle rk-shadowed-handler "${work}/ab/root" 'lacks the v3 RAUC handler bindings'
 cp "${work}/system.conf" "${conf}" || exit 1
 
 mv "${payload}/boot.scr.sha256" "${work}/selector.sha256" || exit 1
@@ -271,7 +271,7 @@ cp "${work}/legacy.scr" "${payload}/boot.scr"
 (cd "${payload}" && sha256sum boot.scr >boot.scr.sha256)
 if ! capture_bundle rk-legacy-selector "${BOARD_ID}" "${work}/ab/root" &&
    [[ ! -e "${work}/rk-legacy-selector.content" ]] &&
-   grep -q 'payload is not a verified v2 selector' "${work}/rk-legacy-selector.build.log"; then
+   grep -q 'payload is not a verified v3 selector' "${work}/rk-legacy-selector.build.log"; then
   ok 'legacy selector with a matching checksum is refused before signing'
 else
   bad 'legacy selector payload was not refused before signing'
@@ -287,10 +287,10 @@ refuse_bundle rk-symlink-selector-dir "${work}/ab/root" 'selector lookup failed 
 rm "${payload}" || exit 1
 if ! capture_bundle rk-legacy-root "${BOARD_ID}" "${work}/old" &&
    [[ ! -e "${work}/rk-legacy-root.content" ]] &&
-   grep -q 'rootfs lacks the current v2' "${work}/rk-legacy-root.build.log"; then
-  ok 'pre-v2 rootfs is refused before signing'
+   grep -q 'rootfs lacks the current v3' "${work}/rk-legacy-root.build.log"; then
+  ok 'pre-v3 rootfs is refused before signing'
 else
-  bad 'pre-v2 rootfs was not refused before signing'
+  bad 'pre-v3 rootfs was not refused before signing'
 fi
 
 run_case() {
@@ -305,10 +305,16 @@ run_case() {
   if [[ "${layout}" == single ]]; then content="${work}/rk-single.content"; fi
   case "${name}" in
     wrong-geometry) FIXTURE_PARENT_B=other ;;
-    legacy-record) printf 'BOOT_ORDER=A B\nBOOT_A_LEFT=3\nBOOT_B_LEFT=3\n' >"${CERALIVE_BOOT_DIR}/boot_state.txt" ;;
+    legacy-record) rm "${CERALIVE_BOOT_DIR}/"boot_state.[12]
+      printf 'BOOT_ORDER=A B\nBOOT_A_LEFT=3\nBOOT_B_LEFT=3\n' >"${CERALIVE_BOOT_DIR}/boot_state.txt" ;;
+    version-2-record) rm "${CERALIVE_BOOT_DIR}/"boot_state.[12]
+      python3 -I "${repo}/tests/lib/uboot-env-c.py" export 1000 "${CERALIVE_BOOT_DIR}/boot_state.txt" \
+        BOOT_STATE_VERSION=2 'BOOT_ORDER=A B' BOOT_A_LEFT=3 BOOT_B_LEFT=3 ;;
     legacy-selector) cp "${work}/legacy.scr" "${CERALIVE_BOOT_DIR}/boot.scr" ;;
-    missing-record) rm "${CERALIVE_BOOT_DIR}/boot_state.txt" ;;
-    bad-record-crc) printf 2 | dd of="${CERALIVE_BOOT_DIR}/boot_state.txt" bs=1 seek=16 conv=notrunc status=none ;;
+    missing-record) rm "${CERALIVE_BOOT_DIR}/"boot_state.[12] ;;
+    one-record-copy) rm "${CERALIVE_BOOT_DIR}/boot_state.1" ;;
+    bad-record-crc)
+      for n in 1 2; do printf 2 | dd of="${CERALIVE_BOOT_DIR}/boot_state.${n}" bs=1 seek=16 conv=notrunc status=none; done ;;
     bad-script-crc) printf X | dd of="${CERALIVE_BOOT_DIR}/boot.scr" bs=1 seek=75 conv=notrunc status=none ;;
     no-mount) TEST_FAT='' ;;
     bind-subdir) TEST_FAT='179:1 vfat /subdir' ;;
@@ -322,10 +328,13 @@ run_case() {
         listed-b) TEST_ROOT='179:3'; FIXTURE_SLOT=b ;;
         bench-b) TEST_ROOT='179:3'; FIXTURE_SLOT=b; FIXTURE_PREFIX=x; sed -i -E 's/(boot|rootfs_[ab])$/x\1/' "${TEST_INVENTORY}" ;;
       esac
-      CERALIVE_BOOT_STATE_FILE="${CERALIVE_BOOT_DIR}/boot_state.txt" \
-        bash "${repo}/mkosi/platform/boot/ceralive-boot-state.sh" set-primary "${order}" >/dev/null &&
-      CERALIVE_BOOT_STATE_FILE="${CERALIVE_BOOT_DIR}/boot_state.txt" \
-        bash "${repo}/mkosi/platform/boot/ceralive-boot-state.sh" set-state "${unlisted}" bad >/dev/null || exit 1 ;;
+      # A slot can only be dropped once the other one is confirmed.
+      local step
+      for step in "set-primary ${order}" "mark-good ${order}" "set-state ${unlisted} bad"; do
+        # shellcheck disable=SC2086
+        CERALIVE_BOOT_STATE_FILE="${CERALIVE_BOOT_DIR}/boot_state" \
+          bash "${repo}/mkosi/platform/boot/ceralive-boot-state.sh" ${step} >/dev/null || exit 1
+      done ;;
     wrong-board) sys=ceralive-orangepi5-plus ;;
     old-bundle) root="${work}/${layout}/root"; content="${work}/old.content" ;;
     cert-rotation) root="${work}/${layout}/root"; content="${work}/cert.content" ;;
@@ -349,6 +358,8 @@ run_case() {
 run_case legacy-record ab is13_boot_record_requires_reflash
 run_case legacy-selector ab is13_boot_selector_requires_reflash
 run_case missing-record ab is13_boot_record_requires_reflash
+run_case version-2-record ab is13_boot_record_requires_reflash
+run_case one-record-copy ab ''
 run_case bad-record-crc ab is13_boot_record_requires_reflash
 run_case bad-script-crc ab is13_boot_selector_requires_reflash
 for name in no-mount bind-subdir other-disk ambiguous-slot partn-unavailable; do
@@ -366,6 +377,48 @@ run_case unlisted-a ab is13_booted_slot_not_admitted
 run_case unlisted-b ab is13_booted_slot_not_admitted
 run_case listed-b ab ''
 run_case bench-b ab ''
+
+# Every pre-install refusal prints exactly one line on RAUC's handler channel: why.
+pre_state="${work}/pre-state"
+pre_install() {
+  env RAUC_META_CERALIVE_BOOT_STATE_VERSION=3 RAUC_TARGET_SLOTS=1 RAUC_SLOT_CLASS_1=rootfs \
+    RAUC_IMAGE_CLASS_1=rootfs RAUC_SLOT_BOOTNAME_1=B RAUC_CURRENT_BOOTNAME=A \
+    CERALIVE_UPDATE_STATE_DIR="${pre_state}" CERALIVE_ACTIVATION_LOCK="${work}/pre.lock" \
+    CERALIVE_KERNEL_STATE_LIB="${repo}/mkosi/runtime/ceralive-kernel-state-lib.sh" "$@" \
+    bash "${repo}/mkosi/platform/boot/rauc-pre-install"
+}
+pre_refusal() {
+  local name="$1" reason="$2" out rc; shift 2
+  out="$(pre_install "$@" 2>"${work}/pre.err")"; rc=$?
+  [[ "${rc}" == 1 && "${out}" == "<< error ${reason}"* && "${out}" != *$'\n'* ]] \
+    && ok "pre-install ${name}: one reason line" || bad "pre-install ${name}: rc=${rc} ${out} $(<"${work}/pre.err")"
+}
+pre_journal() { # <state> <target slot> <running slot>
+  local kernel=linux-image-7.2.0-ceralive-rk3588 id=11111111-1111-4111-8111-111111111111
+  rm -rf -- "${pre_state}"; mkdir "${pre_state}"
+  printf '{"schema":1,"attempt":"%s","package":"%s","version":"7.2.0-ceralive2","deb_sha256":"%064d","target_slot":"%s","booted_slot_at_stage":"%s","boot_id_at_activation":"%s","state":"%s","reason":null,"timestamps":{"staging":"2026-10-01T00:00:00Z","staged":"2026-10-01T00:00:01Z"}}\n' \
+    "${id}" "${kernel}" 0 "$2" "$3" "${id}" "$1" >"${pre_state}/kernel-state.json"
+}
+pre_refusal wrong-target 'The bundle targets are not the slots of this device.' RAUC_SLOT_BOOTNAME_1=A
+pre_refusal older-bundle is13_bundle_generation_refused RAUC_META_CERALIVE_BOOT_STATE_VERSION=2
+ln -s "${work}" "${pre_state}"
+pre_refusal state-directory 'The update state directory on /data is not available.'
+rm "${pre_state}"; mkdir "${pre_state}"
+exec 8>"${work}/pre.lock"
+flock 8
+pre_refusal busy-lock 'Another process holds the activation lock.'
+exec 8>&-
+printf '{' >"${pre_state}/kernel-state.json"
+pre_refusal damaged-journal 'The kernel journal cannot be read.'
+pre_journal activated A B
+pre_refusal running-trial 'The running slot is an unconfirmed kernel trial.'
+pre_journal staged B A
+pre_refusal unflushed-kernel 'The waiting kernel update could not be retired.' SYNC_BIN=false
+rm "${pre_state}/kernel-state.json"
+pre_refusal unflushed-records 'The records of the target slot could not be retired.' SYNC_BIN=false
+pre_journal staged B A
+out="$(pre_install 2>&1)" && [[ -z "${out}" ]] && grep -q '"state":"failed"' "${pre_state}/kernel-state.json" \
+  && ok 'pre-install admission prints nothing and retires the waiting kernel' || bad "pre-install admission: ${out}"
 
 manifest="${work}/x86.content/manifest.raucm"
 [[ "$(field "${manifest}" hooks hooks)" == install-check &&

@@ -198,6 +198,7 @@ tests/ci-shards.tsv	fixture	support	not-executed	File ownership for the hosted u
 tests/workflow-security-contract.test.sh	shell	unit	default-shell	fork-safe workflow triggers, runners, permissions, credentials and immutable third-party actions
 tests/orchestrate-build-lock.test.sh	shell	integration	default-shell	per-board flock serialises staging, different boards stay parallel
 tests/boot-script-sanitize.test.sh	shell	unit	default-shell	the A/B selector against absent setexpr and an undefined loadaddr
+tests/boot-record-pair.test.sh	shell	unit	default-shell	bounded exhaustive check of the two-copy boot record against the real selector and state tool
 tests/deb-lib.test.sh	shell	unit	default-shell	the one Debian control reader/identity asserter/extractor
 tests/versions-lib.test.sh	shell	unit	default-shell	the one versions.yaml pin reader
 tests/apt-lib.test.sh	shell	unit	default-shell	the one apt transport and signed-index module, no silent || true
@@ -227,6 +228,7 @@ tests/lib/kernel-stage-fixture.sh	helper	support	invoked-by-suite	directory-back
 tests/lib/update-cuts.sh	helper	support	invoked-by-suite	RAUC selection and power-cut continuations across both slots
 tests/lib/update-histories.py	tool	support	invoked-by-suite	bounded slot histories and real writer probes
 tests/lib/boot-scr-sim.sh	helper	support	invoked-by-suite	runs the real boot.scr.cmd over a stand-in FAT directory with U-Boot command stubs for the selector, boot-state and writer suites
+tests/lib/boot_record_pair.py	tool	support	invoked-by-suite	boot record version 3 reading rule and invariants, shared by boot-record-pair.test.sh and update-histories.py
 tests/lib/uboot-env-c.py	tool	support	invoked-by-suite	host model of U-Boot env export/import -c (upstream nvedit/hashtable semantics) used by the boot-state record suites
 tests/lib/firmware-closure-patterns.sh	helper	support	invoked-by-suite	final-rootfs module wildcard cases on the real closure CLI and stage
 tests/kernel-stage-contract-fixtures.sh	tool	support	invoked-by-suite	real producer serialization for self-contained consumer fixture copies

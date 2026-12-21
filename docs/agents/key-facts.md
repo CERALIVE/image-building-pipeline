@@ -3088,10 +3088,11 @@ RK3588 and x86 run the SAME A/B + bootcount model (`BOOT_ORDER` + per-slot
 | Layer | File | Holds |
 |---|---|---|
 | shared core | `mkosi/platform/boot-state-core.sh` | `VALID_SLOTS`, `slot_partlabel`, `is_valid_slot`, the counter accessors, every `cmd_*` subcommand (including `boot-select`), and `boot_state_main` |
-| RK3588 adapter | `mkosi/platform/boot/ceralive-boot-state.sh` | the version-2 `boot_state.txt` record (U-Boot `env export -c` block, no defaults) on the FAT boot partition (U-Boot is `ENV_IS_NOWHERE`, decision D3) |
+| RK3588 adapter | `mkosi/platform/boot/ceralive-boot-state.sh` | the version-3 record, kept twice as `boot_state.1` and `boot_state.2` (U-Boot `env export -c` blocks, no defaults), on the FAT boot partition (U-Boot is `ENV_IS_NOWHERE`, decision D3) |
 | x86 adapter | `mkosi/platform/x86/x86-boot-state.sh` | the `grubenv` block on the ESP, `grub-editenv` with a self-contained bash fallback |
 
-An adapter sets `BOOT_STATE_TOOL`, `BOOT_ATTEMPTS` and `BOOT_STATE_KEEP_LAST_SLOT`,
+An adapter sets `BOOT_STATE_TOOL`, `BOOT_ATTEMPTS`, `BOOT_STATE_KEEP_LAST_SLOT` and
+`BOOT_STATE_OK_BITS` (1 only on RK3588, whose record keeps a proven bit per slot),
 then defines exactly four hooks — `load_state`, `store_state`,
 `boot_state_dump_backend`, `boot_state_usage` — and calls `boot_state_main "$@"`.
 Four things to know before touching any of it:
@@ -3104,8 +3105,8 @@ Four things to know before touching any of it:
   then the device path.
 - **`BOOT_STATE_KEEP_LAST_SLOT` records a REAL behavioural difference, it is not a
   style knob.** On RK3588 a `set-state bad` that would empty `BOOT_ORDER` keeps the
-  slot as the sole entry, because the U-Boot selector's last-resort branch boots
-  the head of `BOOT_ORDER` and an empty order leaves it nothing. x86 allows the
+  slot as the sole entry, with its proven bit, because an empty order leaves the U-Boot
+  selector's last resort nothing to boot. x86 allows the
   empty order and self-heals on the next `load_state`. Making the two agree is a
   behaviour change, not an extraction — the flag is there so that change has to be
   deliberate.
@@ -3113,7 +3114,7 @@ Four things to know before touching any of it:
   `test-fallback.sh` requires the literal `A/B boot-state` and `test-x86-fallback.sh`
   the literal `x86 A/B boot-state` inside `/usr/bin/ceralive-boot-state`, and
   `tests/rk3588-ab-contract.bats` greps it for the exact
-  `STATE_FILE="${CERALIVE_BOOT_STATE_FILE:-/boot/boot_state.txt}"` default. Those
+  `STATE_FILE="${CERALIVE_BOOT_STATE_FILE:-/boot/boot_state}"` default. Those
   strings must stay in the ADAPTER; moving them into the core makes the assertions
   pass vacuously or fail outright.
 - **`boot_state_command_lines` is shared on purpose.** RAUC treats the two
@@ -3252,27 +3253,16 @@ if another scratch address is ever needed, define it in the script too.
 confirmed-good first — otherwise automatic rollback is already disabled** [KNOWN ISSUE /
 SAFETY RULE]
 
-This is an operational precondition, not optional hygiene. With `BOOT_ORDER=A B`, if the
-running slot has already reached `BOOT_B_LEFT=0` without being marked good, a reboot into
-newly-installed A can exhaust A too and strand the board. The selector's exact
-last-resort branch in `mkosi/platform/boot/boot.scr.cmd` is:
-
-```text
-# --- all counters exhausted -> last-resort boot the head of BOOT_ORDER (no decrement)
-if test "${cera_slot}" = ""; then
-  setenv cera_exhausted 1
-  for s in ${BOOT_ORDER}; do
-    if test "${cera_slot}" = ""; then setenv cera_slot "${s}"; fi
-  done
-  echo "CeraLive: all slots exhausted — last-resort booting ${cera_slot}"
-fi
-```
-
-Thus, when **both** `BOOT_A_LEFT` and `BOOT_B_LEFT` are `0`, the loop chooses only the
-head of `BOOT_ORDER` — A for `BOOT_ORDER=A B` — and `cera_exhausted=1` skips the later
-decrement. Every subsequent reboot therefore boots A again, forever; it never falls
-through to B. The A/B safety net requires **at least one slot to have a nonzero counter
-at all times**.
+This is an operational precondition, not optional hygiene. Boot record version 3 closes the
+worst case but does not remove the rule. When **both** `BOOT_A_LEFT` and `BOOT_B_LEFT` are
+`0`, `mkosi/platform/boot/boot.scr.cmd` starts the first slot in `BOOT_ORDER` whose
+`BOOT_<slot>_OK` bit is 1, spends nothing and starts it again on every reboot. A failed
+update never has that bit, and `ceralive-boot-state` refuses to select an update or drop a
+slot when no slot with the bit would remain listed. Version 2 and older chose the head of
+`BOOT_ORDER`, even a failed update. What still cannot happen automatically: if the slot
+with the bit has itself become unbootable, no other slot is tried. The A/B safety net
+therefore still requires **a confirmed-good, bootable other slot**. The executable proof is
+`tests/boot-record-pair.test.sh` and `tests/boot-script-sanitize.test.sh`.
 
 A slot can reach `_LEFT=0` and never regain its normal budget of 3 when its booted OS
 never completes the mark-good path. This can happen after a manual reset or
@@ -3290,16 +3280,13 @@ precondition.
 **Mandatory rule:** before initiating **any** reboot into a freshly RAUC-installed slot
 during bench/dev work, inspect the raw boot state and confirm that the OTHER,
 currently-running slot has a nonzero counter and is confirmed-good. If it is not,
-explicitly restore it **before** rebooting. On the current image the documented form is
-`ceralive-boot-state set-state <currently-running-slot> good`, but operators MUST verify
-the exact command name and syntax against the installed board/image (do not guess; use
-the installed helper's documentation/help or equivalent). Skipping this check can
+let it finish a healthy boot **before** rebooting, so that its healthcheck confirms it. Do
+not run `ceralive-boot-state set-state <slot> good` by hand: it also marks the slot as
+proven, which makes it the last resort. Skipping this check can
 strand the board and require physical recovery.
 
-Follow-up recommendation: add an automated guard — for example, a Bats assertion that
-locks down the documented all-counters-exhausted/head-of-`BOOT_ORDER` behavior, and/or a
-bench-reboot wrapper that checks the other slot and warns or refuses when its counter is
-zero. Do not implement that tooling as part of this documentation-only fix.
+Follow-up recommendation: a bench-reboot wrapper that checks the other slot and warns or
+refuses when its counter is zero.
 
 **`/boot` completeness is a BUILD gate (`[6b/9]`), because the two kernel paths fill
 it by different mechanisms** [EXISTS]
@@ -3401,7 +3388,7 @@ an unrelated, plain-labelled image. U-Boot resolved `root=PARTLABEL=xrootfs_a` o
 the medium it was booting from, so the board came up looking entirely healthy — but
 the candidate's own `/etc/fstab` asked for plain `boot` and `data`, which on that
 rig resolve to the **eMMC**. Every `/boot` operation therefore addressed the wrong
-device, including `rauc status mark-bad` and the `boot_state.txt` it persists
+device, including `rauc status mark-bad` and the boot record (then `boot_state.txt`) it persists
 through: the microSD's real A/B state was never updated, U-Boot correctly re-picked
 the same slot on the next boot, and the board required a careful manual recovery
 (mounting `xboot` by hand and rewriting the boot state). The eMMC's own unrelated
@@ -3707,7 +3694,7 @@ All custom writers omit the key: the authoritative
 `mkosi/runtime/rauc/system.conf`, `mkosi/customize/rauc-setup.sh`'s
 self-contained fallback, the runtime postinst fallback, and the retained x86
 custom harness writer. No substitute RAUC key is required. Attempt counting
-remains entirely in the FAT `boot_state.txt`, U-Boot selector,
+remains entirely in the FAT boot record, U-Boot selector,
 `ceralive-boot-state`, and `ceralive-rauc-boot-adapter`; those mechanisms are
 unchanged and still default to three attempts. All six system.conf writers,
 including x86 GRUB, declare the persistent raw cert-rotation slot; the contract

@@ -83,7 +83,7 @@ mount is mandatory: each slot's `/boot` directory already contains its kernel, s
 systemd's XBOOTLDR auto-generator intentionally will not mount p1 over that non-empty
 directory. U-Boot loads the kernel before Linux starts; once userspace is running,
 the shared writable p1 must cover `/boot` so RAUC and U-Boot read and write the same
-`/boot/boot_state.txt`.
+boot record (`/boot/boot_state.1` and `/boot/boot_state.2`).
 
 ### 3.1 Capacity fit table (data margin ≥ 10 % required)
 

@@ -8,6 +8,8 @@ of the device codec on purpose: tests use it as "what U-Boot writes and accepts"
   import <file> <size> KEY...        print KEY=VALUE for each imported listed name,
                                      -KEY for a listed `KEY=` deletion; exit 1 with
                                      U-Boot's error text when the block is refused
+  serve                              the same commands from stdin, one per line with
+                                     0x1f between words; each answer ends 0x1e<status>
 """
 import struct
 import sys
@@ -73,7 +75,20 @@ def import_(path: str, size: int, names: set[str]) -> int:
     return 0
 
 
+def serve() -> int:
+    for line in sys.stdin:
+        try:
+            status = main(["", *line.rstrip("\n").split("\x1f")])
+        except (OSError, ValueError, UnicodeError) as error:
+            print(error, file=sys.stderr)
+            status = 1
+        print(f"\x1e{status}", flush=True)
+    return 0
+
+
 def main(argv: list[str]) -> int:
+    if argv[1] == "serve":
+        return serve()
     if argv[1] == "export":
         export(int(argv[2], 16), argv[3], argv[4:])
         return 0

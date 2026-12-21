@@ -125,6 +125,7 @@
 4	tests/workflow-security-contract.test.sh
 4	tests/orchestrate-build-lock.test.sh
 4	tests/boot-script-sanitize.test.sh
+3	tests/boot-record-pair.test.sh
 4	tests/deb-lib.test.sh
 4	tests/versions-lib.test.sh
 4	tests/apt-lib.test.sh

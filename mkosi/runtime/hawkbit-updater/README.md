@@ -170,7 +170,7 @@ is retained with the image's pinned RAUC **1.15.2**; the D-Bus `InstallBundle`
 interface it drives is unchanged. It has **no `mark-good`/auto-confirm capability** (there is no such config key — the
 "`mark_compatible = false` or equivalent" the task asks for is satisfied
 structurally: the updater simply cannot confirm a slot). Confirmation is the
-custom backend's FAT `boot_state.txt` countdown plus
+custom backend's FAT boot record countdown plus
 `ceralive-healthcheck.service`, the only caller marking the **booted** slot good.
 `ceralive-slot-sync.service` marks only the **other** slot good after verified mirroring.
 A bad bundle that boots-but-can't-stream is left unconfirmed and rolled back on

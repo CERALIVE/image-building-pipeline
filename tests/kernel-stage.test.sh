@@ -470,13 +470,13 @@ for gate in legacy-selector bad-script-crc unreadable-record booted-unlisted off
     bad-script-crc)
       printf X | dd of="${FIXTURE}/boot/boot.scr" bs=1 seek=75 conv=notrunc status=none
       reason="selector-not-qualified" ;;
-    unreadable-record) truncate -s 100 "${CERALIVE_BOOT_STATE_FILE}"; reason="selector-state-invalid" ;;
+    unreadable-record) truncate -s 100 "${CERALIVE_BOOT_STATE_FILE}".[12]; reason="selector-state-invalid" ;;
     booted-unlisted) boot_record_state "${CERALIVE_BOOT_STATE_FILE}" B 0 3; reason="booted-slot-not-admitted" ;;
     offline) export RECOVERY_NETWORK=offline; reason="network-not-connected" ;;
   esac
-  cp "${CERALIVE_BOOT_STATE_FILE}" "${WORK}/record-before"
+  boot_record_copy "${CERALIVE_BOOT_STATE_FILE}" "${WORK}/record-before"
   run_refused "${reason}"
-  [[ ! -e "${STATE}" && ! -e "${INTENT}" ]] && cmp -s "${WORK}/record-before" "${CERALIVE_BOOT_STATE_FILE}" &&
+  [[ ! -e "${STATE}" && ! -e "${INTENT}" ]] && boot_record_same "${WORK}/record-before" "${CERALIVE_BOOT_STATE_FILE}" &&
     ! grep -qE 'mark-|set-state|^fsck |^mount |^mirror$' "${FIXTURE}/events" \
     && ok "${gate}: no journal, marker, selector or target write" || bad "${gate}: refused after writing"
 done
@@ -512,9 +512,9 @@ for fault in mark-bad revocation selector-lie; do
     "${rc}/$(jq -r '.state + "/" + .reason' "${STATE}")/$(overlay_status "${OVERLAY}")/$(listing)"
 done
 
-# Recovery must not confuse a visible rename with a successful flush. The
+# Recovery must not confuse a visible write with a successful flush. The
 # target has uncommitted bytes and an independent writer has readmitted it.
-for fault in temp-sync rename record-sync; do
+for fault in spare-write spare-sync used-sync; do
   stage_fixture_reset
   KILL_AT=before_staged stage_run >"${WORK}/cut.out" 2>&1
   assert_eq "revocation ${fault}: interrupted staging" 137 "$?"
@@ -529,11 +529,11 @@ for fault in temp-sync rename record-sync; do
       "$(tail -n1 "${WORK}/out")"
     cmp -s "${WORK}/pre-state" "${STATE}" && cmp -s "${WORK}/pre-overlay" "${OVERLAY}" && [[ -f "${INTENT}" ]] \
       && ok "revocation ${fault}/${retry}: keeps unsettled evidence" || bad "revocation ${fault}/${retry}: wrongly settled"
-    if [[ "${retry}" == initial && "${fault}" == record-sync ]]; then
+    if [[ "${retry}" == initial && "${fault}" == used-sync ]]; then
       [[ "$(listing)" == unlisted ]] && grep -Fxq 'rauc status mark-bad other' "${FIXTURE}/events" &&
         grep -Fxq 'boot-state set-state B bad' "${FIXTURE}/events" &&
-        grep -Fxq "sync -f ${CERALIVE_BOOT_STATE_FILE}" "${FIXTURE}/events" \
-        && ok "both revocations attempted and failed despite visible rename" || bad "did not reach the failed flush after RAUC refusal"
+        grep -Fxq "sync -f ${CERALIVE_BOOT_STATE_FILE}.1" "${FIXTURE}/events" \
+        && ok "both revocations attempted and failed despite a visible write" || bad "did not reach the failed flush after RAUC refusal"
     fi
   done
   stage_recover >"${WORK}/out" 2>&1
@@ -669,7 +669,7 @@ matrix_retry() {
       fi ;;
     unrevocable)
       [[ "${rc}" == 75 && "${out}" == *eligibility_revocation_failed* ]] && evidence_kept && untouched &&
-        cmp -s "${WORK}/cut-record" "${CERALIVE_BOOT_STATE_FILE}" && ! grep -q 'mark-' "${FIXTURE}/events" &&
+        boot_record_same "${WORK}/cut-record" "${CERALIVE_BOOT_STATE_FILE}" && ! grep -q 'mark-' "${FIXTURE}/events" &&
         { ok "${label}: unresolved, nothing written (${after})"; return; } ;;
   esac
   printf -v escaped '%q' "${out}"
@@ -794,12 +794,12 @@ for point in before_staging before_mark_bad after_mark_bad index_retired after_i
     # Revoking OTHER here would leave no slot to boot; the record is not readable; or
     # the active selector would not honour the record: nothing can settle this.
     sole_admitted) boot_record_state "${CERALIVE_BOOT_STATE_FILE}" B 0 3; want=unrevocable ;;
-    unreadable_record) truncate -s 10 "${CERALIVE_BOOT_STATE_FILE}"; want=unrevocable ;;
+    unreadable_record) truncate -s 10 "${CERALIVE_BOOT_STATE_FILE}".[12]; want=unrevocable ;;
     legacy_selector) cp "${FIXTURE}/boot-legacy.scr" "${FIXTURE}/boot/boot.scr"; want=unrevocable ;;
   esac
   snapshot="$(tuple)"
   cut_save
-  cp "${CERALIVE_BOOT_STATE_FILE}" "${WORK}/cut-record"
+  boot_record_copy "${CERALIVE_BOOT_STATE_FILE}" "${WORK}/cut-record"
   cut_listing="${snapshot##*/}"
   for entry in new --recover; do
     for network in offline online; do

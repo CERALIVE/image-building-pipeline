@@ -19,8 +19,8 @@ The stager reuses
 slot-sync's read-only gates: its six, connectivity (`network-not-connected`: a saved
 autoconnect station Wi-Fi profile without a usable non-hotspot IPv4 default route) and
 the selector pair (`selector-not-qualified`, `selector-state-invalid`,
-`booted-slot-not-admitted`: `/boot/boot.scr` must import the version-2 boot-state
-record, the record must read as version 2, and it must list the booted slot). Booted
+`booted-slot-not-admitted`: `/boot/boot.scr` must import the version-3 boot-state
+record, the record must read as version 3, and it must list the booted slot). Booted
 and primary must agree; target resolution uses the other RAUC rootfs slot's PARTLABEL.
 An armed activation, pending OS install or nonterminal kernel transaction refuses
 staging. Admission checks precede writes for a new attempt. Recovery can revoke
@@ -140,7 +140,7 @@ lost sidecar: the overlay then decides, because every writer invalidates it befo
 first target write. Recovery never re-admits OTHER: RAUC activation is the only
 readmission. Acknowledgement must not delete these records. A later verified slot-sync
 mirror replaces the target overlay with the booted slot's record or absence.
-On RK3588, starting a v2 OS install drops the target's staged or armed kernel
+On RK3588, starting a v3 OS install drops the target's staged or armed kernel
 even if installation later fails. The running image's pre-install handler
 ends the attempt and flushes retirement before RAUC can write. RAUC unlists
 the target before writing, leaving the running slot's attempts unchanged.
@@ -151,31 +151,32 @@ image boots. See the [activation and recovery contract](ota-activation.md).
 The capability is advertised
 only by images that carry the stager and pin CeraUI at or above the default minimum
 `2026.10.1`; the images that carry it, `2026.10.102` and `2026.11.1`, are published to the beta channel only.
-`kernel-stage-recover` additionally needs the version-2 adapter and this stager, and a
+`kernel-stage-recover` additionally needs the version-3 adapter and this stager, and a
 CeraUI at or above `KERNEL_STAGE_RECOVER_MIN_CERAUI`. CeraUI refuses the whole
 capability file on an unknown feature, and no released CeraUI knows this one, so the
 minimum is unset and the feature is OFF until a release that does is pinned.
 
 ### RK3588 power cuts and limits
 
-On RK3588 v2 media with an intact boot record and storage that honors completed
+On RK3588 v3 media with storage that honors completed
 flushes, the tested power cuts leave a complete slot to start. The destination
-is excluded while being written. A failed trial falls back while the confirmed
-slot has attempts left. The scripts do not restart a refused or cancelled
-update. This does not prevent a new arm request. CeraUI can automatically
+is excluded while being written. A failed trial falls back to the confirmed slot,
+even after that slot's own attempts run out. The scripts do not restart a refused or
+cancelled update. This does not prevent a new arm request. CeraUI can automatically
 re-arm a cancelled kernel because it is still staged.
 
-Not promised: if faulty storage or a manual restore puts back an older valid
-file, the device may act on it. If the boot record itself is damaged, automatic
-boot stops and needs manual recovery.
+The boot record is stored twice, and one bad copy does not stop boot. Staging needs
+both copies writable: OTHER counts as unlisted only when neither copy lists it. If
+both copies are damaged at once, automatic boot stops and needs manual recovery.
 
-Linux flushes the storage cache after writing back the FAT boot record, before
-reporting that OTHER is unlisted. The version-2 `boot.scr` loads no rootfs from a
-missing or damaged record, so a cut or a torn FAT write cannot re-admit OTHER before
-Linux runs (see `mkosi/platform/boot/README.md`). The guarantee holds on fresh or isolated media
-whose roots both carry version 2; legacy-media migration and rollback into a pre-v2
+Linux flushes the storage cache after writing each copy, before
+reporting that OTHER is unlisted. The version-3 `boot.scr` uses the copy with the higher
+generation and ignores a missing or damaged one, so a cut, a torn FAT write or an older
+copy cannot re-admit OTHER before
+Linux runs (see `mkosi/platform/boot/README.md`). The guarantee holds on freshly flashed media
+whose roots both carry version 3; migration and rollback into an older
 root are not covered. See [activation limits](ota-activation.md#limits)
-for the exhausted-attempt case and the v3 release gate.
+for what is not promised and the release gate.
 
 ### Staging records and checks
 

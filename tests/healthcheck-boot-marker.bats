@@ -6,7 +6,7 @@ setup() {
   export CERALIVE_ACTIVATION_LOCK="$BATS_TEST_TMPDIR/activation.lock"
   export CERALIVE_HEALTHCHECK_MARKER="$BATS_TEST_TMPDIR/.slot-marked-good"
   export CERALIVE_HEALTHCHECK_BOOT_ID_FILE="$BATS_TEST_TMPDIR/boot_id"
-  export CERALIVE_BOOT_STATE_FILE="$BATS_TEST_TMPDIR/boot_state.txt"
+  export CERALIVE_BOOT_STATE_FILE="$BATS_TEST_TMPDIR/boot_state"
   export TEST_STATE_HELPER="$ROOT/mkosi/platform/boot/ceralive-boot-state.sh"
   export TEST_SLOT=B
   export TEST_CALLS="$BATS_TEST_TMPDIR/calls"
@@ -477,12 +477,13 @@ SH
   export CERALIVE_DATA_READY_BIN="$BATS_TEST_TMPDIR/data-ready"
   printf '#!/bin/sh\nexit 78\n' > "$CERALIVE_DATA_READY_BIN"
   chmod +x "$CERALIVE_DATA_READY_BIN"
-  cp "$CERALIVE_BOOT_STATE_FILE" "$BATS_TEST_TMPDIR/old-boot-state"
+  source "$ROOT/tests/lib/boot-scr-sim.sh"
+  boot_record_copy "$CERALIVE_BOOT_STATE_FILE" "$BATS_TEST_TMPDIR/old-boot-state"
   run bash "$ROOT/mkosi/runtime/ceralive-healthcheck.sh"
   [ "$status" -ne 0 ]
   assert_no_match -q mark-good "$TEST_CALLS"
   [ ! -e "$CERALIVE_HEALTHY_STATE_FILE" ]
-  cmp "$CERALIVE_BOOT_STATE_FILE" "$BATS_TEST_TMPDIR/old-boot-state"
+  boot_record_same "$CERALIVE_BOOT_STATE_FILE" "$BATS_TEST_TMPDIR/old-boot-state"
 }
 
 replay_hostname_retry() {

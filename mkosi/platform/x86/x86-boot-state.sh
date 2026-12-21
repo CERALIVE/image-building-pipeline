@@ -73,6 +73,8 @@ BOOT_STATE_TOOL="x86-boot-state"
 # leaving a known-bad slot nominated. Making the two platforms agree here would be
 # a behaviour change, so the extraction keeps each side's existing answer.
 BOOT_STATE_KEEP_LAST_SLOT=0
+# The grubenv keeps no OK bits: the last resort stays the head of BOOT_ORDER.
+BOOT_STATE_OK_BITS=0
 
 # The shared core: beside this file in the repo tree, or at its installed device
 # path. CERALIVE_BOOT_STATE_CORE overrides both for a staged/test layout.

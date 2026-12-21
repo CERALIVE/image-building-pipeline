@@ -4,7 +4,12 @@
 # record bytes are real and env -c follows tests/lib/uboot-env-c.py.
 #
 #   boot_record <file> KEY=VALUE...        write a record as `env export -c -s 0x1000`
-#   boot_record_state <file> ORDER A B     the same with BOOT_STATE_VERSION=2
+#   boot_record_state <base> ORDER A B [OK] [GEN]
+#       both version-3 copies, <base>.1 and <base>.2. OK is the proven bits of A and B
+#       (default 11), GEN the generation (default 1)
+#   boot_record_copy <base> <base>, boot_record_same <base> <base>   both copies
+#   boot_record_fields <base>              order, attempts and proven bits of the record
+#       in use, without the generation, which every write raises
 #   boot_scr_run <fat-dir> <result>        one power-on; <result> holds
 #       slot|root|part|order|a_left|b_left at booti, RESET, ABORTED (script exit:
 #       the bootflow scan moves on) or SERROR (wild write). <result>.writes lists
@@ -14,14 +19,26 @@
 #       booted slot per power-on, or the terminal result, on a scratch copy
 #
 # Fault knobs: CERA_FATWRITE=fail (error), lost (success, medium unchanged), torn
-# (success, old CRC bytes over new data), CERA_ABSENT_PATHS, CERA_BOOTI_FAILS,
+# (success, old CRC bytes over new data) for both copies, or CERA_FATWRITE_1 and
+# CERA_FATWRITE_2 for one; CERA_ABSENT_PATHS, CERA_BOOTI_FAILS,
 # CERA_DEFAULT_LOADADDR (empty = the Orange Pi's missing default `loadaddr`).
+# KEY=VALUE lines in <fat-dir>/faults set the same knobs for that power-on.
 
 BOOT_SCR_SIM_LIB="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BOOT_SCR_SIM_SCRIPT="${BOOT_SCR_SIM_SCRIPT:-${BOOT_SCR_SIM_LIB}/../../mkosi/platform/boot/boot.scr.cmd}"
 
 boot_record() { local out="$1"; shift; python3 -I "${BOOT_SCR_SIM_LIB}/uboot-env-c.py" export 1000 "${out}" "$@"; }
-boot_record_state() { boot_record "$1" BOOT_STATE_VERSION=2 "BOOT_ORDER=$2" "BOOT_A_LEFT=$3" "BOOT_B_LEFT=$4"; }
+boot_record_state() {
+  local ok="${5:-11}"
+  boot_record "$1.1" BOOT_STATE_VERSION=3 "BOOT_GENERATION=${6:-1}" "BOOT_ORDER=$2" \
+    "BOOT_A_LEFT=$3" "BOOT_B_LEFT=$4" "BOOT_A_OK=${ok:0:1}" "BOOT_B_OK=${ok:1:1}" && cp -- "$1.1" "$1.2"
+}
+boot_record_copy() { /usr/bin/cp -- "$1.1" "$2.1" && /usr/bin/cp -- "$1.2" "$2.2"; }
+boot_record_same() { cmp -s -- "$1.1" "$2.1" && cmp -s -- "$1.2" "$2.2"; }
+boot_record_fields() {
+  CERALIVE_BOOT_STATE_FILE="$1" bash "${BOOT_SCR_SIM_LIB}/../../mkosi/platform/boot/ceralive-boot-state.sh" dump |
+    grep -E '^BOOT_(ORDER|[AB]_LEFT|[AB]_OK)='
+}
 boot_scr_compile() { mkimage -A arm64 -O linux -T script -C none -n 'Selector fixture' -d "$1" "$2" >/dev/null; }
 
 # shellcheck disable=SC1090,SC2034,SC2154
@@ -32,6 +49,21 @@ boot_scr_run() (
   rm -f -- "${result}" "${result}.writes" "${result}.loads" "${result}.imports" \
     "${result}.foreign" "${result}.unchecked"
   declare -A loaded_file=()
+  local CERA_FATWRITE_1="${CERA_FATWRITE_1:-}" CERA_FATWRITE_2="${CERA_FATWRITE_2:-}"
+  if [[ -f "${fat}/faults" ]]; then source "${fat}/faults"; fi
+  : >"${result}.log"
+  # One codec process per power-on: a start checks and writes both copies.
+  coproc CODEC { exec python3 -I "${BOOT_SCR_SIM_LIB}/uboot-env-c.py" serve 2>>"${result}.log"; }
+  codec() {
+    local IFS=$'\x1f' line
+    printf '%s\n' "$*" >&"${CODEC[1]}"
+    codec_out=()
+    while IFS= read -r -u "${CODEC[0]}" line; do
+      [[ "${line}" != $'\x1e'* ]] || return "${line#?}"
+      codec_out+=("${line}")
+    done
+    return 1
+  }
   devtype=mmc devnum=0 kernel_addr_r=0x2000 fdt_addr_r=0x3000 ramdisk_addr_r=0x4000 filesize=0
   # The board DEFAULT environment differs: the Orange Pi 5 Plus has no `loadaddr`.
   [[ -z "${CERA_DEFAULT_LOADADDR-0x1000}" ]] || loadaddr="${CERA_DEFAULT_LOADADDR-0x1000}"
@@ -51,13 +83,14 @@ boot_scr_run() (
   }
   fatload() { load "$@"; }
   env() {
-    local mode="$2" addr size name line out
+    local mode="$2" addr size name line
+    local -a codec_out=()
     local -a pairs=()
     case "$1/${mode}" in
       import/-t|import/-b)
         require_addr "$3"
-        if [[ "${loaded_file[$3]:-}" == boot_state.txt ]]; then
-          printf 'env import %s from boot_state.txt\n' "${mode}" >>"${result}.unchecked"
+        if [[ "${loaded_file[$3]:-}" == boot_state.* ]]; then
+          printf 'env import %s from %s\n' "${mode}" "${loaded_file[$3]}" >>"${result}.unchecked"
         fi
         [[ "${mode}" == -t ]] || return 1
         while IFS='=' read -r name line; do [[ -z "${name}" ]] || printf -v "${name}" '%s' "${line}"; done <"${mem}/$3" ;;
@@ -65,10 +98,10 @@ boot_scr_run() (
         require_addr "$3"
         addr="$3" size="$4"; shift 4
         printf '%s %s\n' "${addr}" "${size}" >>"${result}.imports"
-        out="$(python3 -I "${BOOT_SCR_SIM_LIB}/uboot-env-c.py" import "${mem}/${addr}" "${size}" "$@")" || return 1
-        while IFS= read -r line; do
+        codec import "${mem}/${addr}" "${size}" "$@" || return 1
+        for line in "${codec_out[@]}"; do
           case "${line}" in "") ;; -*) unset "${line#-}" ;; *) printf -v "${line%%=*}" '%s' "${line#*=}" ;; esac
-        done <<<"${out}"
+        done
         printf '%s\n' "${cera_transient_bootargs:-}" >>"${result}.foreign" ;;
       export/-t|export/-b)
         # The automatic selector exports only the boot record. In particular,
@@ -81,7 +114,7 @@ boot_scr_run() (
         size="$4" addr="$5"; shift 5
         unset 'loaded_file[$addr]'
         for name in "$@"; do [[ -z "${!name+set}" ]] || pairs+=("${name}=${!name}"); done
-        python3 -I "${BOOT_SCR_SIM_LIB}/uboot-env-c.py" export "${size#0x}" "${mem}/${addr}" "${pairs[@]}" || return 1
+        codec export "${size#0x}" "${mem}/${addr}" "${pairs[@]}" || return 1
         # do_env_export sets ${filesize} to the whole env block, never to -s.
         filesize=1f000 ;;
       *) return 1 ;;
@@ -89,14 +122,18 @@ boot_scr_run() (
   }
   fatwrite() {
     require_addr "$3"
-    local bytes=$((16#${5#0x}))
+    local bytes=$((16#${5#0x})) fault="${CERA_FATWRITE:-}"
     printf '%s %s\n' "$4" "$5" >>"${result}.writes"
-    case "${CERA_FATWRITE:-}" in
+    case "$4" in
+      boot_state.1) fault="${fault:-${CERA_FATWRITE_1}}" ;;
+      boot_state.2) fault="${fault:-${CERA_FATWRITE_2}}" ;;
+    esac
+    case "${fault}" in
       fail) return 1 ;;
       lost) return 0 ;;
       # The record's meaning sits in its first sector, so a tear that matters is
       # byte-level: the old CRC half over the new data.
-      torn) { head -c 2 "${fat}/$4"; tail -c +3 "${mem}/$3" | head -c $((bytes - 2)); } >"${fat}/$4.torn"
+      torn) { head -c 2 "${fat}/$4" 2>/dev/null || printf '\0\0'; tail -c +3 "${mem}/$3" | head -c $((bytes - 2)); } >"${fat}/$4.torn"
             mv -- "${fat}/$4.torn" "${fat}/$4"; return 0 ;;
     esac
     head -c "${bytes}" "${mem}/$3" >"${fat}/$4"
@@ -113,12 +150,12 @@ boot_scr_run() (
   reset() { printf 'RESET\n' >"${result}"; builtin exit 0; }
   # A good `booti` never returns; CERA_BOOTI_FAILS=1 models a rejected image.
   booti() {
-    printf '%s|%s|%s|%s|%s|%s\n' "${cera_slot}" "${cera_root}" "${cera_part}" "${BOOT_ORDER}" "${BOOT_A_LEFT}" "${BOOT_B_LEFT}" >"${result}"
+    printf '%s|%s|%s|%s|%s|%s\n' "${cera_slot}" "${cera_root}" "${cera_part}" "${cera_order}" "${cera_al}" "${cera_bl}" >"${result}"
     [[ -n "${CERA_BOOTI_FAILS:-}" ]] || builtin exit 0
     return 1
   }
   set +u
-  source "${BOOT_SCR_SIM_SCRIPT}" >"${result}.log" 2>&1
+  source "${BOOT_SCR_SIM_SCRIPT}" >>"${result}.log" 2>&1
 )
 
 boot_scr_boots() {

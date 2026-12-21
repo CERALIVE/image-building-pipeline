@@ -642,7 +642,7 @@ EOF
   cat >"${bin}/ceralive-boot-state" <<'EOF'
 #!/bin/sh
 [ "$1" = dump ] || exit 1
-printf 'STATE_FILE=/boot/boot_state.txt\nBOOT_ORDER=A B\nBOOT_A_LEFT=3\nBOOT_B_LEFT=2\n'
+printf 'STATE_FILE=/boot/boot_state\nBOOT_GENERATION=1\nBOOT_A_OK=1\nBOOT_B_OK=1\nCOPY_1=good\nCOPY_2=good\nBOOT_ORDER=A B\nBOOT_A_LEFT=3\nBOOT_B_LEFT=2\n'
 EOF
   cat >"${bin}/dpkg-query" <<'EOF'
 #!/bin/sh

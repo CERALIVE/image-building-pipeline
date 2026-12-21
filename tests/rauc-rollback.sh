@@ -138,8 +138,8 @@ bundle_health() {
 # ===========================================================================
 SIM=""
 
-mock_bs()      { CERALIVE_BOOT_STATE_FILE="${SIM}/boot_state.txt" CERALIVE_BOOT_ATTEMPTS="${BOOT_ATTEMPTS}" bash "${BOOT_STATE_SH}" "$@"; }
-mock_adapter() { CERALIVE_BOOT_STATE_FILE="${SIM}/boot_state.txt" CERALIVE_BOOT_ATTEMPTS="${BOOT_ATTEMPTS}" \
+mock_bs()      { CERALIVE_BOOT_STATE_FILE="${SIM}/boot_state" CERALIVE_BOOT_ATTEMPTS="${BOOT_ATTEMPTS}" bash "${BOOT_STATE_SH}" "$@"; }
+mock_adapter() { CERALIVE_BOOT_STATE_FILE="${SIM}/boot_state" CERALIVE_BOOT_ATTEMPTS="${BOOT_ATTEMPTS}" \
                  CERALIVE_BOOT_DIR="${SIM}" CERALIVE_BOOT_SCRIPT_ABI="${BOOT_DIR}/boot-script-abi.sh" \
                  CERALIVE_BOOT_STATE_BIN="${BOOT_STATE_SH}" bash "${ADAPTER_SH}" "$@"; }
 
@@ -220,7 +220,7 @@ mock_run_healthcheck() {
   else
     cerastream="${SIM}/bin/cerastream.stripped"   # deliberately absent (stripped)
   fi
-  MOCK_BOOT_STATE_FILE="${SIM}/boot_state.txt" \
+  MOCK_BOOT_STATE_FILE="${SIM}/boot_state" \
   MOCK_BOOT_ATTEMPTS="${BOOT_ATTEMPTS}" \
   MOCK_BOOT_STATE_SH="${BOOT_STATE_SH}" \
    MOCK_BOOTED_FILE="${SIM}/booted" \

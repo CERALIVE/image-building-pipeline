@@ -27,7 +27,7 @@
 #                          NEEDS mkimage (u-boot-tools) — a HOST tool here:
 #                          - boot.scr        (compiled from boot.scr.cmd)
 #                          - cera_board.env  (rendered console/fdtfile/board_id)
-#                          - boot_state.txt  (initial A/B state seed)
+#                          - boot_state.1, boot_state.2  (initial A/B state seed)
 #                          - recovery.scr    (cross-partition manual recovery)
 #                          Invoked by the disk assembler / the offline test.
 #
@@ -194,7 +194,7 @@ EOF
   touch "${fstab}"
   if grep -qE '^[[:space:]]*[^#[:space:]][^[:space:]]*[[:space:]]+/boot[[:space:]]+' "${fstab}"; then
     grep -Fxq "${boot_mount}" "${fstab}" \
-      || die "${fstab} already has a conflicting /boot mount; shared boot_state.txt requires ${boot_mount}"
+      || die "${fstab} already has a conflicting /boot mount; shared boot_state copies require ${boot_mount}"
   else
     printf '%s\n' "${boot_mount}" >>"${fstab}"
   fi
@@ -225,12 +225,12 @@ install_boot_partition() {
   log "rendering board env (console=$(console_value) fdtfile=${DTB_NAME} board_id=${BOARD_ID})"
   render_env "${SCRIPT_DIR}/cera_board.env.tmpl" "${dest}/cera_board.env"
 
-  log "seeding boot_state.txt (single_slot=${SINGLE_SLOT_FALLBACK}, attempts=${BOOT_ATTEMPTS})"
+  log "seeding boot_state.1 and boot_state.2 (single_slot=${SINGLE_SLOT_FALLBACK}, attempts=${BOOT_ATTEMPTS})"
   if [[ "${SINGLE_SLOT_FALLBACK}" == "true" ]]; then
-    CERALIVE_BOOT_STATE_FILE="${dest}/boot_state.txt" CERALIVE_BOOT_ATTEMPTS="${BOOT_ATTEMPTS}" \
+    CERALIVE_BOOT_STATE_FILE="${dest}/boot_state" CERALIVE_BOOT_ATTEMPTS="${BOOT_ATTEMPTS}" \
       bash "${SCRIPT_DIR}/ceralive-boot-state.sh" init --attempts "${BOOT_ATTEMPTS}" --single-slot
   else
-    CERALIVE_BOOT_STATE_FILE="${dest}/boot_state.txt" CERALIVE_BOOT_ATTEMPTS="${BOOT_ATTEMPTS}" \
+    CERALIVE_BOOT_STATE_FILE="${dest}/boot_state" CERALIVE_BOOT_ATTEMPTS="${BOOT_ATTEMPTS}" \
       bash "${SCRIPT_DIR}/ceralive-boot-state.sh" init --attempts "${BOOT_ATTEMPTS}"
   fi
 
@@ -295,7 +295,7 @@ Usage: install-boot.sh <target> [args]
                                  (run inside the image via mkosi-chroot)
   boot-partition <dir> [--allow-uncompiled]
                                  render boot.scr + recovery.scr + cera_board.env
-                                 + boot_state.txt into <dir> (the FAT partition)
+                                 + boot_state.1/.2 into <dir> (the FAT partition)
   boot-payload <dir>             compile boot.scr + SHA-256 into <dir> for the rootfs
                                  (ceralive-boot-script-sync ships it to /boot after a
                                  health-confirmed boot)

@@ -20,7 +20,7 @@
 # compiles of the same selector differ there. Sameness is judged on the bytes after
 # the header; a freshly flashed board therefore never rewrites its own boot.scr.
 #
-# RECORD VERSION: this v2 service only refreshes an already verified pair.
+# RECORD VERSION: this v3 service only refreshes an already verified pair.
 # A legacy selector can rebuild defaults and re-admit a revoked slot. Never
 # install one, or try to migrate a legacy selector or record in place.
 #
@@ -92,10 +92,10 @@ options=",${mount_info#* },"
 
 [[ -f "${DST}" ]] || fail "${DST} is absent — refusing to create a boot selector"
 
-CERALIVE_BOOT_STATE_FILE="${BOOT_DIR}/boot_state.txt" "${BOOT_STATE_BIN}" dump >/dev/null \
-  || fail "the boot-state record does not read as version 2 — installing this selector would stop automatic boot"
+CERALIVE_BOOT_STATE_FILE="${BOOT_DIR}/boot_state" "${BOOT_STATE_BIN}" dump >/dev/null \
+  || fail "the boot-state record does not read as version 3 — installing this selector would stop automatic boot"
 bash "${BOOT_SCRIPT_ABI}" "${DST}" && bash "${BOOT_SCRIPT_ABI}" "${SRC}" \
-  || fail "fresh-flash only: cannot verify both v2 selector images"
+  || fail "fresh-flash only: cannot verify both v3 selector images"
 
 rm -f -- "${NEW}"
 if same_script "${SRC}" "${DST}"; then

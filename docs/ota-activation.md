@@ -119,24 +119,25 @@ a hardware shutdown receipt.
 
 ## RK3588 boot-generation admission [PARTIAL]
 
-IS-13 v2 is fresh flash only. There is no legacy migration. The signed RK3588 OS
-bundle carries a read-only `install-check` hook and the v2 record reader. The
+The v3 boot record is fresh flash only. There is no migration from v2 or the old
+text record. The signed RK3588 OS
+bundle carries a read-only `install-check` hook and the v3 record reader. The
 hook checks the board compatible string itself because RAUC 1.15.2 uses it
 instead of its built-in compatible check. It checks that the mounted boot FAT
-belongs to the running rootfs disk and contains both a valid v2 selector and a
-valid v2 record. It also requires that record to list the running rootfs.
+belongs to the running rootfs disk and contains both a valid v3 selector and a
+readable v3 record. One good copy of the record is enough. It also requires that record to list the running rootfs.
 Mixed, corrupt, missing or ambiguous media are refused before RAUC marks a
 slot bad or writes it.
 
 Before signing, the bundle builder checks the final ext4 for the approved
 boot-state programs, their executable modes and their RAUC handler bindings.
-If the rootfs ships a selector for boot-script sync, its v2 image must have a
+If the rootfs ships a selector for boot-script sync, its v3 image must have a
 matching checksum and the approved body for the build's label policy.
 A bundle may omit both selector files, as the rollback probe does, to leave
 the live selector in place.
-On the device, selector sync requires two verified v2 selectors and a readable
-v2 record before it can write anything to the boot FAT. Direct RAUC state
-changes, including activation, also require the live selector to verify as v2.
+On the device, selector sync requires two verified v3 selectors and a readable
+v3 record before it can write anything to the boot FAT. Direct RAUC state
+changes, including activation, also require the live selector to verify as v3.
 
 - `is13_booted_slot_not_admitted`: after a manual recovery boot, boot from a
   slot already listed by the selector before retrying. If no admitted slot
@@ -148,24 +149,32 @@ changes, including activation, also require the live selector to verify as v2.
   on the Trixie images); missing support refuses rather than guessing. Check
   the column on both fresh board images during qualification.
 
-The v2 root's pre-install handler refuses pre-v2 OS bundles before RAUC writes,
+The v3 root's pre-install handler refuses pre-v3 OS bundles before RAUC writes,
 even when the board matches. Certificate-only rotation remains independent.
 x86 retains its native GRUB path and has neither RK3588 fence. Fresh single-slot
 media pass admission but have no inactive rootfs to receive an OS update.
 
-On RK3588 the **running image** supplies `ceralive-pre-install`. For a v2
+On RK3588 the **running image** supplies `ceralive-pre-install`. For a v3
 rootfs image it checks that the target bootname is opposite the running one.
 Under the activation lock it ends any live target kernel attempt as `failed`
 with reason `kernel_interrupted`, removes its write intent, drops the arm
 marker and removes the target overlay. It flushes the journal and directory.
-If retirement fails, RAUC stops before writing. This happens before the
+Dropping the marker also cancels the arm of an OS update already waiting on that slot,
+even if the new bundle is then rejected. The waiting update stays complete and can be
+armed again.
+If retirement fails, RAUC stops before writing. The handler also refuses the install
+while another process holds the activation lock, while the running slot is an
+unconfirmed kernel trial, or when the kernel journal cannot be read. Retry after a
+healthy boot. Each refusal prints one line with its reason. This happens before the
 bundle's install-check, so even a later rejection drops a staged kernel.
 An older running image still uses its old handler, including for the install
 that delivers this change. The protection starts after booting the new image.
 
-After admission, RAUC marks the destination bad through the v2 adapter before
-saving `pending` or writing the image. This removes the destination from the
-order without renewing the running slot's attempts. Neither an interrupted
+After admission, RAUC marks the destination bad through the v3 adapter before
+saving `pending` or writing the image. This removes the destination from both
+copies of the record without renewing the running slot's attempts. If either copy
+cannot be written and read back, or if the destination is the last slot that has
+passed its health check, the adapter returns an error and RAUC stops before writing. Neither an interrupted
 write nor a saved `failed` result can use the old kernel permission at
 shutdown. Once RAUC saves `ok`, explicit arming works even if power fails
 before the post-install hook. A new install does not inherit an earlier arm.
@@ -298,28 +307,35 @@ a rootfs in its target group but must not change that rootfs or its records.
 
 ### RK3588 power cuts
 
-On RK3588 v2 media with an intact boot record and storage that honors completed
+On RK3588 v3 media with storage that honors completed
 flushes, the tested power cuts leave a complete slot to start. The destination
-is excluded while being written. A failed trial falls back while the confirmed
-slot has attempts left. The scripts do not restart a refused or cancelled
-update. This does not prevent a new arm request. CeraUI can automatically
+is excluded while being written. A failed trial falls back to the confirmed slot,
+even after that slot's own attempts run out before it is healthy again. The scripts
+do not restart a refused or cancelled update. This does not prevent a new arm request. CeraUI can automatically
 re-arm a cancelled kernel because it is still staged.
 
-Not promised: if faulty storage or a manual restore puts back an older valid
-file, the device may act on it. If the boot record itself is damaged, automatic
-boot stops and needs manual recovery.
+The boot record is stored twice. One copy that is missing, damaged, older or cut
+short does not stop boot, and the next write repairs it. A copy that cannot be
+written blocks updates, but the device keeps starting and a healthy slot can still
+be confirmed. One exception: if a copy becomes unwritable during a kernel trial that
+then fails, the old system keeps starting but is not confirmed until the copy can be
+written again, because the failed trial cannot be removed from both copies. If U-Boot can write neither copy, it starts only a slot that has
+already passed its health check. It does not start an update, because a trial that
+cannot be counted would never end.
+
+Not promised: if both copies are damaged at once, automatic boot stops and needs
+manual recovery. If both return to an older valid state at once, the device may act
+on it. Both copies share one partition, and only board tests can show whether one
+power cut can damage both.
 
 Linux flushes the storage cache after writing back the FAT boot record. This
 keeps a refused kernel unlisted and protects the first OS install even when
 RAUC has no previous status file to flush.
 
-No image ships before the separate v3 selector work (ADR-0019). With v2,
-if the trial uses all three attempts and the old system uses its remaining
-attempts before health, the device can stay on the failed trial. A combined
-Linux state record is separate work and cannot protect the boot record before
-Linux starts. Neither change is implemented or qualified here.
+No image ships before the [12 board tests](RELEASE-PROCESS.md#rk3588-boot-record-v3-board-gate)
+pass on both boards (ADR-0019). The host tests here do not replace them.
 
-These limits remain after v3:
+These limits remain with v3:
 
 - A damaged quarantine cannot reconstruct earlier history beyond the retained
   rollback journal. A second inconsistent record or an interrupted write plus
@@ -351,8 +367,8 @@ receive the capability only with a RAUC OS update that carries the stager. The b
 unchanged.
 
 `kernel-stage-recover` advertises the stager's `--recover` contract (exit 0 only once
-the record is settled) over the version-2 boot-state record. It is emitted only with
-`kernel-apt-stage`, the version-2 `ceralive-boot-state` and that stager installed, and
+the record is settled) over the version-3 boot-state record. It is emitted only with
+`kernel-apt-stage`, the version-3 `ceralive-boot-state` and that stager installed, and
 the pinned payload at or above `KERNEL_STAGE_RECOVER_MIN_CERAUI`. CeraUI's capability
 reader rejects the whole file on an unknown feature, so the minimum has no default:
 the feature stays OFF until a CeraUI release that knows the token is pinned.
@@ -368,7 +384,7 @@ older arms after disarm and rollback, an older switch on a confirmed OS,
 interrupted OS selection, and inconsistent journal and quarantine recovery.
 The OS cases interrupt selection before RAUC saves status and follow both
 fallback and a healthy return to the original slot. The write-boundary search
-checks 119 original combinations across 20 cases, 125 including selection
+checks 142 original combinations across 20 cases, 148 including selection
 receipt changes, for incomplete destinations, cancelled activations and
 refused kernel trials. These are not separate reboot runs. It does not simulate hardware
 damage or every possible sequence of commands.

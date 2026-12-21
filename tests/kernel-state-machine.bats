@@ -2,6 +2,7 @@
 
 setup() {
   ROOT="$(cd "$BATS_TEST_DIRNAME/.." && pwd)"
+  source "$ROOT/tests/lib/boot-scr-sim.sh"
   export FIXTURE="$BATS_TEST_TMPDIR"
   export CERALIVE_UPDATE_STATE_DIR="$FIXTURE/state"
   export CERALIVE_ACTIVATION_STATE_DIR="$FIXTURE/state"
@@ -149,7 +150,7 @@ snapshot() {
   [[ -n "${T10_QA_DIR:-}" ]] || return 0
   local directory="$T10_QA_DIR/$BATS_TEST_NUMBER-$1"
   mkdir -p "$directory"
-  cp "$FIXTURE/state/"* "$FIXTURE/calls" "$FIXTURE/boot-state" "$directory/"
+  cp "$FIXTURE/state/"* "$FIXTURE/calls" "$FIXTURE/"boot-state.[12] "$directory/"
   cp "$FIXTURE"/{boot-id,status,os-release} "$directory/"
 }
 
@@ -327,13 +328,14 @@ confirm_layout() {
 @test "late activation overlay damage cannot select an excluded slot" {
   "$BOOT_STATE_BIN" set-state B bad
   bash "$ACTIVATE_SCRIPT" --arm
-  cp "$CERALIVE_BOOT_STATE_FILE" "$FIXTURE/excluded"
+  local excluded
+  excluded="$(boot_record_fields "$CERALIVE_BOOT_STATE_FILE")"
   run env CRASH_BOUNDARY=late-activation bash "$ACTIVATE_SCRIPT" --now
   echo "activation=$status order=$("$BOOT_STATE_BIN" get-order) calls=$(<"$FIXTURE/calls")"
   jq -e '.kernel.version=="7.3.0-ceralive2"' "$FIXTURE/state/slot-overlay-B.json"
   [ "$status" -eq 1 ]
   [[ "$output" == *"kernel overlay"* ]]
-  cmp "$FIXTURE/excluded" "$CERALIVE_BOOT_STATE_FILE"
+  [ "$(boot_record_fields "$CERALIVE_BOOT_STATE_FILE")" = "$excluded" ]
   [ ! -s "$FIXTURE/calls" ]
   [ -f "$FIXTURE/state/activation-armed" ]
   assert_state activating
@@ -351,7 +353,7 @@ refused_switch_boots() {
     stage_fixture_reset
     stage_run
     cp -a "$FIXTURE/state/." "$original/state/"
-    cp "$CERALIVE_BOOT_STATE_FILE" "$original/boot-state"
+    boot_record_copy "$CERALIVE_BOOT_STATE_FILE" "$original/boot-state"
   )
   [ "$("$BOOT_STATE_BIN" get-order)" = A ]
   [ "$("$BOOT_STATE_BIN" boot-select)" = "A rootfs_a" ]
@@ -672,7 +674,7 @@ SH
 }
 
 refuse_booted_target() {
-  cp "$CERALIVE_BOOT_STATE_FILE" "$FIXTURE/order-before"
+  boot_record_copy "$CERALIVE_BOOT_STATE_FILE" "$FIXTURE/order-before"
   if [[ "${2:-}" == exclude ]]; then
     # Require exactly the selector change that removes B, not a refreshed A.
     CERALIVE_BOOT_STATE_FILE="$FIXTURE/order-before" "$BOOT_STATE_BIN" set-state B bad
@@ -684,7 +686,8 @@ refuse_booted_target() {
   [ "$status" -eq 1 ]
   [[ "$output" == *"kernel identity"* ]]
   cmp "$FIXTURE/calls-before" "$FIXTURE/calls"
-  cmp "$FIXTURE/order-before" "$CERALIVE_BOOT_STATE_FILE"
+  # A refusal may repeat the exclusion, which only raises the generation.
+  [ "$(boot_record_fields "$FIXTURE/order-before")" = "$(boot_record_fields "$CERALIVE_BOOT_STATE_FILE")" ]
   diff -qr "$FIXTURE/before-health" "$FIXTURE/state"
 }
 
@@ -743,7 +746,7 @@ refuse_booted_target() {
     KILL_AT=during_mirror stage_run || rc=$?
     [ "$rc" -eq 137 ]
     cp "$FIXTURE/state/"{kernel-state,kernel-stage-intent,slot-overlay-B}.json "$original/state/"
-    cp "$CERALIVE_BOOT_STATE_FILE" "$original/boot-state"
+    boot_record_copy "$CERALIVE_BOOT_STATE_FILE" "$original/boot-state"
   )
   printf 'rauc.slot=B\n' >"$FIXTURE/cmdline"
   assert_state staging
@@ -770,7 +773,7 @@ refuse_booted_target() {
   bash "$HEALTH_SCRIPT"
   printf 'cccccccc-cccc-4ccc-8ccc-cccccccccccc\n' >"$FIXTURE/boot-id"
   "$BOOT_STATE_BIN" boot-select
-  cp "$CERALIVE_BOOT_STATE_FILE" "$FIXTURE/order-before"
+  boot_record_copy "$CERALIVE_BOOT_STATE_FILE" "$FIXTURE/order-before"
   cp "$CERALIVE_HEALTHY_STATE_FILE" "$FIXTURE/receipt-before"
   cat >"$FIXTURE/bin/probe" <<'SH'
 #!/bin/bash
@@ -783,7 +786,7 @@ SH
   [ "$status" -eq 1 ]
   [[ "$output" == *"kernel identity mismatch"* ]]
   [ "$(grep -cx 'mark-good B' "$FIXTURE/calls")" = 1 ]
-  cmp "$FIXTURE/order-before" "$CERALIVE_BOOT_STATE_FILE"
+  boot_record_same "$FIXTURE/order-before" "$CERALIVE_BOOT_STATE_FILE"
   cmp "$FIXTURE/receipt-before" "$CERALIVE_HEALTHY_STATE_FILE"
 }
 
@@ -934,7 +937,7 @@ handoff_writer() (
   cp -a "$FIXTURE/state/." "$original/state/"
   printf '{"boot_id":"00000000-0000-4000-8000-000000000001","slot":"A","build_id":"image-10","dpkg_status_sha256":"%s","recorded_at":"2026-10-01T00:00:00Z"}\n' \
     "$(sha256sum "$original/status" | cut -d' ' -f1)" >"$original/state/healthy-state.json"
-  cp "$CERALIVE_BOOT_STATE_FILE" "$original/boot-state"
+  boot_record_copy "$CERALIVE_BOOT_STATE_FILE" "$original/boot-state"
   if [[ -e "$FIXTURE/injected" ]]; then cp "$FIXTURE/injected" "$original/"; fi
   if grep -q 'rauc status mark-good other' "$FIXTURE/events"; then echo grant >>"$original/writer"; fi
   echo "$rc" >"$original/rc"
@@ -1116,7 +1119,7 @@ older_arm() {
   rm "$FIXTURE/state/slot-overlay-A.json"
   export CERALIVE_ACTIVATION_STATE_DIR="$FIXTURE/state"
   if [[ -e "$original/state/activation-armed" ]]; then cp "$original/state/activation-armed" "$FIXTURE/state/"; fi
-  cp "$original/boot-state" "$CERALIVE_BOOT_STATE_FILE"
+  boot_record_copy "$original/boot-state" "$CERALIVE_BOOT_STATE_FILE"
   stage_recover
   RSYNC_BIN=/usr/bin/rsync bash "$CERALIVE_SLOT_SYNC_LIB" run || mirror=$?
   if [[ -e "$original/state/activation-armed" ]]; then cp "$original/state/activation-armed" "$FIXTURE/state/"; fi
@@ -1357,7 +1360,7 @@ SH
     jq -e '.status=="invalid"' "$FIXTURE/state/slot-overlay-B.json"
     [ ! -e "$CERALIVE_SYNC_RECEIPT_FILE" ]
     cp "$FIXTURE/state/slot-overlay-B.json" "$original/state/"
-    cp "$CERALIVE_BOOT_STATE_FILE" "$original/boot-state"
+    boot_record_copy "$CERALIVE_BOOT_STATE_FILE" "$original/boot-state"
   )
   rm "$FIXTURE/state/kernel-state.json"
   echo rauc.slot=B >"$FIXTURE/cmdline"
@@ -1565,12 +1568,12 @@ SH
   [ "$status" = 1 ]
   [ "$("$BOOT_STATE_BIN" get-left A)" = 2 ]
   mkdir "$FIXTURE/fat"
-  mv "$CERALIVE_BOOT_STATE_FILE" "$FIXTURE/fat/boot_state.txt"
-  export CERALIVE_BOOT_STATE_FILE="$FIXTURE/fat/boot_state.txt"
+  boot_record_copy "$CERALIVE_BOOT_STATE_FILE" "$FIXTURE/fat/boot_state"
+  export CERALIVE_BOOT_STATE_FILE="$FIXTURE/fat/boot_state"
   echo fdtfile=rk3588-rock-5b-plus.dtb >"$FIXTURE/fat/cera_board.env"
   local i selected history=""
   for i in 1 2 3 4; do
-    (set +e; source "$ROOT/tests/lib/boot-scr-sim.sh"; boot_scr_run "$FIXTURE/fat" "$FIXTURE/result")
+    (set +e; boot_scr_run "$FIXTURE/fat" "$FIXTURE/result")
     selected="$(<"$FIXTURE/result")"
     echo "rauc.slot=${selected%%|*}" >"$FIXTURE/cmdline"
     printf 'cccccccc-cccc-4ccc-8ccc-ccccccccccc%d\n' "$i" >"$FIXTURE/boot-id"
@@ -1600,13 +1603,13 @@ SH
   [ "$status" -eq 0 ]
 }
 
-@test "health retries the exclusion flush after a visible rename" {
+@test "health retries the exclusion flush after a visible write" {
   bash "$ACTIVATE_SCRIPT" --arm
   "$BOOT_STATE_BIN" set-state B good
   rm "$FIXTURE/state/slot-overlay-B.json"
   cat >"$SYNC_BIN" <<'SH'
 #!/bin/bash
-if [[ "$*" == "-f $CERALIVE_BOOT_STATE_FILE" ]]; then
+if [[ "$*" == "-f $CERALIVE_BOOT_STATE_FILE.1" ]]; then
   echo flush >>"$FIXTURE/flushes"
   exit 1
 fi
@@ -1646,14 +1649,14 @@ SH
 # Model a cut that loses every unflushed change. FAT writeback alone leaves
 # the record in the device cache. On /data the directory commits the unlink.
 track_flushes() {
-  cp "$CERALIVE_BOOT_STATE_FILE" "$FIXTURE/saved-boot"
+  boot_record_copy "$CERALIVE_BOOT_STATE_FILE" "$FIXTURE/saved-boot"
   cat >"$SYNC_BIN" <<'SH'
 #!/bin/bash
 set -e
 "$REAL_SYNC" "$@"
 case "$*" in
-  "-f $CERALIVE_BOOT_STATE_FILE") cp "$CERALIVE_BOOT_STATE_FILE" "$FIXTURE/cache" ;;
-  "$CERALIVE_BOOT_STATE_FILE") cp "$FIXTURE/cache" "$FIXTURE/saved-boot" ;;
+  "-f $CERALIVE_BOOT_STATE_FILE".[12]) cp "$2" "$FIXTURE/cache" ;;
+  "$CERALIVE_BOOT_STATE_FILE".[12]) cp "$FIXTURE/cache" "$FIXTURE/saved-boot.${1##*.}" ;;
   "$CERALIVE_UPDATE_STATE_DIR")
     if [[ -f "$FIXTURE/state/activation-armed" ]]; then
       cp "$FIXTURE/state/activation-armed" "$FIXTURE/saved-arm"
@@ -1689,7 +1692,7 @@ SH
   run env INSTALLED_VERSION=7.2.0-ceralive1 bash "$HEALTH_SCRIPT"
   [ "$status" = 1 ]
   [ "$("$BOOT_STATE_BIN" get-order)" = A ]
-  cp "$FIXTURE/saved-boot" "$CERALIVE_BOOT_STATE_FILE"
+  boot_record_copy "$FIXTURE/saved-boot" "$CERALIVE_BOOT_STATE_FILE"
   run "$BOOT_STATE_BIN" boot-select
   echo "after refusal: $output"
   [ "$status" = 0 ]
@@ -1703,7 +1706,7 @@ SH
   track_flushes
   CERALIVE_BOOT_DIR="$FIXTURE" CERALIVE_BOOT_SCRIPT_ABI="$dir/boot-script-abi.sh" \
     CERALIVE_BOOT_STATE_BIN="$BOOT_STATE_BIN" bash "$dir/ceralive-rauc-boot-adapter.sh" set-state B bad
-  cp "$FIXTURE/saved-boot" "$CERALIVE_BOOT_STATE_FILE"
+  boot_record_copy "$FIXTURE/saved-boot" "$CERALIVE_BOOT_STATE_FILE"
   echo "during first write: $("$BOOT_STATE_BIN" get-order)"
   [ "$("$BOOT_STATE_BIN" get-order)" = A ]
 }
@@ -1842,11 +1845,11 @@ os_round_trip() {
     esac
     cut_step arm
     cp -a "$FIXTURE/state" "$FIXTURE/armed"
-    cp "$CERALIVE_BOOT_STATE_FILE" "$FIXTURE/initial"
+    boot_record_copy "$CERALIVE_BOOT_STATE_FILE" "$FIXTURE/initial"
     cp "$FIXTURE/rauc.json" "$FIXTURE/status"
     for action in disarm shutdown now; do
       /usr/bin/rsync -a --delete "$FIXTURE/armed/" "$FIXTURE/state/"
-      cp "$FIXTURE/initial" "$CERALIVE_BOOT_STATE_FILE"
+      boot_record_copy "$FIXTURE/initial" "$CERALIVE_BOOT_STATE_FILE"
       cp "$FIXTURE/status" "$FIXTURE/rauc.json"
       cut_step "$action"
     done
@@ -1859,9 +1862,9 @@ os_round_trip() {
     fi
   done
   echo "CUT total $CUT_CASES/$CUT_TOTAL"
-  [ "$CUT_CASES/$CUT_TOTAL" = 20/119 ]
+  [ "$CUT_CASES/$CUT_TOTAL" = 20/142 ]
   echo "CUT including selection receipts $CUT_WITH_SELECTIONS"
-  [ "$CUT_WITH_SELECTIONS" = 125 ]
+  [ "$CUT_WITH_SELECTIONS" = 148 ]
 }
 
 # Install B once. Mirroring and local kernel changes never install an OS on A.
@@ -2019,9 +2022,6 @@ factory_install() {
       status:"ok",bundle:{hash:("e"*64)},checksum:{sha256:("f"*64)},
       installed:{timestamp:"2027-01-01T00:00:00Z",count:1}}' "$FIXTURE/rauc.json" >"$FIXTURE/new"
     mv "$FIXTURE/new" "$FIXTURE/rauc.json"
-    printf '#!/bin/sh\necho rootfs_a\n' >"$FIXTURE/tools/lsblk"
-    chmod +x "$FIXTURE/tools/lsblk"
-    ln -s /usr/bin/true "$FIXTURE/tools/e2label"
     RAUC_TARGET_SLOTS=1 RAUC_SLOT_CLASS_1=rootfs RAUC_IMAGE_CLASS_1=rootfs RAUC_SLOT_DEVICE_1="$FIXTURE/by-partlabel/rootfs_a" \
       bash "$ROOT/mkosi/runtime/rauc/ceralive-post-install"
     cut_next_kernel 5
@@ -2203,7 +2203,7 @@ replace_kernel() {
   export RAUC_SLOT_CLASS_2=certs RAUC_IMAGE_CLASS_2=certs
   bash "$ROOT/mkosi/platform/boot/rauc-pre-install"
   bash "$ROOT/mkosi/runtime/rauc/ceralive-post-install"
-  export RAUC_IMAGE_CLASS_1=rootfs RAUC_META_CERALIVE_BOOT_STATE_VERSION=2
+  export RAUC_IMAGE_CLASS_1=rootfs RAUC_META_CERALIVE_BOOT_STATE_VERSION=3
   run env RAUC_SLOT_BOOTNAME_1=A bash "$ROOT/mkosi/platform/boot/rauc-pre-install"
   [ "$status" = 1 ]
   run env RAUC_CURRENT_BOOTNAME=B RAUC_SLOT_BOOTNAME_1=A bash "$ROOT/mkosi/platform/boot/rauc-pre-install"

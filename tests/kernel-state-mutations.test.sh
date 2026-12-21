@@ -38,6 +38,7 @@ mkdir "$WORK/records"
 (
   umask 022
   source "$REPO/tests/lib/kernel-stage-fixture.sh"
+  source "$REPO/tests/lib/boot-scr-sim.sh"
   stage_fixture_init
   stage_fixture_reset
   stage_fixture_boot_b
@@ -48,7 +49,7 @@ mkdir "$WORK/records"
   KILL_AT=after_staged stage_run || rc=$?
   [[ "$rc" == 137 ]]
   cp "$FIXTURE/state/"{kernel-state,slot-overlay-B,kernel-stage-intent}.json "$WORK/records/"
-  cp "$CERALIVE_BOOT_STATE_FILE" "$WORK/records/boot-state"
+  boot_record_copy "$CERALIVE_BOOT_STATE_FILE" "$WORK/records/boot-state"
 )
 # Capture the shipped health and quarantine writers on a real modeled rollback.
 T10_QA_DIR="$WORK" bats -f 'three failed selector boots quarantine' "$REPO/tests/kernel-state-machine.bats"

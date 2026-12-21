@@ -57,14 +57,14 @@ UMOUNT_CALLS="${WORK}/umount-calls.log"
 E2FSCK_CALLS="${WORK}/e2fsck-calls.log"
 FINDMNT_CALLS="${WORK}/findmnt-calls.log"
 export E2FSCK_CALLS FINDMNT_CALLS MOUNT_CALLS RAUC_CALLS
-# Eligibility is the real version-2 record on a stand-in FAT /boot, read and written
+# Eligibility is the real version-3 record on a stand-in FAT /boot, read and written
 # through the real adapter that RAUC's custom backend delegates to.
-export CERALIVE_BOOT_DIR="${WORK}/boot" CERALIVE_BOOT_STATE_FILE="${WORK}/boot/boot_state.txt"
+export CERALIVE_BOOT_DIR="${WORK}/boot" CERALIVE_BOOT_STATE_FILE="${WORK}/boot/boot_state"
 export CERALIVE_BOOT_SCRIPT_ABI="${ROOT}/mkosi/platform/boot/boot-script-abi.sh"
 # shellcheck source=lib/boot-scr-sim.sh
 source "${HERE}/lib/boot-scr-sim.sh"
 selector_source="${ROOT}/mkosi/platform/boot/boot.scr.cmd"
-boot_scr_compile "${selector_source}" "${WORK}/v2.scr" || exit 1
+boot_scr_compile "${selector_source}" "${WORK}/v3.scr" || exit 1
 sed '/^setenv cera_state_version /d' "${selector_source}" >"${WORK}/legacy.cmd"
 boot_scr_compile "${WORK}/legacy.cmd" "${WORK}/legacy.scr" || exit 1
 export BOOT_STATE_BIN="${WORK}/bin/ceralive-boot-state"
@@ -388,7 +388,7 @@ reset_happy_fixtures() {
   healthy_state_write "${BOOT_ID}" "${DPKG_SHA}" "${BUILD_ID}"
   rm -f "${CERALIVE_SYNC_RECEIPT_FILE}"
   mkdir -p "${CERALIVE_BOOT_DIR}"
-  cp "${WORK}/v2.scr" "${CERALIVE_BOOT_DIR}/boot.scr"
+  cp "${WORK}/v3.scr" "${CERALIVE_BOOT_DIR}/boot.scr"
   "${BOOT_STATE_BIN}" init >/dev/null
   : >"${RAUC_CALLS}"; : >"${RSYNC_CALLS}"; : >"${MOUNT_CALLS}"; : >"${UMOUNT_CALLS}"
 }
@@ -507,7 +507,7 @@ out="$(E2FSCK_REPAIR_EXIT=4 run_run 2>&1)"; rc=$?
 # RK3588 parser nor a boot.scr. GRUB marks OTHER bad without removing it from ORDER.
 (
   reset_happy_fixtures
-  rm -f -- "${CERALIVE_BOOT_DIR}/boot.scr" "${CERALIVE_BOOT_STATE_FILE}"
+  rm -f -- "${CERALIVE_BOOT_DIR}/boot.scr" "${CERALIVE_BOOT_STATE_FILE}".[12]
   mkdir -p "${WORK}/grub-bin"
   printf '[system]\nbootloader=grub\n' >"${WORK}/grub.conf"
   export CERALIVE_PARTLABEL_RAUC_CONF="${WORK}/grub.conf"
@@ -534,18 +534,18 @@ EOF
 
 # A real adapter write under I/O failure, not a synthetic RAUC failure code.
 mkdir -p "${WORK}/bad-io"
-for f in sync mv; do
+for f in sync dd; do
   cat >"${WORK}/bad-io/${f}" <<'EOF'
 #!/bin/bash
-case "${IO_FAULT}:${0##*/}:${1}:${*: -1}" in
-  temp-sync:sync:-f:*/.boot_state.*|rename:mv:*:*/boot_state.txt|record-sync:sync:-f:*/boot_state.txt)
+case "${IO_FAULT}:${0##*/} $* " in
+  spare-write:dd*" of="*/boot_state.2\ *|spare-sync:sync\ -f*/boot_state.2\ |used-sync:sync\ -f*/boot_state.1\ )
     exit 1 ;;
 esac
 exec "/usr/bin/${0##*/}" "$@"
 EOF
   chmod +x "${WORK}/bad-io/${f}"
 done
-for fault in temp-sync rename record-sync; do
+for fault in spare-write spare-sync used-sync; do
   reset_happy_fixtures
   out="$(PATH="${WORK}/bad-io:${PATH}" IO_FAULT="${fault}" run_run 2>&1)"; rc=$?
   [[ "${rc}" != 0 && ! -s "${RSYNC_CALLS}" && ! -s "${E2FSCK_CALLS}" &&
@@ -1358,13 +1358,13 @@ for receipt in nested duplicate vt ff; do
       if [[ "${receipt}" == vt ]]; then printf '\v'; else printf '\f'; fi >>"${WORK}/bad-health" ;;
   esac
   cp "${WORK}/bad-health" "${CERALIVE_HEALTHY_STATE_FILE}"
-  cp "${CERALIVE_BOOT_STATE_FILE}" "${WORK}/receipt-order"
+  boot_record_copy "${CERALIVE_BOOT_STATE_FILE}" "${WORK}/receipt-order"
   out="$(run_check)"
   jq -e '.would_refuse and .refuse_reason=="healthy-state-mismatch"' <<<"${out}" >/dev/null \
     && ok "${receipt} receipt: check refuses" || bad "${receipt} receipt: check ${out}"
   out="$(run_run 2>&1)"; rc=$?
   [[ "${rc}" == 75 && "${out}" == *healthy-state-mismatch* ]] &&
-    cmp -s "${WORK}/receipt-order" "${CERALIVE_BOOT_STATE_FILE}" && [[ ! -e "${CERALIVE_SYNC_RECEIPT_FILE}" ]] &&
+    boot_record_same "${WORK}/receipt-order" "${CERALIVE_BOOT_STATE_FILE}" && [[ ! -e "${CERALIVE_SYNC_RECEIPT_FILE}" ]] &&
     ! grep -q 'mark-' "${RAUC_CALLS}" && [[ ! -s "${E2FSCK_CALLS}" && ! -s "${RSYNC_CALLS}" ]] \
     && ok "${receipt} health receipt cannot authorize a mirror" \
     || bad "${receipt} health receipt: mirror exit=${rc}: ${out}"
@@ -1381,19 +1381,19 @@ for selector_case in legacy-selector bad-script-crc unreadable-record booted-unl
     bad-script-crc)
       printf X | dd of="${CERALIVE_BOOT_DIR}/boot.scr" bs=1 seek=75 conv=notrunc status=none
       reason="selector-not-qualified" ;;
-    unreadable-record) truncate -s 100 "${CERALIVE_BOOT_STATE_FILE}"; reason="selector-state-invalid" ;;
+    unreadable-record) truncate -s 100 "${CERALIVE_BOOT_STATE_FILE}".[12]; reason="selector-state-invalid" ;;
     booted-unlisted) boot_record_state "${CERALIVE_BOOT_STATE_FILE}" B 0 3; reason="booted-slot-not-admitted" ;;
   esac
-  cp "${CERALIVE_BOOT_STATE_FILE}" "${WORK}/record-before"
+  boot_record_copy "${CERALIVE_BOOT_STATE_FILE}" "${WORK}/record-before"
   out="$(run_check 2>&1)"; rc=$?
   [[ "${rc}" == 0 ]] && jq -e --arg reason "${reason}" --argjson keys "${CHECK_KEYS}" \
     '.would_refuse and .refuse_reason == $reason and (keys == $keys)' <<<"${out}" >/dev/null &&
-    cmp -s "${WORK}/record-before" "${CERALIVE_BOOT_STATE_FILE}" \
+    boot_record_same "${WORK}/record-before" "${CERALIVE_BOOT_STATE_FILE}" \
     && ok "selector ${selector_case}: check refuses read-only with the published keys" \
     || bad "selector ${selector_case}: check reported ${out}"
   out="$(run_run 2>&1)"; rc=$?
   [[ "${rc}" == 75 && "${out}" == *"${reason}"* && ! -s "${E2FSCK_CALLS}" && ! -s "${MOUNT_CALLS}" && ! -s "${RSYNC_CALLS}" ]] &&
-    ! grep -q 'mark-' "${RAUC_CALLS}" && cmp -s "${WORK}/record-before" "${CERALIVE_BOOT_STATE_FILE}" \
+    ! grep -q 'mark-' "${RAUC_CALLS}" && boot_record_same "${WORK}/record-before" "${CERALIVE_BOOT_STATE_FILE}" \
     && ok "selector ${selector_case}: run refuses before any write" || bad "selector ${selector_case}: run exit=${rc}: ${out}"
 done
 

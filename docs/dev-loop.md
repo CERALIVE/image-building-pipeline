@@ -160,7 +160,7 @@ eMMC holding an unrelated, plain-labelled image.
 was booting from, so the board came up looking healthy — but the candidate's own
 `/etc/fstab` asked for plain `boot` and `data`, which on that rig resolve to the
 **eMMC**. Every `/boot` operation, including `rauc status mark-bad` and the
-`boot_state.txt` it persists through, therefore landed on the wrong physical
+boot record it persists through, therefore landed on the wrong physical
 device. The microSD's real A/B state was never updated, U-Boot correctly re-picked
 the same slot on the next boot, and the board needed a careful manual recovery
 (mounting the microSD's `xboot` by hand and rewriting the boot state).
