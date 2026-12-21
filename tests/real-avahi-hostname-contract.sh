@@ -28,10 +28,37 @@ declare -A PAIR_A_NS=()
 declare -A PAIR_B_NS=()
 declare -A PAIR_SW_NS=()
 
+private_processes() {
+  # Compare whole path components, not a regex in the checker's own argv.
+  ps -ww -eo pid=,pgid=,args= | FIXTURE="$TMP" awk -v group="${1:-}" '
+    !group || $2 == group {
+      for (i = 3; i <= NF; i++) {
+        sub(/^.*unix:path=|^(RUN_DIR|CONF)=/, "", $i)
+        if ($i == ENVIRON["FIXTURE"] || index($i, ENVIRON["FIXTURE"] "/") == 1) {
+          print $1, $3
+          break
+        }
+      }
+    }'
+}
+
 private_group_live() {
+  [[ "$1" =~ ^[1-9][0-9]*$ && -n "$(private_processes "$1")" ]]
+}
+
+stop_group() {
   local pgid="$1"
-  [[ "$pgid" =~ ^[1-9][0-9]*$ ]] \
-    && sudo -n pgrep -g "$pgid" -f -- "$TMP" >/dev/null 2>&1
+  shift
+  private_group_live "$pgid" || return 0
+  "$@" kill -TERM -- "-$pgid" 2>/dev/null || true
+  timeout 2.5s pidwait -g "$pgid" || true
+  if private_group_live "$pgid"; then
+    "$@" kill -KILL -- "-$pgid" 2>/dev/null || true
+    timeout 2s pidwait -g "$pgid" || true
+    if private_group_live "$pgid"; then
+      fail "private process group $pgid did not exit"
+    fi
+  fi
 }
 
 fail() {
@@ -50,25 +77,10 @@ cleanup() {
     end_avahi_observer "$root"
   done
   for pgid in "${AVAHI_PGIDS[@]}"; do
-    if private_group_live "$pgid"; then
-      sudo -n kill -TERM -- "-$pgid" 2>/dev/null || true
-    fi
+    stop_group "$pgid" sudo -n || cleanup_rc=1
   done
   for pgid in "${DBUS_PGIDS[@]}"; do
-    if private_group_live "$pgid"; then
-      kill -TERM -- "-$pgid" 2>/dev/null || true
-    fi
-  done
-  sleep 0.2
-  for pgid in "${AVAHI_PGIDS[@]}"; do
-    if private_group_live "$pgid"; then
-      sudo -n kill -KILL -- "-$pgid" 2>/dev/null || true
-    fi
-  done
-  for pgid in "${DBUS_PGIDS[@]}"; do
-    if private_group_live "$pgid"; then
-      kill -KILL -- "-$pgid" 2>/dev/null || true
-    fi
+    stop_group "$pgid" || cleanup_rc=1
   done
 
   for ns in "${NETNS_NAMES[@]}"; do
@@ -81,9 +93,11 @@ cleanup() {
       cleanup_rc=1
     fi
   done
-  if pgrep -af -- "$TMP" >/dev/null 2>&1; then
+  local leftovers
+  leftovers="$(private_processes)" || cleanup_rc=1
+  if [[ -n "$leftovers" ]]; then
     printf 'real-avahi-hostname: cleanup left a process referencing %s\n' "$TMP" >&2
-    pgrep -af -- "$TMP" >&2 || true
+    printf '%s\n' "$leftovers" >&2
     cleanup_rc=1
   fi
   sudo -n rm -rf -- "$TMP" || cleanup_rc=1
@@ -209,14 +223,6 @@ SH
 set -euo pipefail
 name="${1:?missing host name}"
 printf 'avahi-set-host-name %s\n' "$name" >>"$REAL_CALL_LOG"
-if [[ "$name" = ceralive && -n "${REAL_START_BARRIER:-}" ]]; then
-  : >"${REAL_START_BARRIER}.${REAL_DEVICE_ID}"
-  deadline=$((SECONDS + 10))
-  until [[ -e "${REAL_START_BARRIER}.a" && -e "${REAL_START_BARRIER}.b" ]]; do
-    (( SECONDS < deadline )) || { echo "barrier timeout" >&2; exit 1; }
-    sleep 0.02
-  done
-fi
 exec "$REAL_SUDO" -n env DBUS_SYSTEM_BUS_ADDRESS="unix:path=${REAL_AVAHI_BUS}" \
   /usr/bin/avahi-set-host-name "$name"
 SH
@@ -224,6 +230,19 @@ SH
 #!/usr/bin/env bash
 set -euo pipefail
 [[ "${3:-}" = "$REAL_DEVICE_ROOT/bin/avahi-set-host-name" ]] || exec /usr/bin/timeout "$@"
+# Rendezvous once, before charging the allocator for the Avahi call.
+if [[ "$4" = ceralive && -n "${REAL_START_BARRIER:-}" && ! -e "$REAL_DEVICE_ROOT/paired" ]]; then
+  [[ ! -e "$REAL_DEVICE_ROOT/barrier-failed" ]] || exit 1
+  if ! /usr/bin/timeout 10s bash -c '
+    [[ -p "$REAL_START_BARRIER" ]] || exit 1
+    if [[ $REAL_DEVICE_ID == a ]]; then : <"$REAL_START_BARRIER"; else : >"$REAL_START_BARRIER"; fi
+  '; then
+    : >"$REAL_DEVICE_ROOT/barrier-failed"
+    printf 'first claim barrier failed for %s\n' "$REAL_DEVICE_ID" >>"$REAL_DEVICE_ROOT/set-hostname.log"
+    exit 1
+  fi
+  : >"$REAL_DEVICE_ROOT/paired"
+fi
 started="$EPOCHREALTIME"
 rc=0
 /usr/bin/timeout "$@" || rc=$?
@@ -265,24 +284,26 @@ enable-wide-area=no
 
 [publish]
 publish-addresses=yes
+publish-aaaa-on-ipv4=no
 publish-hinfo=no
 publish-workstation=no
 EOF
 
-  setsid dbus-daemon --system --nofork --nopidfile \
-    --address="unix:path=$root/bus" >"$root/dbus.log" 2>&1 &
+  local ready address events
+  exec {ready}< <(exec setsid dbus-daemon --system --nofork --nopidfile --print-address=3 \
+    --address="unix:path=$root/bus" 3>&1 >"$root/dbus.log" 2>&1)
   local dbus_pgid=$!
   DBUS_PGIDS+=("$dbus_pgid")
   printf '%s\n' "$dbus_pgid" >"$root/dbus.pgid"
-  for _ in $(seq 1 100); do
-    [[ -S "$root/bus" ]] && break
-    kill -0 "$dbus_pgid" 2>/dev/null || break
-    sleep 0.05
-  done
-  [[ -S "$root/bus" ]] || {
+  if ! IFS= read -rt 5 address <&"$ready" || [[ "$address" != "unix:path=$root/bus"* || ! -S "$root/bus" ]]; then
     cat "$root/dbus.log" >&2
     fail "private D-Bus did not create $root/bus"
-  }
+  fi
+  exec {ready}<&-
+
+  mkfifo "$root/events"
+  exec {events}<>"$root/events"
+  start_avahi_observer "$root" "$events" || fail "startup subscription failed for $root"
 
   setsid sudo -n env RUN_DIR="$root/run" CONF="$root/avahi.conf" \
     DBUS_SYSTEM_BUS_ADDRESS="unix:path=$root/bus" \
@@ -293,37 +314,36 @@ EOF
   AVAHI_PGIDS+=("$avahi_pgid")
   printf '%s\n' "$avahi_pgid" >"$root/avahi.pgid"
 
-  local state=""
-  for _ in $(seq 1 150); do
-    state="$(busctl --address="unix:path=$root/bus" call \
-      org.freedesktop.Avahi / org.freedesktop.Avahi.Server GetState 2>/dev/null || true)"
+  local state="" deadline=$((SECONDS + 15)) event remaining
+  while (( (remaining = deadline - SECONDS) > 0 )) && read -rt "$remaining" event <&"$events"; do
+    [[ "$event" == change ]] || break
+    state="$(avahi_state "$root" "$deadline" 2>/dev/null || true)"
     [[ "$state" = 'i 2' ]] && break
-    sleep 0.1
   done
+  end_avahi_observer "$root"
+  exec {events}>&-
   [[ "$state" = 'i 2' ]] || {
     tail -n 80 "$root/avahi.log" >&2 || true
     fail "avahi-daemon did not reach RUNNING for $root (last state: ${state:-none})"
   }
+
+  # Opposite IPv4 and IPv6 address order can make both devices lose the same tie.
+  local line registered=no
+  while IFS= read -r line; do
+    [[ "$line" == "Registering new address record "* ]] || continue
+    [[ "$registered" == no && "$line" == *" on eth0.IPv4." ]] \
+      || fail "$root expected one address record on eth0.IPv4, got: $line"
+    registered=yes
+  done <"$root/avahi.log"
+  [[ "$registered" == yes ]] || fail "$root logged no address registration"
 }
 
 stop_device() {
   local root="$1" avahi_pgid dbus_pgid
   avahi_pgid="$(cat "$root/avahi.pgid")"
   dbus_pgid="$(cat "$root/dbus.pgid")"
-  private_group_live "$avahi_pgid" \
-    && sudo -n kill -TERM -- "-$avahi_pgid" 2>/dev/null || true
-  private_group_live "$dbus_pgid" \
-    && kill -TERM -- "-$dbus_pgid" 2>/dev/null || true
-  for _ in $(seq 1 50); do
-    if ! kill -0 "$avahi_pgid" 2>/dev/null && ! kill -0 "$dbus_pgid" 2>/dev/null; then
-      return 0
-    fi
-    sleep 0.05
-  done
-  private_group_live "$avahi_pgid" \
-    && sudo -n kill -KILL -- "-$avahi_pgid" 2>/dev/null || true
-  private_group_live "$dbus_pgid" \
-    && kill -KILL -- "-$dbus_pgid" 2>/dev/null || true
+  stop_group "$avahi_pgid" sudo -n
+  stop_group "$dbus_pgid"
 }
 
 end_avahi_observer() {
@@ -338,11 +358,13 @@ end_avahi_observer() {
 }
 
 start_avahi_observer() {
-  local root="$1" fd line remaining last=""
+  local root="$1" events="${2:-}" fd line remaining last=""
+  local -a buffering=()
+  [[ -z "$events" ]] || buffering=(stdbuf -oL)
   local deadline=$((SECONDS + 5))
   # busctl prints its readiness line only after BecomeMonitor is acknowledged.
   exec {fd}< <(exec timeout -k 1s 165s "$fixture_sudo" -n env LC_ALL=C SYSTEMD_LOG_COLOR=0 \
-    "$fixture_busctl" --no-pager --address="unix:path=$root/bus" \
+    "${buffering[@]}" "$fixture_busctl" --no-pager --address="unix:path=$root/bus" \
     --match="type='signal',sender='org.freedesktop.Avahi',path='/',interface='org.freedesktop.Avahi.Server',member='StateChanged'" \
     --match="type='signal',sender='org.freedesktop.DBus',path='/org/freedesktop/DBus',interface='org.freedesktop.DBus',member='NameOwnerChanged',arg0='org.freedesktop.Avahi'" \
     monitor 2>&1)
@@ -350,6 +372,20 @@ start_avahi_observer() {
   while (( (remaining = deadline - SECONDS) > 0 )) && IFS= read -r -t "$remaining" line <&"$fd"; do
     last="$line"
     if [[ "$line" = 'Monitoring bus message stream.' ]]; then
+      if [[ -n "$events" ]]; then
+        # Both late-merge monitors write atomic notifications to one FIFO.
+        (
+          while IFS= read -r line; do
+            case "$line" in
+              *Member=StateChanged*|*Member=NameOwnerChanged*) printf 'change\n' >&"$events" ;;
+            esac
+          done
+          printf 'closed\n' >&"$events"
+        ) <&"$fd" &
+        OBSERVER_DRAINS["$root"]=$!
+        exec {fd}<&-
+        return 0
+      fi
       # Drain continuously; retain only the last few lines on this private bus.
       awk '{ lines[NR % 48] = substr($0, 1, 512) }
            END { for (i = NR > 48 ? NR - 47 : 1; i <= NR; i++) print lines[i % 48] }' \
@@ -404,6 +440,9 @@ observe_allocator() {
 collect_allocator() {
   local root="$1" device_id="$2" pid="$3" rc=0 subscribed=0
   wait "$pid" || rc=$?
+  if (( rc == 124 || rc == 137 )); then
+    printf 'allocator exceeded 150s for %s\n' "$root" >&2
+  fi
   [[ -z "${OBSERVER_DRAINS[$root]:-}" ]] || subscribed=1
   end_avahi_observer "$root"
   if (( rc != 0 )); then
@@ -425,7 +464,7 @@ run_allocator() (
   [[ -z "$mode" ]] || args+=("$mode")
   # Use the shipped shared deadline and per-attempt probe cap (both default
   # to 120). Either can still win: a probe includes I/O and polling time.
-  "$fixture_sudo" -n env -u CERALIVE_HOSTNAME_MAX_WAIT -u CERALIVE_HOSTNAME_MAX_PROBES \
+  timeout -k 2s 150s "$fixture_sudo" -n env -u CERALIVE_HOSTNAME_MAX_WAIT -u CERALIVE_HOSTNAME_MAX_PROBES \
     REAL_DEVICE_ROOT="$root" REAL_SUDO="$fixture_sudo" REAL_BUSCTL="$fixture_busctl" \
     REAL_CALL_LOG="$root/calls" \
     REAL_SYSTEM_HOSTNAME="$root/system-hostname" \
@@ -455,16 +494,24 @@ run_allocator() (
     bash "$root/ceralive-set-hostname" "${args[@]}"
 )
 
+avahi_query() {
+  local root="$1" method="$2" limit=2
+  if [[ -n "${3:-}" ]]; then
+    local remaining=$(($3 - SECONDS))
+    (( remaining > 0 )) || return 1
+    (( remaining >= limit )) || limit=$remaining
+  fi
+  timeout "${limit}s" "$fixture_busctl" --address="unix:path=$root/bus" call \
+    org.freedesktop.Avahi / org.freedesktop.Avahi.Server "$method"
+}
+
 avahi_state() {
-  local root="$1"
-  busctl --address="unix:path=$root/bus" call \
-    org.freedesktop.Avahi / org.freedesktop.Avahi.Server GetState
+  avahi_query "$1" GetState "${2:-}"
 }
 
 avahi_name() {
   local root="$1" output
-  output="$(busctl --address="unix:path=$root/bus" call \
-    org.freedesktop.Avahi / org.freedesktop.Avahi.Server GetHostName)"
+  output="$(avahi_query "$root" GetHostName "${2:-}")" || return 1
   if [[ "$output" =~ ^s\ \"([a-z0-9-]+)\"$ ]]; then
     printf '%s\n' "${BASH_REMATCH[1]}"
     return 0
@@ -519,20 +566,60 @@ wait_for_pair() {
   return 0
 }
 
+conflict_snapshot() {
+  pre_a="$(avahi_name "$1" "$3")" && pre_b="$(avahi_name "$2" "$3")" &&
+    [[ "$pre_a" =~ ^ceralive(-[0-9]+)?$ && "$pre_b" =~ ^ceralive(-[0-9]+)?$ &&
+       "$pre_a" != "$pre_b" && "$pre_a,$pre_b" = *-* &&
+       "$(avahi_state "$1" "$3")" = 'i 2' && "$(avahi_state "$2" "$3")" = 'i 2' ]]
+}
+
+join_and_wait_for_conflict() {
+  local a="$1" b="$2" switch="$3" events event remaining pair deadline
+  mkfifo "$a/merge-events"
+  exec {events}<>"$a/merge-events"
+  start_avahi_observer "$a" "$events" || fail "late-merge subscription failed for $a"
+  start_avahi_observer "$b" "$events" || fail "late-merge subscription failed for $b"
+  connect_pair "$switch"
+  deadline=$((SECONDS + 30))
+  while (( (remaining = deadline - SECONDS) > 0 )); do
+    if conflict_snapshot "$a" "$b" "$deadline"; then
+      pair="$pre_a,$pre_b"
+      # Stability is under test: require a full second without transitions
+      # and the same RUNNING names at both ends of that interval.
+      (( SECONDS < deadline )) || break
+      if ! read -rt 1 event <&"$events"; then
+        if conflict_snapshot "$a" "$b" "$deadline" && [[ "$pair" == "$pre_a,$pre_b" ]] &&
+            ! read -rt 0 <&"$events" && (( SECONDS <= deadline )); then
+          end_avahi_observer "$a"
+          end_avahi_observer "$b"
+          exec {events}>&-
+          return 0
+        fi
+        continue
+      fi
+    else
+      (( (remaining = deadline - SECONDS) > 0 )) || break
+      read -rt "$remaining" event <&"$events" || break
+    fi
+    [[ "$event" == change ]] || fail "late-merge monitor closed before conflict stabilized"
+  done
+  fail "real Avahi did not expose a stable late-merge conflict within 30s (a=$pre_a b=$pre_b)"
+}
+
 # Offline regression cases source the fixture, not its privileged entrypoint.
 [[ "${BASH_SOURCE[0]}" == "$0" ]] || return 0
 umask 077
+for command in awk avahi-daemon avahi-set-host-name busctl dbus-daemon flock ip \
+               mkfifo pidwait ps setsid stdbuf sudo timeout unshare; do
+  command -v "$command" >/dev/null 2>&1 || fail "required command not found: $command"
+done
+sudo -n true 2>/dev/null || fail "passwordless sudo is required for network namespaces"
 # D-Bus rejects socket paths over 99 bytes, including the device suffix.
 TMP="$(mktemp -d /var/tmp/ceralive-real-avahi.XXXXXX)"
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-for command in awk avahi-daemon avahi-set-host-name busctl dbus-daemon flock ip \
-               pgrep setsid sudo timeout unshare; do
-  command -v "$command" >/dev/null 2>&1 || fail "required command not found: $command"
-done
-sudo -n true 2>/dev/null || fail "passwordless sudo is required for network namespaces"
 [[ -r "$POSTINST_ENTRY" ]] || fail "postinst library not found: $POSTINST_ENTRY"
 [[ -d "$POSTINST_D" ]] || fail "postinst module dir not found: $POSTINST_D"
 printf 'REAL_AVAHI_CONTRACT=START tmp=%s\n' "$TMP"
@@ -547,6 +634,7 @@ start_device "$CONCURRENT_B" "${PAIR_B_NS[c]}" seed-cb
 observe_allocator "$CONCURRENT_A" a
 observe_allocator "$CONCURRENT_B" b
 barrier="$TMP/concurrent/start"
+mkfifo "$barrier"
 run_allocator "$CONCURRENT_A" "${PAIR_A_NS[c]}" a "" "$barrier" \
   >"$TMP/concurrent/device-a.out" 2>&1 & pid_a=$!
 run_allocator "$CONCURRENT_B" "${PAIR_B_NS[c]}" b "" "$barrier" \
@@ -555,6 +643,7 @@ wait_for_pair "$pid_a" "$pid_b" CONCURRENT "$CONCURRENT_A" "$CONCURRENT_B"
 sed 's/^/CONCURRENT_A: /' "$TMP/concurrent/device-a.out"
 sed 's/^/CONCURRENT_B: /' "$TMP/concurrent/device-b.out"
 (( WAIT_PAIR_OK == 1 )) || fail "CONCURRENT allocator failed"
+[[ -f "$CONCURRENT_A/paired" && -f "$CONCURRENT_B/paired" ]] || fail "first claims did not rendezvous"
 assert_pair_names "$CONCURRENT_A" "$CONCURRENT_B"
 printf 'CONCURRENT=PASS exact=ceralive,ceralive2\n'
 stop_device "$CONCURRENT_A"
@@ -600,33 +689,8 @@ fi
 [[ "$(avahi_name "$MERGE_B")" = ceralive ]] || fail "isolated device B did not claim ceralive"
 printf 'ISOLATED_BOOT=PASS device-a=ceralive device-b=ceralive\n'
 
-connect_pair "${PAIR_SW_NS[m]}"
-pre_a=""; pre_b=""; last_pair=""; stable_pair=0
-for _ in $(seq 1 300); do
-  pre_a="$(avahi_name "$MERGE_A" 2>/dev/null || true)"
-  pre_b="$(avahi_name "$MERGE_B" 2>/dev/null || true)"
-  current_pair="${pre_a},${pre_b}"
-  if [[ "$pre_a" =~ ^ceralive(-[0-9]+)?$ \
-        && "$pre_b" =~ ^ceralive(-[0-9]+)?$ \
-        && "$pre_a" != "$pre_b" \
-        && "$current_pair" = *-* \
-        && "$(avahi_state "$MERGE_A" 2>/dev/null || true)" = 'i 2' \
-        && "$(avahi_state "$MERGE_B" 2>/dev/null || true)" = 'i 2' ]]; then
-    if [[ "$current_pair" = "$last_pair" ]]; then
-      stable_pair=$((stable_pair + 1))
-    else
-      stable_pair=1
-      last_pair="$current_pair"
-    fi
-    (( stable_pair >= 10 )) && break
-  else
-    stable_pair=0
-    last_pair=""
-  fi
-  sleep 0.1
-done
-(( stable_pair >= 10 )) \
-  || fail "real Avahi did not expose a stable late-merge conflict (a=$pre_a b=$pre_b)"
+pre_a=""; pre_b=""
+join_and_wait_for_conflict "$MERGE_A" "$MERGE_B" "${PAIR_SW_NS[m]}"
 printf 'LATE_MERGE_CONFLICT=OBSERVED device-a=%s device-b=%s\n' "$pre_a" "$pre_b"
 expected_restarts=0
 [[ "$pre_a" = ceralive ]] || expected_restarts=$((expected_restarts + 1))
