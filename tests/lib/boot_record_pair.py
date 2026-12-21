@@ -17,8 +17,9 @@ listed. For each, both copies good, either one missing, older or one attempt beh
 and every cut of every selector write from there. Damaged bytes: 20 kinds on one
 record. Failed selector writes: 30 records.
 Linux tool: all six commands and every flush, on those records whose counters are 0, 1
-or 3; then three records with a bad copy, and three with a write that does not hold.
-Not covered: other records with two faults at once, and anything the simulator cannot
+or 3; then three records with a bad copy, and three with a write that does not hold;
+then one selection with every combination of faults on its three record writes.
+Not covered: two faults at once in other records or commands, and anything the simulator cannot
 show (U-Boot's shell, its FAT driver, the card).
 """
 import os

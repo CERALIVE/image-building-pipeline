@@ -384,9 +384,10 @@ boot, and the next update is not blocked. What it covers:
   failing, lost or torn: 30 records.
 - **The Linux tool:** all six commands on every such record whose counters are 0, 1 or 3,
   including every flush. Three records with a bad copy, and three with a write that fails, is
-  lost, is torn or is never flushed.
+  lost, is torn or is never flushed. One selection with every combination of failed, lost and
+  torn writes on its three record writes, including two and three faults.
 
-It does not cover records outside those lists with two faults at once. `update-histories.py`
+Two faults at once are covered only in that selection, not for other records or commands. `update-histories.py`
 runs the real update scripts through up to five commands and checks the same invariants at
 every recorded flush. There, repeated starts and most bad copies go through the model, and
 each distinct state gets one kind of damage, not all. The simulator runs the script in Bash,
