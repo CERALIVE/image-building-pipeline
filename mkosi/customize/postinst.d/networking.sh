@@ -7,7 +7,7 @@
 #
 #   * configure_networking      NetworkManager + mDNS + the resolved stub symlink
 #   * install_interface_naming  the eth0/eth1 .link units, USB73 keep override,
-#     (+ link_path_match)       and the loose rp_filter multi-WAN needs
+#     (+ link_path_match)       loose rp_filter and per-link ARP policy
 #   * setup_provisioning        the first-boot WiFi AP + captive portal, i.e. how a
 #                               board with NO network gets one
 #   * setup_ingest_firewall     the WAN-side DROP that keeps the unauthenticated
@@ -208,7 +208,7 @@ EOF
 }
 
 install_interface_naming() {
-  log "installing deterministic interface naming (.link units + loose rp_filter)"
+  log "installing deterministic interface naming, loose rp_filter and ARP policy"
   mkdir -p /etc/systemd/network
 
   local role var unit
@@ -232,6 +232,13 @@ EOF
   cat >/etc/sysctl.d/60-ceralive-rp-filter.conf <<'EOF'
 net.ipv4.conf.all.rp_filter = 2
 net.ipv4.conf.default.rp_filter = 2
+EOF
+
+  # On a shared subnet, keep peers from learning the wired IP at the Wi-Fi MAC.
+  # Both knobs use max(all, interface), including for hotplugged USB modems.
+  cat >/etc/sysctl.d/60-ceralive-arp.conf <<'EOF'
+net.ipv4.conf.all.arp_ignore = 1
+net.ipv4.conf.all.arp_announce = 2
 EOF
 }
 

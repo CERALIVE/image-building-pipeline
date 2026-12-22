@@ -211,7 +211,7 @@ executable_lines() {
     }
     # The forbidden manifest holds BARE names, so an accidental overlap would be
     # a bare line — assert against that shape, not against a value assignment.
-    run ! grep -Fxq "CONFIG_${sym}" "$FORBIDDEN"
+    run ! grep -Fxq "CONFIG_${sym}" <<<"$forbidden"
   done
 }
 
@@ -260,6 +260,13 @@ executable_lines() {
   body="$(cat "$NETWORKING")"
   [[ "$body" == *"net.ipv4.conf.all.rp_filter = 2"* ]]
   [[ "$body" == *"net.ipv4.conf.default.rp_filter = 2"* ]]
+}
+
+@test "sysctl posture: ARP replies and requests prefer the owning link on a shared subnet" {
+  local conf
+  conf="$(sed -n '/^  cat >\/etc\/sysctl\.d\/60-ceralive-arp\.conf /,/^EOF$/p' "$NETWORKING")"
+  grep -Fxq 'net.ipv4.conf.all.arp_ignore = 1' <<<"$conf"
+  grep -Fxq 'net.ipv4.conf.all.arp_announce = 2' <<<"$conf"
 }
 
 # --- (d) the carrier unit contract, REQ-USB-020..026 -------------------------

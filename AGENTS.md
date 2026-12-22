@@ -59,12 +59,13 @@ Keep [physical bench-label verification](docs/DEFERRED.md) item 12 open without 
 ## WHERE TO LOOK
 | Code path or task | Contract |
 |---|---|
+| ARP | `mkosi/customize/postinst.d/networking.sh` |
 | `run-tests`, registry, CI shards and receipts | [Suite ownership](docs/agents/key-facts.md#hosted-test-shards-exists); `tests/ci_shards_test.py` |
 | Hostname reconcile and Rock recheck logging | [Polling services](docs/agents/key-facts.md#polling-services); `tests/runtime-services.bats` |
 | CeraUI build stamps across OTA, APT and rollback | [Migration contract](docs/agents/key-facts.md); `tests/ceraui-build-stamps.test.sh` |
 | Factory-only data expansion and existing OTA media [PARTIAL] | [Partition contract](docs/partition-contract.md#8-change-control), [qualification](docs/factory-storage.md) |
 | Rock 5B+ Type-C attachment budgets, active USB guard and dual restoration | [Rock camera recovery](docs/agents/key-facts.md#rock-camera-recovery) |
-| Read the subsystem contract before editing | [Reference index](docs/agents/README.md) |
+| Before edits: read the contract | [Index](docs/agents/README.md) |
 | Repository scope and legacy context | [Overview (preamble)](docs/agents/overview.md) |
 | Role and ownership | [ROLE IN THE GROUP](docs/agents/role-in-the-group.md) |
 | Directory layout | [STRUCTURE](docs/agents/structure.md) |

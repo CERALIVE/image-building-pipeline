@@ -1284,6 +1284,11 @@ not dropped, and loose RPF on a box that *can* forward is a different security
 posture from loose RPF on one that never does — so forwarding stays off unless an
 operator turns sharing on.
 
+When Ethernet and Wi-Fi share a subnet, `60-ceralive-arp.conf` keeps Wi-Fi
+from answering ARP for the wired address. Outgoing ARP requests prefer an
+address on the sending interface. This keeps peers from associating the wired
+dashboard address with the Wi-Fi MAC. The policy also covers late USB links.
+
 Which queueing disciplines and netfilter objects each kernel track actually
 carries is measured, not assumed:
 [`docs/notes/sharing-qdisc-matrix.md`](docs/notes/sharing-qdisc-matrix.md). The
