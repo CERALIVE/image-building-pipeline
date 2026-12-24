@@ -1787,21 +1787,19 @@ boot log:
   An earlier confirmation does not tell you whether the restarted services
   are healthy. This image does not use soft reboot.
 - It is deliberately **non-fatal** for cosmetic/secondary probes (e.g. the mDNS
-  probe, or the HTTPS `:443` check on a device whose uplink is briefly down
+  probe, the SRT receiver check, or the HTTPS `:443` check on a device whose uplink is briefly down
   during provisioning) — see this repo's `docs/agents/add-on-subsystem.md` "CeraUI TLS front" section.
   A UI/TLS hiccup does not roll back a slot whose core streaming stack
   (`cerastream`/`srtla_send`/`srtla`) is genuinely healthy.
 - It **is** fatal for the streaming-critical checks (service active, encoder
-  binary loadable, SRT reachability when configured) — exactly the checks
+  binary loadable), exactly the checks
   `rauc-rollback.sh`'s BAD-BUNDLE test case exercises by stripping the
   `cerastream` binary and asserting the healthcheck refuses to confirm.
 
 An operator investigating a fleet-wide rollback pattern (many devices falling
 back around the same time) should start at `journalctl -u
 ceralive-healthcheck.service` on an affected device — the exact failing probe
-line tells you whether the bundle itself was bad or whether the failure is
-environmental (e.g. no SRT reachability at that specific site, which the
-healthcheck's own skip-when-unconfigured logic already accounts for).
+line tells you which part of the local stack did not come up.
 
 ### Resolved finding — mark-good is scoped to one kernel boot [EXISTS]
 

@@ -303,7 +303,7 @@ if [ ! -e "$DATA/ceralive/update.conf" ]; then
 BUNDLE_URL=
 CHANNEL=stable
 # Boot healthcheck (task 29) — gates `rauc mark-good` on real streaming health.
-# IRL_SERVER_HOST            : irl-srt-server host for the SRT reach check (empty = skip).
+# IRL_SERVER_HOST            : irl-srt-server host for the SRT reach check (empty = skip; warns only).
 # IRL_SERVER_SRT_PORT        : SRT/SRTLA port (TCP-reach probed).
 # HEALTHCHECK_TIMEOUT        : seconds to reach health before giving up (→ rollback).
 # HEALTHCHECK_RETRY_INTERVAL : seconds between health attempts.

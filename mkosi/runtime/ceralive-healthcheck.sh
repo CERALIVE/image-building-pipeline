@@ -18,20 +18,15 @@
 #                                            arch) is the canonical can't-encode
 #                                            signature → hard fail.
 #   4. SRT/SRTLA port reachable            — TCP connect to IRL_SERVER_HOST:PORT;
-#                                            NON-FATAL on a fresh offline device.
+#                                            WARN only, never blocks mark-good.
 #
 # "REACHABLE" = a TCP connection to the SRT port succeeds. SRT/SRTLA itself is
-# UDP; this is deliberately NOT a full SRT handshake (inherited wisdom + brief):
-# a successful TCP connect proves the network path + that the cloud edge is
-# listening, which is sufficient to confirm reach. The reach check is SKIPPED
-# (non-fatal) on a fresh OFFLINE device — when IRL_SERVER_HOST is unset (not yet
-# provisioned) OR no non-loopback network interface is up (no link, so no path to
-# any receiver). In BOTH cases the local stack checks (service active + binaries
-# load) still gate mark-good, so a can't-encode image is still caught and still
-# rolls back; a healthy device with no SRT receiver can confirm itself and avoid a
-# first-boot rollback loop (the highest brick risk on a single-slot image). Reach
-# only HARD-FAILS when the device is BOTH provisioned AND online but the configured
-# cloud edge does not answer.
+# UDP, so a healthy receiver normally refuses this connection, and a receiver
+# outage says nothing about the slot. The check is SKIPPED on a fresh OFFLINE
+# device: when IRL_SERVER_HOST is unset (not yet provisioned) OR no non-loopback
+# network interface is up (no link, so no path to any receiver). In EVERY case the
+# local stack checks (service active + binaries load) still gate mark-good, so a
+# can't-encode image is still caught and still rolls back.
 #
 # CONFIG (all overridable from /data/ceralive/update.conf; never hardcoded):
 #   IRL_SERVER_HOST            irl-srt-server host (empty/offline → skip reach)
@@ -366,7 +361,7 @@ network_is_up() {
   "${IP_BIN}" -o link show up 2>/dev/null | grep -v ' lo:' | grep -q 'state UP'
 }
 
-# Step 4 — TCP reach to the SRT/SRTLA port (NOT a full SRT handshake; see header).
+# Step 4: advisory TCP reach to the SRT/SRTLA port (see header).
 check_srt_reach() {
    if [ -z "${IRL_SERVER_HOST:-}" ]; then
      log "SKIP: IRL_SERVER_HOST unset in ${CONF} — cannot test SRT reach; relying on local stack checks"
@@ -387,8 +382,8 @@ check_srt_reach() {
      log "OK: SRT port reachable (tcp ${host}:${port} via /dev/tcp)"
      return 0
    fi
-   fail "SRT port NOT reachable (tcp ${host}:${port}) — cloud edge unreachable"
-   return 1
+   log "WARN: no TCP answer from ${host}:${port} (normal for a UDP-only receiver); does NOT block mark-good"
+   return 0
 }
 
 # Step 5 — mDNS self-resolution (non-fatal; warns on failure but does not block mark-good).
@@ -452,7 +447,7 @@ run_checks() {
    check_service_active   || return 1
    check_binary "${CERASTREAM_BIN}" || return 1
    check_binary "${SRTLA_SEND_BIN}" || return 1
-   check_srt_reach        || return 1
+   check_srt_reach
    check_mdns_resolution  || return 1
    check_tls_endpoints    || return 1
    return 0
