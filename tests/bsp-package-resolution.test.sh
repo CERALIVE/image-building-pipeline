@@ -19,15 +19,35 @@ source "${PIPELINE_DIR}/lib/stages/bsp-gate.sh"
 auto_marker_test_dir="${TMP}/auto-marker"
 mkdir -p "${auto_marker_test_dir}"
 (
-  DRY_RUN=""
   unset APT_GPG_PUBLIC_B64
   DEST="${auto_marker_test_dir}"
   fetch_bsp() { :; }
   fetch_rk3588_userspace() { :; }
   fetch_first_party() { :; }
-  main --family fixture.yaml --dest "${auto_marker_test_dir}" >/dev/null 2>&1
+  check_plan() {
+    main --family fixture.yaml --dest "$1" >"${TMP}/plan.log" 2>&1
+    if grep -q 'staging complete' "${TMP}/plan.log"; then
+      echo "plan-only fetch claimed to stage packages" >&2
+      exit 1
+    fi
+    grep -qF 'fetch plan complete (no packages staged)' "${TMP}/plan.log"
+  }
+
+  DRY_RUN=""
+  check_plan "${auto_marker_test_dir}"
+  [[ -f "${auto_marker_test_dir}/.fetch-auto-dry-run" ]]
+
+  DRY_RUN=1
+  APT_GPG_PUBLIC_B64=fixture
+  mkdir -p "${TMP}/explicit"
+  check_plan "${TMP}/explicit"
+  [[ ! -e "${TMP}/explicit/.fetch-auto-dry-run" ]]
+
+  DRY_RUN=""
+  fetch_lock_sidecar() { :; }
+  main --family fixture.yaml --dest "${TMP}/staged" >"${TMP}/staged.log" 2>&1
+  grep -qF "staging complete -> ${TMP}/staged/debs" "${TMP}/staged.log"
 )
-[[ -f "${auto_marker_test_dir}/.fetch-auto-dry-run" ]]
 
 # Publishing must fail closed if archive readability cannot be normalized. Bash
 # suppresses errexit inside functions reached through `if !`, so this regression

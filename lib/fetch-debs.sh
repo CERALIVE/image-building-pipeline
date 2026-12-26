@@ -270,7 +270,11 @@ pathlib.Path(sys.argv[1]).write_text(json.dumps({
 PY
   fi
 
-  log_success "staging complete -> ${debs} (mkosi runtime/assembly layer consumes this)"
+  if [[ -n "${DRY_RUN}" ]]; then
+    log_info "fetch plan complete (no packages staged)"
+  else
+    log_success "staging complete -> ${debs} (mkosi runtime/assembly layer consumes this)"
+  fi
 }
 
 # Only run main when executed directly; sourcing (tests) gets the functions only.
