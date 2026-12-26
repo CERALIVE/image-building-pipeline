@@ -1811,9 +1811,9 @@ the current healthcheck.
 
 The unit now runs on every boot. The script reads the current kernel boot ID and
 accepts a marker only if its `boot-id` matches; a previous boot's marker or an
-old timestamp-only marker is ignored. After the service, binary and configured
-reachability checks succeed and RAUC marks the running slot good, the script
-writes the current boot ID beside the timestamp. An unreadable boot ID fails
+old timestamp-only marker is ignored. After the local checks pass and RAUC
+marks the running slot good, the script writes the current boot ID beside the
+timestamp. A receiver TCP warning does not block this. An unreadable boot ID fails
 closed. This replenishes the attempt budget on healthy same-slot reboots as well
 as after an A/B switch; removal by an installer is compatible but no longer
 needed for correctness. `tests/healthcheck-boot-marker.bats` exercises stale

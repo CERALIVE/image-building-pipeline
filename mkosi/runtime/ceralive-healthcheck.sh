@@ -84,6 +84,7 @@ CERASTREAM_BIN="${CERASTREAM_BIN:-cerastream}"
 SRTLA_SEND_BIN="${SRTLA_SEND_BIN:-srtla_send}"
 # Link-state probe (iproute2); stubbed in the offline proof harness.
 IP_BIN="${IP_BIN:-ip}"
+NC_BIN="${NC_BIN:-nc}"
 # HTTP(S) control-plane probe (task 15): curl hits the CeraUI backend on :80 and
 # the nginx TLS front on :443; stubbed in the offline proof harness.
 CURL_BIN="${CURL_BIN:-curl}"
@@ -365,8 +366,8 @@ check_srt_reach() {
    local host="${IRL_SERVER_HOST}"
    local port="${IRL_SERVER_SRT_PORT:-9000}"
    local -a probe
-   if command -v nc >/dev/null 2>&1; then
-     probe=(nc -z -w"${SRT_CONNECT_TIMEOUT}" "${host}" "${port}")
+   if command -v "${NC_BIN}" >/dev/null 2>&1; then
+     probe=("${NC_BIN}" -z -w"${SRT_CONNECT_TIMEOUT}" "${host}" "${port}")
    else
      probe=(bash -c 'exec 3<>"/dev/tcp/$1/$2"' _ "${host}" "${port}")
    fi

@@ -346,7 +346,7 @@ echo "### 9-10. Streaming health gate — offline satisfiable, dead encoder fata
 # else the boot counter bleeds and the slot rolls back into a brick loop (RISK-2).
 # But the binary-load check stays STRICT: a slot whose cerastream cannot load its
 # shared libs (boots-but-can't-encode) MUST be refused. Drive the REAL healthcheck
-# with a throwaway stub toolchain — no systemd, no rauc, no network, no encoder.
+# with a throwaway stub toolchain and a loopback-only TCP listener.
 HEALTHCHECK="${BOOT_DIR}/../../runtime/ceralive-healthcheck.sh"
 HC_STUBS="${WORK}/hc-stubs"
 mkdir -p "${HC_STUBS}"
@@ -372,7 +372,7 @@ printf 'root=PARTLABEL=rootfs_a rauc.slot=A\n' >"${WORK}/hc-cmdline"
 printf 'BUILD_ID="fallback-fixture"\n' >"${WORK}/hc-os-release"
 printf '847ee4ac-0b00-4043-8d1b-5a5e1eb5b930\n' >"${WORK}/hc-boot-id"
 
-run_healthcheck() { # <conf> <marker> [cerastream-bin] -> healthcheck exit code
+run_healthcheck() { # <conf> <marker> [cerastream-bin] [nc-bin] -> healthcheck exit code
   local rc=0
   CERALIVE_HEALTHCHECK_CONF="$1" CERALIVE_HEALTHCHECK_MARKER="$2" \
   CERALIVE_ACTIVATION_LOCK="${WORK}/activation.lock" \
@@ -387,7 +387,7 @@ run_healthcheck() { # <conf> <marker> [cerastream-bin] -> healthcheck exit code
   CERALIVE_DEBUG_MARKER="${WORK}/debug-image" \
   CERALIVE_FORCE_HEALTHCHECK_FAIL="${WORK}/force-healthcheck-fail" \
   CERASTREAM_BIN="${3:-${HC_STUBS}/cerastream}" SRTLA_SEND_BIN="${HC_STUBS}/srtla_send" \
-  IP_BIN="${HC_STUBS}/ip" PATH="${HC_STUBS}:${PATH}" \
+  IP_BIN="${HC_STUBS}/ip" NC_BIN="${4:-nc}" PATH="${HC_STUBS}:${PATH}" \
     bash "${HEALTHCHECK}" >"${WORK}/healthcheck.log" 2>&1 || rc=$?
   if [[ "${rc}" -ne 0 ]]; then
     printf '  healthcheck exit %s (%s):\n' "${rc}" "$1" >&2
@@ -419,10 +419,43 @@ if [[ -f "${WORK}/marker-udp" ]]; then ok "UDP-only receiver still gets mark-goo
 assert_contains "refused TCP connect is logged as a warning" "${WORK}/healthcheck.log" 'WARN: no TCP answer from 127.0.0.1:1'
 
 # 9d. A TCP listener on the same port does not prove UDP delivery.
-mk_stub nc '[[ "$*" == "-z -w5 127.0.0.1 1" ]]'
+mk_stub nc \
+  'while getopts zw: flag; do' \
+  '  case "$flag" in z) scan=yes ;; w) limit=$OPTARG ;; *) exit 1 ;; esac' \
+  'done' \
+  'shift "$((OPTIND - 1))"' \
+  '[[ $scan == yes && $limit == 5 && $# == 2 && $1 == 127.0.0.1 && $2 == 1 ]]'
 hc_rc=0; run_healthcheck "${WORK}/hc-udp.conf" "${WORK}/marker-tcp" || hc_rc=$?
 assert_eq "TCP listener -> exit 0" "0" "${hc_rc}"
 assert_contains "TCP success is not SRT confirmation" "${WORK}/healthcheck.log" 'TCP answer from 127.0.0.1:1; SRT not tested'
+
+# 9e. A stalled nc must be stopped by the outer timeout, not its own -w.
+mk_stub nc 'trap '\''echo TERM > "$0.stopped"; exit 1'\'' TERM' 'sleep 10'
+hc_rc=0; SRT_CONNECT_TIMEOUT=1 run_healthcheck "${WORK}/hc-udp.conf" "${WORK}/marker-stall" || hc_rc=$?
+assert_eq "stalled receiver probe -> exit 0" "0" "${hc_rc}"
+assert_contains "timeout stopped the stalled probe" "${HC_STUBS}/nc.stopped" 'TERM'
+assert_contains "probe timeout warns" "${WORK}/healthcheck.log" 'WARN: no TCP answer'
+if [[ -f "${WORK}/marker-stall" ]]; then ok "timeout still gets mark-good"; else bad "timeout blocked mark-good"; fi
+
+# 9f. Production has Bash but no nc. Keep a private listener open until the check finishes.
+mk_stub nc 'exit 1'
+coproc RECEIVER { exec python3 -I -c '
+import socket, sys
+with socket.socket() as server:
+    server.bind(("127.0.0.1", 0))
+    server.listen()
+    print(server.getsockname()[1], flush=True)
+    sys.stdin.readline()
+'; }
+receiver_pid=$RECEIVER_PID
+read -r receiver_port <&"${RECEIVER[0]}" || exit 1
+printf 'IRL_SERVER_HOST=127.0.0.1\nIRL_SERVER_SRT_PORT=%s\nHEALTHCHECK_TIMEOUT=0\n' "$receiver_port" >"${WORK}/hc-bash.conf"
+hc_rc=0; run_healthcheck "${WORK}/hc-bash.conf" "${WORK}/marker-bash" "" "${WORK}/absent-nc" || hc_rc=$?
+printf '\n' >&"${RECEIVER[1]}"
+wait "$receiver_pid" || exit 1
+assert_eq "Bash TCP fallback -> exit 0" "0" "${hc_rc}"
+assert_contains "Bash connects to the configured TCP port" "${WORK}/healthcheck.log" "TCP answer from 127.0.0.1:${receiver_port}; SRT not tested"
+if [[ -f "${WORK}/marker-bash" ]]; then ok "Bash fallback marks good"; else bad "Bash fallback blocked mark-good"; fi
 
 # 10. STRICT: a non-loadable cerastream is the boots-but-can't-encode signature and
 #     MUST fail the gate (no mark-good) even offline. TIMEOUT=0 -> fail first pass.
