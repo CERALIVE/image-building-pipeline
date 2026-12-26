@@ -65,6 +65,9 @@ get() {
   local url="$1" dest="$2" expected="$3" status
   status="$(curl --silent --show-error --proto "=$proto" --noproxy '*' --connect-timeout 10 --max-time 600 \
     --output "$dest" --write-out '%{http_code}' "$url")" || return 1
+  if [[ "$status" == 404 && "$url" == "$channel_url" ]]; then
+    die "HTTP 404: the $channel channel has no image for $board. Use --channel to select a published channel."
+  fi
   [[ "$status" == "$expected" ]] || { printf 'unexpected HTTP %s for %s (wanted %s)\n' "$status" "$url" "$expected" >&2; return 1; }
 }
 channel_url="$base/channels/$channel/$board.json"

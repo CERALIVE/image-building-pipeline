@@ -138,6 +138,8 @@ class Handler(BaseHTTPRequestHandler):
             if (path.name.endswith('part0001') and (root/'fail').exists()) or (path.name.endswith('part0000') and (root/'fail-first').exists()):
                 time.sleep(1)
                 self.send_error(503); return
+            if self.path == '/channels/drill/rock-5b-plus.json':
+                self.send_error(503); return
             if not path.is_file(): self.send_error(404); return
             start = 0
             if self.headers.get('Range'):
@@ -182,6 +184,21 @@ sign() {
 }
 sign
 run() { bash "$downloader" --board rock-5b-plus --out "$tmp/out" --jobs 2 --keyring "$tmp/root.pem"; }
+# The fixture publishes `stable` only, so `beta` is a channel without an image.
+if bash "$downloader" --board rock-5b-plus --channel beta --out "$tmp/out" >"$tmp/no-image.log" 2>&1; then
+  bad 'channel without an image accepted'
+else
+  ok 'channel without an image refused'
+fi
+check grep -qF 'the beta channel has no image for rock-5b-plus' "$tmp/no-image.log"
+check grep -qF -- '--channel' "$tmp/no-image.log"
+if bash "$downloader" --board rock-5b-plus --channel drill --out "$tmp/out" >"$tmp/unavailable.log" 2>&1; then
+  bad 'unavailable channel accepted'
+fi
+check grep -qF 'HTTP 503' "$tmp/unavailable.log"
+if grep -qF 'has no image' "$tmp/unavailable.log"; then
+  bad 'server error reported as an empty channel'
+fi
 orange_channel="$tmp/site/channels/stable/orange-pi-5-plus.json"
 mkdir -p "$tmp/site/releases/orange-pi-5-plus/2026.10.1"
 cp -a --reflink=auto "$release/." "$tmp/site/releases/orange-pi-5-plus/2026.10.1/"
