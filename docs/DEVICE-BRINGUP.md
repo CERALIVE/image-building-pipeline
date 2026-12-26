@@ -706,9 +706,9 @@ Expected first-boot sequence:
 4. `nginx.service` starts and binds port 443 (HTTPS), reverse-proxying to
    the CeraUI backend on `127.0.0.1:80`.
 5. The health gate (`ceralive-healthcheck.service`) runs after
-   `ceralive.service` starts. On a fresh offline device the SRT reachability
-   check is skipped; the mDNS probe logs a warning if mDNS is not yet
-   resolvable (non-fatal).
+   `ceralive.service` starts. It skips the receiver TCP probe if no host is
+   configured or no link is up. Neither a failed TCP probe nor an mDNS
+   warning prevents boot confirmation.
 
 For the operator-facing walkthrough of the WiFi portal and first login, see
 [`docs/FIRST-BOOT.md`](FIRST-BOOT.md).

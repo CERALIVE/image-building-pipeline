@@ -365,6 +365,7 @@ mk_stub cerastream_dead \
   'echo "cerastream: error while loading shared libraries: libsrt.so.1.5: cannot open shared object file" >&2' \
   'exit 127'
 mk_stub ip 'echo "1: lo: <LOOPBACK,UP,LOWER_UP> mtu 65536 qdisc noqueue state UNKNOWN mode DEFAULT group default qlen 1000"'
+mk_stub nc 'exit 1'
 mkdir -p "${WORK}/dpkg-updates"
 printf 'Package: cerastream\nStatus: install ok installed\n' >"${WORK}/dpkg-status"
 printf 'root=PARTLABEL=rootfs_a rauc.slot=A\n' >"${WORK}/hc-cmdline"
@@ -386,7 +387,7 @@ run_healthcheck() { # <conf> <marker> [cerastream-bin] -> healthcheck exit code
   CERALIVE_DEBUG_MARKER="${WORK}/debug-image" \
   CERALIVE_FORCE_HEALTHCHECK_FAIL="${WORK}/force-healthcheck-fail" \
   CERASTREAM_BIN="${3:-${HC_STUBS}/cerastream}" SRTLA_SEND_BIN="${HC_STUBS}/srtla_send" \
-  IP_BIN="${HC_STUBS}/ip" \
+  IP_BIN="${HC_STUBS}/ip" PATH="${HC_STUBS}:${PATH}" \
     bash "${HEALTHCHECK}" >"${WORK}/healthcheck.log" 2>&1 || rc=$?
   if [[ "${rc}" -ne 0 ]]; then
     printf '  healthcheck exit %s (%s):\n' "${rc}" "$1" >&2
@@ -407,6 +408,7 @@ assert_contains "offline gate recorded healthy slot A" "${WORK}/healthy-state.js
 printf 'IRL_SERVER_HOST=192.0.2.1\nIRL_SERVER_SRT_PORT=9000\nHEALTHCHECK_TIMEOUT=5\nHEALTHCHECK_RETRY_INTERVAL=1\n' >"${WORK}/hc-nolink.conf"
 hc_rc=0; run_healthcheck "${WORK}/hc-nolink.conf" "${WORK}/marker-nolink" || hc_rc=$?
 assert_eq "host set but no link up -> reach skipped -> exit 0" "0" "${hc_rc}"
+assert_contains "offline receiver probe is skipped" "${WORK}/healthcheck.log" 'SKIP: no non-loopback interface up'
 
 # 9c. ONLINE with a UDP-only receiver: a refused TCP connect warns, never blocks.
 mk_stub ip 'echo "2: eth0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc mq state UP mode DEFAULT group default qlen 1000"'
@@ -415,6 +417,12 @@ hc_rc=0; run_healthcheck "${WORK}/hc-udp.conf" "${WORK}/marker-udp" || hc_rc=$?
 assert_eq "receiver without a TCP listener -> warning only -> exit 0" "0" "${hc_rc}"
 if [[ -f "${WORK}/marker-udp" ]]; then ok "UDP-only receiver still gets mark-good"; else bad "UDP-only receiver blocked mark-good"; fi
 assert_contains "refused TCP connect is logged as a warning" "${WORK}/healthcheck.log" 'WARN: no TCP answer from 127.0.0.1:1'
+
+# 9d. A TCP listener on the same port does not prove UDP delivery.
+mk_stub nc '[[ "$*" == "-z -w5 127.0.0.1 1" ]]'
+hc_rc=0; run_healthcheck "${WORK}/hc-udp.conf" "${WORK}/marker-tcp" || hc_rc=$?
+assert_eq "TCP listener -> exit 0" "0" "${hc_rc}"
+assert_contains "TCP success is not SRT confirmation" "${WORK}/healthcheck.log" 'TCP answer from 127.0.0.1:1; SRT not tested'
 
 # 10. STRICT: a non-loadable cerastream is the boots-but-can't-encode signature and
 #     MUST fail the gate (no mark-good) even offline. TIMEOUT=0 -> fail first pass.

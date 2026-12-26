@@ -10,23 +10,16 @@
 # the slot is left UNCONFIRMED and the bootcount adapter rolls it back on the next
 # reboot (see platform/boot/ceralive-rauc-boot-adapter.sh + ceralive-boot-state).
 #
-# HEALTH CHECKS, IN ORDER (ALL must pass within HEALTHCHECK_TIMEOUT):
+# Required local streaming checks, in order:
 #   1. ceralive.service is `active`        — the Bun/CeraUI binary that drives
 #                                            cerastream/srtla is up (primary signal).
 #   2. cerastream binary present + LOADS   — runs under a hard timeout; a dynamic
 #   3. srtla_send binary present + LOADS      loader failure (missing libsrt / wrong
 #                                            arch) is the canonical can't-encode
 #                                            signature → hard fail.
-#   4. SRT/SRTLA port reachable            — TCP connect to IRL_SERVER_HOST:PORT;
-#                                            WARN only, never blocks mark-good.
 #
-# "REACHABLE" = a TCP connection to the SRT port succeeds. SRT/SRTLA itself is
-# UDP, so a healthy receiver normally refuses this connection, and a receiver
-# outage says nothing about the slot. The check is SKIPPED on a fresh OFFLINE
-# device: when IRL_SERVER_HOST is unset (not yet provisioned) OR no non-loopback
-# network interface is up (no link, so no path to any receiver). In EVERY case the
-# local stack checks (service active + binaries load) still gate mark-good, so a
-# can't-encode image is still caught and still rolls back.
+# The receiver TCP probe, mDNS and HTTP(S) are advisory. SRT and SRTLA use
+# UDP, so neither a TCP answer nor a refusal tells us whether streaming works.
 #
 # CONFIG (all overridable from /data/ceralive/update.conf; never hardcoded):
 #   IRL_SERVER_HOST            irl-srt-server host (empty/offline → skip reach)
@@ -38,9 +31,7 @@
 # every boot, including an ordinary reboot of the same slot. /data is shared,
 # so only a marker carrying this kernel boot_id can suppress repeated checks.
 #
-# This is a standalone DEVICE script: it does NOT source the repo lib/common.sh
-# (not present on the device). DUAL-TRACK: an inline twin lives in
-# mkosi.images/runtime/mkosi.postinst.chroot — keep the two in sync.
+# The runtime installer copies this script into the image.
 #
 # NOTE: not `set -e` — the checks are EXPECTED to fail transiently and are retried;
 # each is evaluated explicitly so a failing probe never aborts the retry loop.
@@ -364,25 +355,27 @@ network_is_up() {
 # Step 4: advisory TCP reach to the SRT/SRTLA port (see header).
 check_srt_reach() {
    if [ -z "${IRL_SERVER_HOST:-}" ]; then
-     log "SKIP: IRL_SERVER_HOST unset in ${CONF} — cannot test SRT reach; relying on local stack checks"
+     log "SKIP: IRL_SERVER_HOST unset in ${CONF}; skipping receiver TCP probe"
      return 0
    fi
    if ! network_is_up; then
-     log "SKIP: no non-loopback interface up (offline device) — SRT reach not testable; relying on local stack checks"
+     log "SKIP: no non-loopback interface up; skipping receiver TCP probe"
      return 0
    fi
    local host="${IRL_SERVER_HOST}"
    local port="${IRL_SERVER_SRT_PORT:-9000}"
+   local -a probe
    if command -v nc >/dev/null 2>&1; then
-     if nc -z -w"${SRT_CONNECT_TIMEOUT}" "${host}" "${port}" >/dev/null 2>&1; then
-       log "OK: SRT port reachable (tcp ${host}:${port})"
-       return 0
-     fi
-   elif timeout "${SRT_CONNECT_TIMEOUT}" bash -c "exec 3<>/dev/tcp/${host}/${port}" 2>/dev/null; then
-     log "OK: SRT port reachable (tcp ${host}:${port} via /dev/tcp)"
-     return 0
+     probe=(nc -z -w"${SRT_CONNECT_TIMEOUT}" "${host}" "${port}")
+   else
+     probe=(bash -c 'exec 3<>"/dev/tcp/$1/$2"' _ "${host}" "${port}")
    fi
-   log "WARN: no TCP answer from ${host}:${port} (normal for a UDP-only receiver); does NOT block mark-good"
+   # Bound name resolution as well as the connection attempt.
+   if timeout "${SRT_CONNECT_TIMEOUT}" "${probe[@]}" >/dev/null 2>&1; then
+     log "TCP answer from ${host}:${port}; SRT not tested"
+   else
+     log "WARN: no TCP answer from ${host}:${port} (normal for a UDP-only receiver); does NOT block mark-good"
+   fi
    return 0
 }
 
