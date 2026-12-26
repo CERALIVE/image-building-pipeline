@@ -1320,9 +1320,10 @@ stamp can remain. See the [partition contract](docs/partition-contract.md).
 Boot health confirmation runs on every new kernel boot, including ordinary
 same-slot reboots. The persistent `.slot-marked-good` marker suppresses only
 repeat invocations within the boot whose ID it records. Old markers cannot
-satisfy another slot's healthcheck or let its attempt budget decay. Existing
-service, binary-load and configured reachability checks still gate RAUC mark-good;
-a failed check never refreshes the marker.
+satisfy another slot's healthcheck or let its attempt budget decay. The service
+must be active and both streaming binaries must load before RAUC mark-good.
+The optional receiver TCP probe only warns. SRT uses UDP, so a TCP refusal
+does not show that the slot is unhealthy.
 
 The image-owned healthcheck unit wants and follows `ceralive.service` at boot,
 but is not hard-bound to its lifecycle. A CeraUI `.deb` postinst restarts the

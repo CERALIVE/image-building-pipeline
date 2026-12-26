@@ -513,8 +513,8 @@ run_good_bundle_test() {
   phase_done
   assert_eq "booted into the NEW slot B" "B" "$(board_booted_slot)"
 
-  # 6-7. The ceralive-healthcheck logic confirms real streaming health and
-  # mark-goods the slot (service active + cerastream/srtla load + SRT reach).
+  # 6-7. The app must be active and both streaming binaries must load.
+  # A receiver TCP warning does not prevent confirmation.
   phase "healthcheck self-confirmation (wait ≤${HEALTHCHECK_TIMEOUT}s)"
   local hc_rc=0
   board_run_healthcheck; hc_rc=$?

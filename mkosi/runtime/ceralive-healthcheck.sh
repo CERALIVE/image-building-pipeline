@@ -10,28 +10,16 @@
 # the slot is left UNCONFIRMED and the bootcount adapter rolls it back on the next
 # reboot (see platform/boot/ceralive-rauc-boot-adapter.sh + ceralive-boot-state).
 #
-# HEALTH CHECKS, IN ORDER (ALL must pass within HEALTHCHECK_TIMEOUT):
+# Required local streaming checks, in order:
 #   1. ceralive.service is `active`        — the Bun/CeraUI binary that drives
 #                                            cerastream/srtla is up (primary signal).
 #   2. cerastream binary present + LOADS   — runs under a hard timeout; a dynamic
 #   3. srtla_send binary present + LOADS      loader failure (missing libsrt / wrong
 #                                            arch) is the canonical can't-encode
 #                                            signature → hard fail.
-#   4. SRT/SRTLA port reachable            — TCP connect to IRL_SERVER_HOST:PORT;
-#                                            NON-FATAL on a fresh offline device.
 #
-# "REACHABLE" = a TCP connection to the SRT port succeeds. SRT/SRTLA itself is
-# UDP; this is deliberately NOT a full SRT handshake (inherited wisdom + brief):
-# a successful TCP connect proves the network path + that the cloud edge is
-# listening, which is sufficient to confirm reach. The reach check is SKIPPED
-# (non-fatal) on a fresh OFFLINE device — when IRL_SERVER_HOST is unset (not yet
-# provisioned) OR no non-loopback network interface is up (no link, so no path to
-# any receiver). In BOTH cases the local stack checks (service active + binaries
-# load) still gate mark-good, so a can't-encode image is still caught and still
-# rolls back; a healthy device with no SRT receiver can confirm itself and avoid a
-# first-boot rollback loop (the highest brick risk on a single-slot image). Reach
-# only HARD-FAILS when the device is BOTH provisioned AND online but the configured
-# cloud edge does not answer.
+# The receiver TCP probe, mDNS and HTTP(S) are advisory. SRT and SRTLA use
+# UDP, so neither a TCP answer nor a refusal tells us whether streaming works.
 #
 # CONFIG (all overridable from /data/ceralive/update.conf; never hardcoded):
 #   IRL_SERVER_HOST            irl-srt-server host (empty/offline → skip reach)
@@ -43,9 +31,7 @@
 # every boot, including an ordinary reboot of the same slot. /data is shared,
 # so only a marker carrying this kernel boot_id can suppress repeated checks.
 #
-# This is a standalone DEVICE script: it does NOT source the repo lib/common.sh
-# (not present on the device). DUAL-TRACK: an inline twin lives in
-# mkosi.images/runtime/mkosi.postinst.chroot — keep the two in sync.
+# The runtime installer copies this script into the image.
 #
 # NOTE: not `set -e` — the checks are EXPECTED to fail transiently and are retried;
 # each is evaluated explicitly so a failing probe never aborts the retry loop.
@@ -98,6 +84,7 @@ CERASTREAM_BIN="${CERASTREAM_BIN:-cerastream}"
 SRTLA_SEND_BIN="${SRTLA_SEND_BIN:-srtla_send}"
 # Link-state probe (iproute2); stubbed in the offline proof harness.
 IP_BIN="${IP_BIN:-ip}"
+NC_BIN="${NC_BIN:-nc}"
 # HTTP(S) control-plane probe (task 15): curl hits the CeraUI backend on :80 and
 # the nginx TLS front on :443; stubbed in the offline proof harness.
 CURL_BIN="${CURL_BIN:-curl}"
@@ -366,29 +353,31 @@ network_is_up() {
   "${IP_BIN}" -o link show up 2>/dev/null | grep -v ' lo:' | grep -q 'state UP'
 }
 
-# Step 4 — TCP reach to the SRT/SRTLA port (NOT a full SRT handshake; see header).
+# Step 4: advisory TCP reach to the SRT/SRTLA port (see header).
 check_srt_reach() {
    if [ -z "${IRL_SERVER_HOST:-}" ]; then
-     log "SKIP: IRL_SERVER_HOST unset in ${CONF} — cannot test SRT reach; relying on local stack checks"
+     log "SKIP: IRL_SERVER_HOST unset in ${CONF}; skipping receiver TCP probe"
      return 0
    fi
    if ! network_is_up; then
-     log "SKIP: no non-loopback interface up (offline device) — SRT reach not testable; relying on local stack checks"
+     log "SKIP: no non-loopback interface up; skipping receiver TCP probe"
      return 0
    fi
    local host="${IRL_SERVER_HOST}"
    local port="${IRL_SERVER_SRT_PORT:-9000}"
-   if command -v nc >/dev/null 2>&1; then
-     if nc -z -w"${SRT_CONNECT_TIMEOUT}" "${host}" "${port}" >/dev/null 2>&1; then
-       log "OK: SRT port reachable (tcp ${host}:${port})"
-       return 0
-     fi
-   elif timeout "${SRT_CONNECT_TIMEOUT}" bash -c "exec 3<>/dev/tcp/${host}/${port}" 2>/dev/null; then
-     log "OK: SRT port reachable (tcp ${host}:${port} via /dev/tcp)"
-     return 0
+   local -a probe
+   if command -v "${NC_BIN}" >/dev/null 2>&1; then
+     probe=("${NC_BIN}" -z -w"${SRT_CONNECT_TIMEOUT}" "${host}" "${port}")
+   else
+     probe=(bash -c 'exec 3<>"/dev/tcp/$1/$2"' _ "${host}" "${port}")
    fi
-   fail "SRT port NOT reachable (tcp ${host}:${port}) — cloud edge unreachable"
-   return 1
+   # Bound name resolution as well as the connection attempt.
+   if timeout "${SRT_CONNECT_TIMEOUT}" "${probe[@]}" >/dev/null 2>&1; then
+     log "TCP answer from ${host}:${port}; SRT not tested"
+   else
+     log "WARN: no TCP answer from ${host}:${port} (normal for a UDP-only receiver); does NOT block mark-good"
+   fi
+   return 0
 }
 
 # Step 5 — mDNS self-resolution (non-fatal; warns on failure but does not block mark-good).
@@ -452,7 +441,7 @@ run_checks() {
    check_service_active   || return 1
    check_binary "${CERASTREAM_BIN}" || return 1
    check_binary "${SRTLA_SEND_BIN}" || return 1
-   check_srt_reach        || return 1
+   check_srt_reach
    check_mdns_resolution  || return 1
    check_tls_endpoints    || return 1
    return 0

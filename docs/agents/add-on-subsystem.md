@@ -174,8 +174,8 @@ must abort the build).
 
 **Still carrying the same pattern, deliberately out of scope here and worth a
 follow-up:** `ceralive-healthcheck.sh` (`ip -o link show up | grep -v ' lo:' |
-grep -q 'state UP'` — a false negative reports no link up, which feeds the RAUC
-health verdict), `ceralive-provision.sh` (a false negative spuriously starts the
+grep -q 'state UP'` — a false negative skips only the advisory receiver TCP
+probe), `ceralive-provision.sh` (a false negative spuriously starts the
 setup AP), `ceralive-hdmirx-edid.sh`, and `build-feature-sysext.sh`'s
 `gpg --list-secret-keys | grep -q '^sec'`. Each is a producer that keeps writing
 after the matched line, under `pipefail`, with the failure silently read as "no".

@@ -1642,8 +1642,8 @@ same shipped scripts without hardware):
 2. On reboot, the device boots the new (now-primary) slot with a **bounded
    bootcount budget** (`BOOT_ATTEMPTS`, default 3).
 3. `ceralive-healthcheck.service` runs after boot and decides the slot's fate:
-   - **Healthy** (service active, `cerastream`/`srtla_send` load, SRT
-     reachable) → `rauc mark-good`. The slot's bootcount resets, and the
+   - **Healthy** (local checks pass, even if the receiver TCP probe
+     warns) → `rauc mark-good`. The slot's bootcount resets, and the
      switch to the new slot is now **permanent** — a subsequent reboot does
      **not** revert, even after the confirmation.
    - **Unhealthy** (e.g. a stripped/missing encoder binary, service
@@ -1786,22 +1786,19 @@ boot log:
   still match this boot, the health check skips the streaming probes.
   An earlier confirmation does not tell you whether the restarted services
   are healthy. This image does not use soft reboot.
-- It is deliberately **non-fatal** for cosmetic/secondary probes (e.g. the mDNS
-  probe, or the HTTPS `:443` check on a device whose uplink is briefly down
-  during provisioning) — see this repo's `docs/agents/add-on-subsystem.md` "CeraUI TLS front" section.
-  A UI/TLS hiccup does not roll back a slot whose core streaming stack
-  (`cerastream`/`srtla_send`/`srtla`) is genuinely healthy.
-- It **is** fatal for the streaming-critical checks (service active, encoder
-  binary loadable, SRT reachability when configured) — exactly the checks
-  `rauc-rollback.sh`'s BAD-BUNDLE test case exercises by stripping the
-  `cerastream` binary and asserting the healthcheck refuses to confirm.
+- The receiver probe is **advisory**, like mDNS and HTTP(S). It runs only
+  when `IRL_SERVER_HOST` is set in `/data/ceralive/update.conf` and a
+  non-loopback link is up. It tries TCP on `IRL_SERVER_SRT_PORT` (default
+  `9000`). SRT and SRTLA use UDP. A refusal can be normal, and a TCP answer
+  does not prove the receiver can take a stream.
+- The local streaming checks **must pass**. `ceralive.service` must be active
+  and both `cerastream` and `srtla_send` must load. The bad bundle test in
+  `tests/rauc-rollback.sh` checks that a missing encoder prevents confirmation.
 
 An operator investigating a fleet-wide rollback pattern (many devices falling
 back around the same time) should start at `journalctl -u
 ceralive-healthcheck.service` on an affected device — the exact failing probe
-line tells you whether the bundle itself was bad or whether the failure is
-environmental (e.g. no SRT reachability at that specific site, which the
-healthcheck's own skip-when-unconfigured logic already accounts for).
+line tells you which part of the local stack did not come up.
 
 ### Resolved finding — mark-good is scoped to one kernel boot [EXISTS]
 
@@ -1814,9 +1811,9 @@ the current healthcheck.
 
 The unit now runs on every boot. The script reads the current kernel boot ID and
 accepts a marker only if its `boot-id` matches; a previous boot's marker or an
-old timestamp-only marker is ignored. After the service, binary and configured
-reachability checks succeed and RAUC marks the running slot good, the script
-writes the current boot ID beside the timestamp. An unreadable boot ID fails
+old timestamp-only marker is ignored. After the local checks pass and RAUC
+marks the running slot good, the script writes the current boot ID beside the
+timestamp. A receiver TCP warning does not block this. An unreadable boot ID fails
 closed. This replenishes the attempt budget on healthy same-slot reboots as well
 as after an A/B switch; removal by an installer is compatible but no longer
 needed for correctness. `tests/healthcheck-boot-marker.bats` exercises stale
