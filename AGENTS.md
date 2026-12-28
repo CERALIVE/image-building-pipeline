@@ -21,7 +21,7 @@ Own rootfs assembly, A/B boot contracts, signed RAUC bundles and feature add-ons
 Reference relocation is documentation-only; it does not qualify hardware or authorize releases.
 
 Start with [host requirements](README.md#build-requirements-at-a-glance) before any build.
-Use the [lock and identity guide](README.md#reproducible-builds) to compare artifacts.
+Use the [lock and identity guide](docs/build-checks.md#reproducible-builds) to compare artifacts.
 Run the full CI commands below only on a [provisioned host](docs/host-support.md#privileged-contract-prerequisites) with a native Debian rootfs.
 
 ## STRUCTURE
@@ -53,7 +53,7 @@ Build/boot/release lanes are distinct from the lint/test gate; never claim unrun
 
 ## UPDATE RELEASE BOUNDARY [PARTIAL]
 The pinned CeraUI release selects the unified APT/RAUC orchestrator.
-Read [Update Paths](README.md#update-paths--unified-orchestrator-image-qualification-partial)
+Read [Update Paths](docs/update-paths.md#update-paths--unified-orchestrator-image-qualification-partial)
 for the two-board drill scope, origin protection and verified-other-slot mirror rule;
 [release process](docs/RELEASE-PROCESS.md) owns verity bundles and signed image channels.
 Build caches are reusable state, never candidate, signature or board-proof substitutes.
