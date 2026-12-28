@@ -602,3 +602,39 @@ physical board.
 
 All evidence files go to `test-results/` inside the `image-building-pipeline`
 repo (Rule D — never a `../`-escaping path, never a root-repo path).
+
+## Rock candidate verification boundaries
+
+Rock 5B+ production images use a populated A/B factory layout: both 4096 MiB
+rootfs slots carry the baseline OS, slot A starts primary, and RAUC uses the
+RK3588 custom bootcount backend with explicit `rauc.slot=A|B` kernel arguments.
+Before flashing, use the [preflash gate](DEVICE-BRINGUP.md#3-pre-flash-verification) with `--keyring` (matching public device root) and `--target-size-bytes`. Never substitute a development root for production. The gate
+requires exact GPT geometry, both RK3588 bootloader stages, bounded and SHA-256-valid
+embedded/external FIT payloads, a compiled selector, complete kernel/DTB/initrd sets
+in both slots, and a real compatible signed bundle.
+Images are hand-tested on real hardware before a manual release is cut — there
+is no automated CI job that flashes or tests real hardware. The bench
+flash-and-verify tool (`ci/verify-and-flash-candidate.sh`, run by an operator)
+starts with one Rock 5B+ in Maskrom, carries a SHA-256-pinned loader in the
+candidate artifact, checks loader-mode eMMC capacity, and verifies a full readback
+before reset. A canonical hash approves the Maskrom USB port before loader
+transfer. The initial `rkdeveloptool db` runs under a pinned leader in an owned
+process group with a monotonic 15-second budget and bounded one-second
+TERM-to-KILL cleanup. Returning from `db` is not treated as success: for up to 10
+seconds the tool requires the same VID/PID/`LocationID` to reappear in exact
+`Loader` mode before it can query capacity or identity. A timeout, malformed or
+multiple listing, changed fixture, or unexpected mode fails with no retry and
+before `rfi`, write, readback, or reset. Command timeout and USB re-enumeration
+timeout have separate diagnostics. After flashing and readback, `/` on the booted
+board must resolve to the flashed eMMC. UART observes first boot through a bounded
+one-shot bootstrap that emits a fresh device nonce. Its request is signed by a
+host-local key, bound to that nonce and the baked candidate commit, protected by
+consumed-nonce and non-decreasing epoch records on `/data`, and provisions only a
+restricted, expiring per-run root SSH public key into `/data`; the immutable image
+contains no CI SSH credential or password (only the UART verification public key).
+The runner key is matched to that public key before USB access, and cleanup proves
+the exact key and marker were removed after the physical checks. Planned RAUC
+reboots consume a one-use retention marker; any unarmed later boot revokes
+leftover CI access before sshd starts. Legacy single-slot images require a full
+re-flash because their data partition overlaps the new B-slot extent; they cannot
+be converted by OTA.

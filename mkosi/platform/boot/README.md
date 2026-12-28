@@ -267,7 +267,7 @@ The version-3 guarantee is **fresh flash only**, with no migration from version 
 signed bundle refuses unless the actual boot FAT on the running rootfs disk carries
 both a v3 selector and a readable v3 record. A fresh v3 root refuses pre-v3 OS bundles
 before RAUC writes. `ceralive-boot-script-sync` cannot cross the generation boundary
-in either direction. See [OTA admission](../../../docs/ota-activation.md#rk3588-boot-generation-admission)
+in either direction. See [OTA admission](../../../docs/ota-activation.md#rk3588-boot-generation-admission-partial)
 for refusal reasons and the single-slot limit.
 
 The **initrd load stays optional**: the Armbian vendor package ships only the
@@ -302,7 +302,7 @@ paths legitimately differ. `lib/verify-boot-artifacts.sh` asserts exactly this
 against the emitted rootfs tar and the orchestrator runs it on every arm64 build
 (`[6b/9]`), because the two paths populate `/boot` by different mechanisms and one
 being complete says nothing about the other. See
-[`docs/kernel-build-from-source.md`](../../docs/kernel-build-from-source.md).
+[`docs/kernel-build-from-source.md`](../../../docs/kernel-build-from-source.md).
 
 ## RAUC custom backend interface (`ceralive-rauc-boot-adapter`)
 

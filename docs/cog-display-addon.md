@@ -5,7 +5,7 @@
 gated** on a physical RK3588 (Task 1 spike verdict: NO-GO).
 **Scope:** image-building-pipeline only (chassis/packaging ownership per DC-1).
 **Evidence:** the original bookworm-era transcript is
-[`test-results/task-25-cog-packaging.txt`](../../test-results/task-25-cog-packaging.txt);
+`test-results/task-25-cog-packaging.txt` (historical log outside this checkout);
 the trixie/mainline flip is measured in
 `.omo/evidence/cerastream-glibc-pipewire-network-ui/todo14-cog-closure.txt` and
 `…/todo14-old-pins-negative.txt`.

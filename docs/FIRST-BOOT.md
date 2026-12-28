@@ -23,8 +23,9 @@ changes are not a claim that a new image has completed boot qualification.
 Build the image first (see [`docs/DEVICE-BRINGUP.md`](DEVICE-BRINGUP.md) §2),
 then write it to a microSD card or eMMC. Both release downloads and local builds
 produce `.raw.xz` transport artifacts. Local builds also retain the uncompressed,
-sparse `.raw` under `images/<board>/` for direct `dd` or OTA work.
+sparse `.raw` under `images/<board>/` for direct flashing. OTA uses a signed `.raucb`, not the raw disk.
 
+Flashing overwrites the target. Verify the target and [preflash checks](DEVICE-BRINGUP.md#3-pre-flash-verification) first.
 For a **published** channel release, download the flash image from this checkout
 with `curl`, `openssl`, `python3`, `sha256sum`, and `xz` installed:
 
@@ -383,7 +384,7 @@ an unclean power loss does not activate a staged slot. Package commit blocks
 stream start; starting a stream aborts an in-flight update download.
 
 After boot, the healthcheck alone confirms the running slot. The lagged mirror
-may then restore the other slot; do not manually mark the running slot good.
+may then [restore the other slot](agents/key-facts.md#verified-local-slot-mirror); do not manually mark the running slot good.
 The legacy hawkBit updater stays disabled and masked. See
 [Update Paths](../README.md#update-paths--unified-orchestrator-image-qualification-partial)
 for the drill evidence and limits: multi-uplink failover, a full override-free
@@ -459,3 +460,58 @@ If the cert is missing, run the firstboot service manually:
 systemctl start ceralive-tls-firstboot.service
 systemctl restart nginx.service
 ```
+
+## Flash transport checks
+
+`tools/flash-download.sh` accepts a channel manifest only for the board's
+resolver-derived RAUC compatible; a provided `--keyring` additionally requires
+the `CeraLive OTA Manifest Signer` CN, one of the [exact production or bench issuer DNs](RELEASE-PROCESS.md#publisher-ordering-and-retry-safety),
+Code Signing EKU and no E-mail Protection. Use the trust root for the intended environment.
+Without `--keyring` it is unauthenticated by design: SHA-256 alone is not a
+release-identity check. Invalid pre-existing raw output is removed before a
+`--decompress` attempt, including when that attempt fails.
+
+For a new board with no installed OS, download the sealed `.raw.xz` candidate.
+`ci/verify-and-flash-candidate.sh` verifies its adjacent `.raw.xz.sha256`,
+decompresses it into a private sparse snapshot, verifies that snapshot against
+`raw.sha256`, and hashes the exact sector range read back after flashing. Manual
+`dd` users must verify the compressed sidecar and decompress first; see
+[section 1](#1-flash-the-image).
+
+## Offline-First Boot Readiness
+
+The image treats “no uplink yet” as a normal appliance state, not a failed boot.
+`NetworkManager-wait-online.service` is permanently masked alongside the
+systemd-networkd stack, `systemd-machine-id-commit.service`, standalone
+`dnsmasq.service`, and `chrony-wait.service` — seven masks total. A mask is
+required because both NetworkManager and networkd expose `Also=` resurrection
+paths that first-boot presets can re-enable after an ordinary disable.
+
+First-party units order after `NetworkManager.service`, never
+`network-online.target`. With no publishable LAN address the hostname allocator
+persists a provisional deterministic identity and exits successfully; its timer
+claims the same candidate when a link appears. An unreachable hawkBit enrollment
+endpoint likewise returns success, leaves a mode-0600 pending marker, and retries
+every 30 seconds without putting the system into `degraded`.
+
+The hostname reconcile and Rock USB-C recheck timers filter routine info
+messages. Decisions and failures remain visible. If Avahi keeps registering
+for 300 seconds, reconciliation logs one warning and a notice when the
+deferral ends. If uptime is unavailable before the warning, it logs one
+notice and starts timing when the clock returns.
+
+The x86 QEMU acceptance engine requires `systemctl is-system-running` to equal
+`running`; a synthetic `degraded` transcript must fail. Follow-up unit ordering in
+the sibling repos is recorded, not edited here: cerastream expects
+`After=NetworkManager.service srtla-send.service` and
+`Wants=NetworkManager.service`; CeraUI's add-on reconciler expects
+`After=ceralive.service NetworkManager.service` and
+`Wants=NetworkManager.service`.
+
+Boot speed is governed by a matched-cold-boot budget rather than an estimated
+source-level target. `ci/check-boot-budget.sh` requires at least three samples
+with the artifact, slot, peripherals, and uplink state held constant, reports
+median + range, and blocks an over-budget userspace median. Board thresholds are
+intentionally unset until privileged measurements on both RK3588 boards supply
+their basis. The QEMU transcript timing check is only an auxiliary parser guard,
+not an RK3588 measurement. See [`docs/boot-performance.md`](boot-performance.md).

@@ -34,7 +34,11 @@ dispositions — against a second, later artifact:
 | Lines | 20,016 |
 | Outcome | build completed, exit 0 (`.raw` + `.raw.xz` + signed `.raucb` emitted) |
 
-Every line of that log matching `-iE 'error|warn|fail|denied|permission|cannot|
+**Unreconciled historical survey.** The recorded counts below cannot form a partition:
+142 + 93 = 235 and 204 + 51 = 255, neither 220. The original log is not in this checkout.
+These figures are not fresh measurements or corrections to the 34 signature rows.
+
+The original report said every line of that log matching `-iE 'error|warn|fail|denied|permission|cannot|
 unable'` was classified. 220 matched; 142 were already anchored; of the 93 that
 were not, 51 are substring noise no keyword grep can distinguish from a
 diagnostic (`libgpg-error0`, `liberror-perl`, `net/core/failover.o`,
@@ -225,3 +229,44 @@ ci/check-build-log.sh --census-report \
 - A count may be lowered freely. Raising an `ACCEPTED` count requires the same
   justification as adding a row.
 - Never add a wildcard, a regex, or a prefix match to either table.
+
+## Build-Log Census
+
+A build that exits 0 is not the same as a build that is clean. A real
+`rock-5b-plus --variant edge` build emitted 26 distinct warning/error signatures
+on its way to a successful `.raw` + `.raucb` — among them two mkosi deprecation
+notices, three `GrowFileSystem=` keys systemd-repart silently ignored, an
+`update-alternatives: error`, an initrd that quietly fell back to gzip, and eight
+multi-GB cross-filesystem copies.
+
+[The census](#census-34-signatures) freezes 34 signatures with
+a baseline count, build stage, owner and a disposition — `FIXED` (removed; must
+never reappear), `ACCEPTED` (external or inherent, allowed up to its baseline
+count) or `BLOCKING`. 12 are FIXED, 22 ACCEPTED, 0 BLOCKING.
+
+```bash
+ci/check-build-log-census.py --expect-count 34 docs/build-log-census.md  # schema
+ci/check-build-log.sh --self-test                                        # non-vacuity
+ci/check-build-log.sh <build.log>                                        # the gate
+ci/check-build-log.sh --census-report <build.log>                        # counts only
+```
+
+The lint rejects a `BLOCKING` signature, a `FIXED` regression, a signature in no
+table at all, and an `ACCEPTED` signature that appears more often than its
+baseline. There are no wildcard exceptions: every entry is compared with `==`
+against a normalized line. Both [candidate builds](../.github/workflows/release-candidate-build.yml)
+(called by `release.yml`) and the [scheduled real-build audit](../.github/workflows/real-build-audit.yml)
+enforce the census against production logs. PR build plans use `DRY_RUN=1` and do not execute image layers.
+
+Rows 27-34 are the result of auditing the anchor VOCABULARY rather than the
+dispositions. The [historical sweep](#coverage-sweep-rows-27-34) records the 20,016-line Debian 13 log,
+keyword pattern, substring noise and unreconciled totals. The missing diagnostics included the two builder-image
+builds' own `update-alternatives`/`invoke-rc.d` output behind BuildKit's
+`#<step> <elapsed> ` prefix, its Dockerfile-lint report, and the `runit:` and
+`Running in chroot, …` service-suppression paths that sit beside the
+`invoke-rc.d` denial the census already knew about. All eight are `ACCEPTED`; none
+was a defect.
+
+The keyword sweep is how the gaps were found and is **not** what the lint does.
+The report also recorded 35 anchored lines without those keywords (`Ign:<N> …`, `invoke-rc.d: could not
+determine current runlevel`, `dir not exist`).

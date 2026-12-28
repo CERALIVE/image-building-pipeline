@@ -20,6 +20,10 @@ Build standalone CeraLive device images from board/family manifests, pinned pack
 Own rootfs assembly, A/B boot contracts, signed RAUC bundles and feature add-ons.
 Reference relocation is documentation-only; it does not qualify hardware or authorize releases.
 
+Start with [host requirements](README.md#build-requirements-at-a-glance) before any build.
+Use the [lock and identity guide](README.md#reproducible-builds) to compare artifacts.
+Run the full CI commands below only on a [provisioned host](docs/host-support.md#privileged-contract-prerequisites) with a native Debian rootfs.
+
 ## STRUCTURE
 `lib/` build orchestration and validators; `manifests/` board/family/package contracts.
 `mkosi/` image layers and runtime; `ci/` gates and candidate/release tooling.
@@ -57,36 +61,21 @@ Multi-uplink failover, full override-free candidate boot and amd64 hardware rema
 Keep [physical bench-label verification](docs/DEFERRED.md) item 12 open without evidence.
 
 ## WHERE TO LOOK
-| Code path or task | Contract |
+
+Read the full contract for the task before editing. Use the [index](docs/agents/README.md)
+for scope, ownership, layout and deferred issues, not as a mandatory reading list.
+Update affected authoritative docs in the same PR for any behavior or structure change.
+Review README.md and AGENTS.md; edit only affected claims, routes or instructions.
+
+| Task | Start here |
 |---|---|
-| ARP | `mkosi/customize/postinst.d/networking.sh` |
-| `run-tests`, registry, CI shards and receipts | [Suite ownership](docs/agents/key-facts.md#hosted-test-shards-exists); `tests/ci_shards_test.py` |
-| Hostname reconcile and Rock recheck logging | [Polling services](docs/agents/key-facts.md#polling-services); `tests/runtime-services.bats` |
-| CeraUI build stamps across OTA, APT and rollback | [Migration contract](docs/agents/key-facts.md); `tests/ceraui-build-stamps.test.sh` |
-| Factory-only data expansion and existing OTA media [PARTIAL] | [Partition contract](docs/partition-contract.md#8-change-control), [qualification](docs/factory-storage.md) |
-| Rock 5B+ Type-C attachment budgets, active USB guard and dual restoration | [Rock camera recovery](docs/agents/key-facts.md#rock-camera-recovery) |
-| Before edits: read the contract | [Index](docs/agents/README.md) |
-| Repository scope and legacy context | [Overview (preamble)](docs/agents/overview.md) |
-| Role and ownership | [ROLE IN THE GROUP](docs/agents/role-in-the-group.md) |
-| Directory layout | [STRUCTURE](docs/agents/structure.md) |
-| Subsystem routing and existing runbooks | [WHERE TO LOOK](docs/agents/where-to-look.md) |
-| lib/, manifests/, mkosi/, ci/, tests/: build, runtime, boot loadaddr error, bench labels, safety and release contracts | [KEY FACTS](docs/agents/key-facts.md) |
-| Feature sysext generation, signing and publishing | [ADD-ON SUBSYSTEM [EXISTS]](docs/agents/add-on-subsystem.md) |
-| Reusable kernel boot staging, board-boot.json and root/tar verification [EXISTS] | [Kernel mapping](docs/kernel-build-from-source.md#4-the-dtb-install-mapping) |
-| Family kernel-only builds, fingerprints and shared Bluetooth/UHID closure checks [EXISTS] | [Kernel-only lane](docs/kernel-build-from-source.md#kernel-only-build-lane-exists) |
-| Immutable kernel versions, APT image reuse and signed OS kernel floors [EXISTS] | [Artifact reuse](docs/kernel-build-from-source.md#released-kernel-reuse-exists); [channel publishing](docs/RELEASE-PROCESS.md#signed-channel-publishing-ceraui-os-agent) |
-| Immutable kernel candidates, suite verification and owner-approved single-job KVM runners [PARTIAL: settings/publication manual] | [Kernel release runbook](docs/kernel-release.md) |
-| Isolated offline image/rootfs measurement, host metadata discovery and bounded uncredentialed BSP redirects [PARTIAL: real VM/build qualification pending] | [Image measurement](docs/image-measurement.md); `ci/discover-image-metadata.py`; `tests/image-route.bats`; `tests/capsule-producer.bats` |
-| Fork CI, image-builder admission, owner-only jobs and runner registration [PARTIAL: group/move/probes owner-gated] | [CI security contract](docs/agents/ci-security.md) |
-| Kernel activation, boot identity, durable overlays/quarantine and owner-gated capability [PARTIAL] | [Activation lifecycle](docs/ota-activation.md) |
-| First-boot WiFi [PARTIAL]: systemd setup and join, brand lock, notice and fail-soft mark | [Portal contract](docs/agents/add-on-subsystem.md); [flow and brand refresh](docs/wifi-provisioning.md) |
-| Kiosk display and input stack | [KIOSK STACK](docs/agents/kiosk-stack.md) |
-| Selected audio card re-enumeration [PARTIAL: host tests only] | [Audio contract](docs/agents/key-facts.md); `tests/audio-card-reprobe.test.sh` |
-| Rock USB-C camera recovery [PARTIAL] | [Policy and bench limits](docs/agents/key-facts.md#rock-camera-recovery); `tests/runtime-services.bats` |
-| Hardware-class registry, family exclusions, board add-backs, resolver output and kernel exclusions [EXISTS] | [Hardware policy](docs/hardware-policy.md) |
-| Final-rootfs firmware closure after size gate [EXISTS: artifact gate] | [Closure contract](docs/firmware-closure.md); `tests/firmware-closure-gate.test.sh` |
-| Unsafe build/runtime patterns | [ANTI-PATTERNS](docs/agents/anti-patterns.md) |
-| Known issues, deferred work and hardware acceptance limits | [KNOWN ISSUES / DEFERRED](docs/agents/known-issues-deferred.md) |
+| Build or debug a stage | [Build plan](README.md#quick-start), [subsystem map](docs/agents/where-to-look.md), [unsafe patterns](docs/agents/anti-patterns.md) |
+| Check boot load addresses, bench labels or runtime | [Key facts](docs/agents/key-facts.md), [bench overlay](docs/dev-loop.md#bench-partlabel-overlay-ceralive_bench_labels1--bench-media-only), [hardware limits](docs/hardware-gated-completion.md) |
+| CI and release admission | [Fork and runner rules](docs/agents/ci-security.md), [kernel releases](docs/kernel-release.md), [shards](docs/agents/key-facts.md#hosted-test-shards-exists) |
+| Kernel and firmware | [Mapping and builds](docs/kernel-build-from-source.md), [hardware policy](docs/hardware-policy.md), [closure](docs/firmware-closure.md), [activation](docs/ota-activation.md) |
+| Storage and measurements | [Factory expansion](docs/factory-storage.md), [isolated measurement](docs/image-measurement.md) |
+| Runtime | [Camera recovery](docs/agents/key-facts.md#rock-camera-recovery), [audio](docs/agents/key-facts.md#system-audio), [WiFi](docs/wifi-provisioning.md), [add-ons](docs/agents/add-on-subsystem.md), [kiosk](docs/agents/kiosk-stack.md) |
+| ARP, timers, CeraUI stamps and test files | [Specialist routes](docs/agents/README.md#specialist-routes) |
 
 ## HARD RULES
 - REPOS case and order are sacred: `("srt" "cerastream" "CeraUI" "srtla" "modem-stack")`; repo-local `versions.yaml` governs fetch provenance.
@@ -95,7 +84,7 @@ Keep [physical bench-label verification](docs/DEFERRED.md) item 12 open without 
 - Firmware content, Bluetooth closure, required/forbidden Kconfig and rootfs size gates fail the build; never downgrade them to warnings.
 - Each populated ext4 slot must have >= 512 MiB ACTUAL free space; image size alone is not proof of slot reserve.
 - The healthcheck is the only mark-good caller for the BOOTED slot; never manually confirm an unverified boot.
-- Slot-sync may mark only the OTHER slot good after mirroring a boot-health-confirmed state. Both callers must check mirror loading, execution and verification on both roots; read [the mirror contract](docs/agents/key-facts.md) before editing verification, receipts or ordering.
+- Slot-sync may mark only the OTHER slot good after mirroring a boot-health-confirmed state. Both callers must check mirror loading, execution and verification on both roots; read [the mirror contract](docs/agents/key-facts.md#verified-local-slot-mirror) before editing verification, receipts or ordering.
 - Staging keeps OTHER unlisted. Only activation lists a kernel trial; healthcheck confirms it. Read [staging](docs/kernel-staging.md).
 - Slot-sync clears its stale mounts before refusing a still-mounted target; only pre-copy repair rc 0/1 permits copying, and the final read-only filesystem check remains mandatory before mark-good.
 - Never shadow packaged udev rules with image-owned rules of the same basename; udev resolves ownership by basename.

@@ -320,13 +320,11 @@ That distinction is the point of this section:
 The exception is therefore an **owner-reviewed statement about hardware scope,
 not about firmware completeness**: no currently shipped target uses Marvell
 SD8987 SDIO Bluetooth or MT7927. Both modules are carried for future and
-third-party hardware. The board basis is this repository's own `docs/agents/key-facts.md`
-firmware-prune and wireless sections — the `brcm/`, `rtl_bt/` board paragraph
-under "Firmware is pruned only where an installed-module sweep proves no
-consumer" — together with `manifests/families/rk3588.yaml:98-110`, which names
-the Rock's **RTL8852BE** and the Orange's **AP6275P/Broadcom** radios;
-`docs/kernel-build-from-source.md:268-270` agrees. A fitted Orange **MT7925** is
-separately recorded and is **not** an MT7927 qualification.
+third-party hardware. The [RK3588 family manifest](../manifests/families/rk3588.yaml)
+names the Rock's **RTL8852BE** and Orange's **AP6275P/Broadcom** radios.
+The [reviewed Bluetooth roots](../manifests/rk3588-bluetooth-firmware-roots.txt)
+record both missing objects and distinguish the [fitted Orange MT7925](agents/key-facts.md#fitted-orange-mt7925)
+from MT7927. The fitted card is **not** MT7927 qualification.
 
 The consequence, stated plainly: an operator who attaches an SD8987 or an MT7927
 Bluetooth adapter to a current board gets a driver and no firmware. That is a

@@ -195,10 +195,12 @@ names and target suite match the tested closure.
 ## 6. DEVICE-BRINGUP.md Hardware-Evidence Placeholders
 
 **Status:** Deferred (hardware-gated)
-**Location:** the four “Pending hardware run” notes in
-[`docs/DEVICE-BRINGUP.md`](DEVICE-BRINGUP.md):
-`docs/DEVICE-BRINGUP.md:505`, `docs/DEVICE-BRINGUP.md:670`,
-`docs/DEVICE-BRINGUP.md:806`, `docs/DEVICE-BRINGUP.md:1083`.
+**Location:** four pending hardware receipts in the bring-up guide:
+
+- Rock Maskrom entry: [docs/DEVICE-BRINGUP.md:519](DEVICE-BRINGUP.md#maskrom-entry-evidence)
+- First boot: [docs/DEVICE-BRINGUP.md:686](DEVICE-BRINGUP.md#first-boot-evidence)
+- Frontend sync: [docs/DEVICE-BRINGUP.md:822](DEVICE-BRINGUP.md#frontend-sync-evidence)
+- First-boot network troubleshooting: [docs/DEVICE-BRINGUP.md:1100](DEVICE-BRINGUP.md#first-boot-network-evidence)
 
 **What it is:** Four **Pending hardware run** placeholders in the public device
 bring-up guide await evidence from physical board runs. Each is a literal
@@ -309,7 +311,7 @@ gateway terminating both RTMP and SRT); consumed on the CeraUI side by
 `apps/backend/src/modules/network/network-ingest.ts`,
 `apps/backend/src/modules/streaming/gateway-availability.ts`, and
 `apps/frontend/src/lib/components/custom/NetworkIngestSection.svelte`
-(`ceralive/CeraUI` repo — see `CeraUI/AGENTS.md` → NETWORK-INGEST GATEWAY).
+(see the [CeraUI network-ingest contract](https://github.com/CERALIVE/CeraUI/blob/main/docs/agents/network-ingest-gateway-lan-rtmp-srt.md#network-ingest-gateway-lan-rtmpsrt-exists)).
 
 **DEPLOY-ORDER CONSTRAINT (Todo 14 B2 — MediaMTX terminates SRT).** This image no
 longer ships `ceralive-srt-gateway.service`; MediaMTX's built-in SRT server serves
@@ -707,12 +709,12 @@ posture table from the released workflow evidence.
 | `docs/DEVICE-BRINGUP.md` | Public bring-up guide with hardware-evidence TODOs (item 6) |
 | `manifests/boards/orange-pi-5-plus.yaml` | OPi 5+ board manifest; Ethernet ID_PATHs read off hardware (item 1, resolved) |
 | `lib/orchestrate.sh` | x86 disk assembly — RESOLVED Task 12 (item 3); efi/grub → `assemble-disk-x86.sh` |
-| `docs/kernel-build-from-source.md` | Opt-in kernel-from-source variants: pins, backend, integration semantics, and items 9 / 9b's gaps |
+| `docs/kernel-build-from-source.md` | Default edge and optional test kernel: pins, backend, integration semantics, and items 9 / 9b's gaps |
 | `docs/notes/sharing-kernel-capability.md` | Measured vendor-kernel symbol closure for sharing, the retired out-of-tree `cls_fw` remediation, and §7 on the production-track flip (item 10) |
 | `docs/notes/sharing-qdisc-matrix.md` | qdisc/netfilter availability per kernel track, including the runtime cake→HTB fallback (item 11) |
 | `docs/deb-producer-suite-parity.md` | Release-path suite and GLIBC posture for the six first-party `.deb` producers (item 13) |
 | `docs/agents/known-issues-deferred.md §KNOWN ISSUES / DEFERRED` | Prose summary of items 1, 2, and 4 |
-| CeraUI `AGENTS.md §NETWORK-INGEST GATEWAY` | Cross-repo consumer: backend probe surface, streaming-start gate, and the LiveView Network Ingest card that item 8's checklist exercises |
+| [CeraUI network-ingest contract](https://github.com/CERALIVE/CeraUI/blob/main/docs/agents/network-ingest-gateway-lan-rtmp-srt.md#network-ingest-gateway-lan-rtmpsrt-exists) | Cross-repo consumer: backend probe surface, streaming-start gate, and the LiveView Network Ingest card that item 8's checklist exercises |
 
 ## Cross-Repo Note
 
@@ -720,6 +722,6 @@ Item 8 (network-ingest on-device relay verification) spans two repositories: the
 gateway unit is baked here (`mkosi/runtime/rtmp-gateway/`, Todo 14 — one MediaMTX
 process for both RTMP and SRT); the runtime verification surface (LAN status probe,
 stream-start gate, LiveView card) lives
-in `ceralive/CeraUI` (Todos 16–19, see `CeraUI/AGENTS.md` → NETWORK-INGEST
-GATEWAY). The on-device checklist in item 8 exercises BOTH halves end-to-end —
+in CeraUI (see the [CeraUI network-ingest contract](https://github.com/CERALIVE/CeraUI/blob/main/docs/agents/network-ingest-gateway-lan-rtmp-srt.md#network-ingest-gateway-lan-rtmpsrt-exists)).
+The on-device checklist in item 8 exercises BOTH halves end-to-end:
 it is not resolvable by changes in either repo alone.

@@ -1124,6 +1124,9 @@ measurement.
 
 ## 15. System-mode PipeWire replaces BlueALSA — measured, +20.4 MiB net (todo 28)
 
+The heading preserves the historical task label. The measured net in the table below is **+21,405 KiB (about 20.9 MiB)**.
+Do not use the label as a second measurement or as an estimate for a new image.
+
 ### What changed
 
 `manifests/packages/shared.list` gains the five-package PipeWire audio stack and
@@ -1166,7 +1169,7 @@ dependency contributes zero rather than being double-counted.
 | **removed** (2 packages) | −2 | **−887 KiB** |
 | **net** | **+16** | **+21,405 KiB = 21,918,720 B ≈ 20.9 MiB** |
 
-Against the **1.5 GB absolute gate** that lands the two RK3588 boards at roughly
+Against the **historical 1.5 GB absolute gate** that placed the two RK3588 boards at roughly
 1,434,178,560 B (`rock-5b-plus`) and 1,440,711,680 B (`orange-pi-5-plus`), i.e.
 ~66 MB of headroom remaining. It is also inside the **+50 MB relative regression
 gate** (§4) on its own, though it is the largest single addition since the Wave-3
@@ -1228,3 +1231,30 @@ system-mode PipeWire, retired BlueALSA: +20.9 MiB"). As in §10, §11 and §14,
 here — they record a real `du --apparent-size -sb` of a wet production build, and
 the figure above is a resolved-index measurement, which is a stronger basis than
 §7/§14's paper estimates but still not an emitted rootfs.
+
+### Historical slim-package measurements (retired RK3588 1.5 GB placeholder)
+
+Both RK3588 boards were under the old ceiling: `rock-5b-plus` 1,412,259,840 B and
+`orange-pi-5-plus` 1,418,792,960 B. The largest single lever is the Mesa
+software-GL prune — `libgl1-mesa-dri` drags Mesa's Gallium megadriver, LLVM's JIT
+and the Z3 solver into the image for a rasterizer no base-image component ever
+asks for. On the vendor track the Mali blob additionally wins the EGL/GLES/GBM
+lookup, so none of it is even reachable; on the mainline `edge` track the blob is
+gone and Mesa *is* reachable, but the conclusion is unchanged because nothing in
+the base image instantiates a GL element on either track. The metapackage stays
+installed (removing it would cascade into the GStreamer plugins cerastream needs);
+only its 185.3 MB of payload is stripped.
+
+The one component that does want GL — the optional, inert-by-default Cog kiosk
+add-on — therefore carries its own copy of exactly those four pruned globs inside
+its own `.raw`, so the base image is byte-unchanged and the size gate is
+untouched. Under the retired 1.5 GB RK3588 policy, un-pruning on the mainline
+path was measured and rejected: +185 MB would have put that historical `edge`
+image near 1.62 GB. The current RK3588 ceiling is 3.5 GB.
+
+Those prune globs are **version-wildcarded on purpose**. The trixie migration
+found that the previous version-pinned ones matched almost nothing — Debian moved
+to LLVM 19 (`libLLVM.so.19.1`) and Mesa 25 moved the Gallium megadriver into a
+separate `mesa-libgallium` package — and a prune that matches nothing does not
+fail, it just silently ships ~158 MB and blows the size gate. See
+[`docs/trixie-package-resolution.md`](trixie-package-resolution.md).

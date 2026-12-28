@@ -2,8 +2,10 @@
 
 > ## ⚠️ NOT YET VALIDATED ON HARDWARE — runbook only, zero validation claims made by this document.
 >
+> **Build blocked:** authenticated non-Armbian BSP fetch is not implemented. A real x86 build fails
+> before disk assembly. The later artifact, flash and validation steps are conditional, not runnable from a new build.
 > No command below has been run against a physical x86 mini-PC (Intel N100/N200 or
-> equivalent). Every step is a **stepwise-complete procedure** for the person or agent
+> equivalent). These are proposed steps for the person or agent
 > who first gets an x86-minipc board in hand — it is not evidence of a passing run.
 > Do not check a box, and do not edit this document to say "validated", "passed", or
 > "confirmed", until the step has actually been executed on real silicon with
@@ -17,14 +19,14 @@ and similar off-the-shelf UEFI mini-PCs) bring-up and validation path, end to en
 device discovery/reachability preflight → image build → flash → first boot →
 `cerastream` encoder validation (`hw-smoke.sh n100`) → x86 `.raucb` OTA install and
 rollback via RAUC's native GRUB backend. It is the x86 twin of
-[`../../docs/DEVICE-BRINGUP.md`](../../docs/DEVICE-BRINGUP.md) (the RK3588/Rock 5B+ /
+[`DEVICE-BRINGUP.md`](DEVICE-BRINGUP.md) (the RK3588/Rock 5B+ /
 Orange Pi 5+ guide) and of [`hardware-gated-completion.md`](hardware-gated-completion.md)
 Item 4 (the RK3588 A/B OTA hardware-validation runbook), adapted step-for-step for the
 x86 UEFI/GRUB boot chain instead of RK3588's vendor U-Boot.
 
 **Out of scope (deliberately not touched here):** the UVC H.265 camera capture gate
-(`cerastream/docs/notes/hardware-validation.md` §3.4) is a separate, already-resolved
-todo item — this runbook does not re-open it and makes no claim about it either way.
+([cerastream checklist](https://github.com/CERALIVE/cerastream/blob/main/docs/notes/hardware-validation.md#34-uvc-h265-capture-path-rk3588-now-x86n100-when-in-hand-jetson-deferred--not-currently-planned--required-but-unrun)) is a separate capture checklist.
+An encoder result does not establish UVC capture qualification.
 This document is *encoder* validation for the `n100` HAL profile only (§3.3).
 
 ---
@@ -51,7 +53,7 @@ This document is *encoder* validation for the `n100` HAL profile only (§3.3).
 ### Host OS (build host)
 
 Debian 12 (Bookworm) or Ubuntu 24.04 LTS recommended — same host requirement as the
-RK3588 path in [`../../docs/DEVICE-BRINGUP.md` §1](../../docs/DEVICE-BRINGUP.md#1-prerequisites).
+RK3588 path in [`DEVICE-BRINGUP.md` §1](DEVICE-BRINGUP.md#1-prerequisites).
 
 ### Required packages
 
@@ -88,13 +90,13 @@ UEFI firmware in SPI flash), but the build host does, to run `tests/qemu-x86.sh`
 before committing to a physical flash.
 
 **mkosi version requirement:** mkosi 26 or later, exactly as for the RK3588 path —
-see [`../../docs/DEVICE-BRINGUP.md` §1](../../docs/DEVICE-BRINGUP.md#1-prerequisites).
+see [`DEVICE-BRINGUP.md` §1](DEVICE-BRINGUP.md#1-prerequisites).
 
 ### APT feed
 
 Same as RK3588: CeraLive packages are distributed via the public Debian APT feed at
 `apt.ceralive.tv`. No authentication token is required. See
-[`../../docs/DEVICE-BRINGUP.md` §1](../../docs/DEVICE-BRINGUP.md#1-prerequisites)
+[`DEVICE-BRINGUP.md` §1](DEVICE-BRINGUP.md#1-prerequisites)
 ("APT feed").
 
 ### Clone the repository
@@ -169,15 +171,12 @@ cat /dev/ttyUSB0 | tee "test-results/x86-boot-log-$(date +%Y%m%d).txt" &
 
 ## 3. Building the x86-minipc image
 
-```bash
-# From the image-building-pipeline/ repo root:
-./build x86-minipc
-```
+Use a dedicated checkout and [plan prerequisites](../README.md#build-requirements-at-a-glance). A single-board preview replaces `mkosi/.staging/x86-minipc`.
 
 The build entry point is the same orchestrator as RK3588
 (`build` → `lib/orchestrate.sh`), routed by `family: x86_64` /
 `rauc_bootloader_adapter: efi` in `manifests/boards/x86-minipc.yaml` to the x86
-disk assembler (`lib/assemble-disk-x86.sh`) instead of the RK3588 one. See
+disk assembler (`lib/assemble-disk-x86.sh`) if fetch succeeds. That stage is currently unreachable in a real build. See
 `docs/agents/key-facts.md` "x86 disk assembly — full A/B GRUB (Task 12)" for the exact Stage-4
 branch.
 
@@ -187,11 +186,10 @@ branch.
 DRY_RUN=1 ./build x86-minipc
 ```
 
-**Multi-board build** (x86-minipc alongside an RK3588 board, if both are in scope
-for a release candidate):
+**Selection preview only.** No per-board plans run. A real mixed selection fails the aggregate.
 
 ```bash
-./build --only rock-5b-plus,x86-minipc
+DRY_RUN=1 ./build --only rock-5b-plus,x86-minipc
 ```
 
 ### Artifacts
@@ -205,7 +203,7 @@ images/x86-minipc/
 
 Unlike RK3588 (which has a 16 MB raw idbloader/U-Boot/ATF gap before p1), the x86
 `.raw` has **no leading gap** — p1 is the EFI System Partition directly. See
-[`../../docs/partition-contract.md` §9](../../docs/partition-contract.md) ("x86-ab
+[`partition-contract.md` §9](partition-contract.md) ("x86-ab
 ADDENDUM") for the full partition table.
 
 ---
@@ -236,7 +234,7 @@ rauc info \
 ```
 
 Expected: parses cleanly and reports `Compatible: 'ceralive-x86-minipc'`. This is the
-same dev-keyring check as [`../../docs/DEVICE-BRINGUP.md` §8](../../docs/DEVICE-BRINGUP.md#8-signing-bundles);
+same dev-keyring check as [`DEVICE-BRINGUP.md` §8](DEVICE-BRINGUP.md#8-signing-bundles);
 production builds sign with `CERALIVE_RAUC_PKI_DIR` instead.
 
 ### 4.2 Checksum verification
@@ -288,7 +286,7 @@ p3  rootfs_b     4096 MB ext4          rootfs slot B (rollback baseline)
 p4  data         remainder ext4        persistent mutable state
 ```
 
-Full contract: [`../../docs/partition-contract.md` §9](../../docs/partition-contract.md).
+Full contract: [`partition-contract.md` §9](partition-contract.md).
 
 ### Option A: dd to the internal NVMe/SSD (direct)
 
@@ -388,9 +386,9 @@ only the backend implementing slot-switch (`bootloader=grub` here vs
 
 ## 7. Post-boot reachability + service checks
 
-Mirrors [`../../docs/DEVICE-BRINGUP.md` §5](../../docs/DEVICE-BRINGUP.md#5-first-boot)
+Mirrors [`DEVICE-BRINGUP.md` §5](DEVICE-BRINGUP.md#5-first-boot)
 "Verify the services are running" and the WiFi-provisioning-portal flow in
-[`../../docs/FIRST-BOOT.md`](../../docs/FIRST-BOOT.md) — both are bootloader-agnostic
+[`FIRST-BOOT.md`](FIRST-BOOT.md) — both are bootloader-agnostic
 and apply unchanged to x86-minipc.
 
 ```bash
@@ -415,9 +413,9 @@ curl -fsSk "https://ceralive.local/status" || echo "port 443 NOT reachable"
 This is the **authoritative** per-platform encoder validation step. This runbook
 does not re-derive its checklist or the HAL property-mapping detail — the canonical
 checklist lives in the sibling `cerastream` repo at
-`cerastream/docs/notes/hardware-validation.md` §3.3
+[cerastream checklist](https://github.com/CERALIVE/cerastream/blob/main/docs/notes/hardware-validation.md#33-n100--intel-qsv-or-va-api-nv12-kilobitssecond--required)
 ("N100 / Intel (`qsv*` or VA-API, NV12, kilobits/second) — REQUIRED"). This is a
-plain path reference, not a relative hyperlink — `cerastream` is a separate git
+canonical repository link because `cerastream` is a separate git
 checkout (Rule D: no path reference above this repo's root). Read it before
 running this step; it documents the exact HAL claims (`qsvh265enc`/`qsvh264enc`
 properties, the kbps vs bps distinction, and the VA-API fallback path if the board
@@ -438,7 +436,7 @@ bash /path/to/cerastream/crates/cerastream-transport/tests/check-gst-plugins.sh
 bash tests/hw-smoke.sh n100
 ```
 
-Per the header contract in `cerastream/docs/notes/hardware-validation.md` §3: this
+Per the header contract in [cerastream checklist](https://github.com/CERALIVE/cerastream/blob/main/docs/notes/hardware-validation.md#3-hardware-gated-checklists-run-on-the-real-board): this
 auto-detects the `qsvh265enc`/`qsvh264enc` (or `vah26xenc`) element, runs Phase A
 (property mapping) and Phase B (real encode), and either PASSes (exit 0), or prints
 the exact commands and exits 77 if the encoder element is missing (report-only,
@@ -464,7 +462,7 @@ hardware-validation.md §3.3 directly)
 - [ ] H.264 path (`tests/hw-smoke.sh n100 --codec h264`) also PASS.
 - [ ] If a property mapping in `profiles.rs::N100` proves wrong on hardware, that is
       fixed in the `cerastream` repo (its HAL + golden fixtures), not here.
-- [ ] `cerastream/docs/notes/hardware-validation.md` §1 results matrix and the
+- [ ] [cerastream results matrix](https://github.com/CERALIVE/cerastream/blob/main/docs/notes/hardware-validation.md#1-results-matrix) and the
       `n100` row are updated **in the `cerastream` repo** once this passes — this
       runbook does not duplicate or own that matrix.
 
@@ -480,7 +478,7 @@ evidence" — the sign-off itself is recorded in `cerastream`, not here.
 
 ## 9. x86 `.raucb` OTA install + rollback (RAUC native GRUB backend)
 
-Mirrors [`hardware-gated-completion.md` Item 4](hardware-gated-completion.md#item-4--rock-5b-a-b-hardware-validation)
+Mirrors [`hardware-gated-completion.md` Item 4](hardware-gated-completion.md#item-4--rock-5b-ab-hardware-validation-per-candidate)
 (the RK3588 A/B OTA hardware-validation runbook), adapted for the x86 GRUB boot
 adapter. The RAUC **CLI** commands below are byte-identical to the RK3588 version —
 only the underlying bootloader backend (`bootloader=grub` here vs
@@ -593,7 +591,7 @@ ssh ceralive@ceralive.local 'grub-editenv /boot/efi/EFI/BOOT/grubenv list'
 ### Acceptance
 
 `rauc status` shows a successful slot-switch and rollback on the physical board,
-mirroring [`hardware-gated-completion.md` Item 4's Acceptance criterion](hardware-gated-completion.md#item-4--rock-5b-a-b-hardware-validation).
+mirroring [`hardware-gated-completion.md` Item 4's Acceptance criterion](hardware-gated-completion.md#item-4--rock-5b-ab-hardware-validation-per-candidate).
 No brick-loop observed across at least two full A/B cycles.
 
 ### Unblock condition
@@ -636,7 +634,7 @@ rauc info -C keyring:check-purpose=codesign --keyring=.dev-keys/dev-root-ca.pem 
 ```
 
 Both should read `ceralive-x86-minipc`. See
-[`../../docs/DEVICE-BRINGUP.md` §9](../../docs/DEVICE-BRINGUP.md#9-troubleshooting)
+[`DEVICE-BRINGUP.md` §9](DEVICE-BRINGUP.md#9-troubleshooting)
 ("`rauc info` fails with unsuitable certificate purpose") for the same
 `-C keyring:check-purpose=codesign` flag requirement — identical on x86.
 
@@ -656,7 +654,7 @@ board's Intel Gen12 graphics are genuinely present (`lspci | grep -i vga`).
 ### First boot: board does not appear on the network
 
 Same triage as RK3588 — see
-[`../../docs/DEVICE-BRINGUP.md` §9](../../docs/DEVICE-BRINGUP.md#9-troubleshooting)
+[`DEVICE-BRINGUP.md` §9](DEVICE-BRINGUP.md#9-troubleshooting)
 ("First boot: board does not appear on the network"). Look for the
 `CeraLive-Setup-<short-id>` WiFi provisioning hotspot; the portal logic is
 bootloader-agnostic and applies unchanged to x86.
@@ -684,17 +682,17 @@ All evidence files inside this repo go to `test-results/` (Rule D — never a
 
 | Document | Scope |
 |----------|-------|
-| [`../../docs/DEVICE-BRINGUP.md`](../../docs/DEVICE-BRINGUP.md) | RK3588 (Rock 5B+ / Orange Pi 5+) bring-up guide — this document's structural twin |
+| [`DEVICE-BRINGUP.md`](DEVICE-BRINGUP.md) | RK3588 (Rock 5B+ / Orange Pi 5+) bring-up guide — this document's structural twin |
 | [`hardware-gated-completion.md`](hardware-gated-completion.md) | RK3588 hardware-gated completion checklist — Item 4 is this document's OTA-section twin |
-| [`../../docs/partition-contract.md`](../../docs/partition-contract.md) | Frozen GPT layout; §9 is the x86-ab addendum |
-| [`../../docs/FIRST-BOOT.md`](../../docs/FIRST-BOOT.md) | Operator-facing first-boot guide (WiFi portal, first login) — bootloader-agnostic |
+| [`partition-contract.md`](partition-contract.md) | Frozen GPT layout; §9 is the x86-ab addendum |
+| [`FIRST-BOOT.md`](FIRST-BOOT.md) | Operator-facing first-boot guide (WiFi portal, first login) — bootloader-agnostic |
 | [`mkosi/platform/x86/README.md`](../mkosi/platform/x86/README.md) | x86 encode strategy (D1) + full A/B GRUB bootloader design |
 | [`manifests/boards/x86-minipc.yaml`](../manifests/boards/x86-minipc.yaml) | x86-minipc board manifest |
 | [`manifests/families/x86_64.yaml`](../manifests/families/x86_64.yaml) | x86_64 family manifest (encode packages, bootloader adapter, partition template) |
 | [`tests/x86-raucb-bundle.bats`](../tests/x86-raucb-bundle.bats) | Offline signed-bundle acceptance gate for the x86 OTA path |
 | [`tests/qemu-x86.sh`](../tests/qemu-x86.sh) | Headless qemu boot smoke (offline proxy for "does it boot") |
 | [`docs/DEFERRED.md`](DEFERRED.md) | Deferred-item index (RK3588-focused; x86 items tracked inline where applicable) |
-| `cerastream/docs/notes/hardware-validation.md` (sibling repo, path reference only — not a hyperlink, Rule D) | §3.3 (N100/Intel) is the authoritative encoder-validation checklist this runbook's §8 defers to |
+| [cerastream checklist](https://github.com/CERALIVE/cerastream/blob/main/docs/notes/hardware-validation.md#33-n100--intel-qsv-or-va-api-nv12-kilobitssecond--required) | §3.3 (N100/Intel) is the authoritative encoder-validation checklist this runbook's §8 defers to |
 
 The `n100` encoder validation (§8) is owned and tracked in `cerastream`, exactly as
 `hardware-gated-completion.md` defers RK3588's encoder validation to the same

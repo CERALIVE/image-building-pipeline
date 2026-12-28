@@ -1382,3 +1382,222 @@ no second place to keep in sync.
 | `tests/kernel-build-resilience.bats` | fetch retry, never-retried pin mismatch, build-job preflight (§3b) |
 | `tests/variant-contract.bats` §26 | 36 tests, incl. the byte-identity proof and its teeth |
 | `tests/manifests/fixtures/production-baseline/` | the golden resolver output for the PRODUCTION resolve |
+
+## Family outputs and reuse limits
+
+The kernel-only build lane is [EXISTS]:
+`./build rk3588 --kernel-only` (or either board name) builds one family artifact,
+then extracts and gates it separately for every board in that family. It emits
+the `.deb`, `resolved.config`, `built-modules.txt`, `kernel-artifact.json` and
+`SHA256SUMS` under `mkosi/build/kernel-only/rk3588/` only after all boot and
+pinned-firmware checks pass. Firmware uses exactly the image's Bluetooth/UHID
+closure and its two reviewed hardware gaps; other modules' firmware is not
+gated in this kernel-only lane. Full image builds additionally enforce
+[final-rootfs firmware closure](firmware-closure.md) after the size gate.
+`DRY_RUN=1` prints only resolution and kernel work;
+`--release` rejects debug variants. This does not publish or qualify hardware.
+See [kernel build details](kernel-build-from-source.md#kernel-only-build-lane-exists).
+
+Released kernel reuse is [EXISTS]. When the pinned version is published, image
+builds select it from the authenticated `apt.ceralive.tv` index, verify its bytes
+against immutable release metadata and restore its config/module inventory
+without compiling. `--release` image builds and production candidates refuse
+`kernel_not_on_apt`; local builds may compile only an unpublished version above
+all released kernels.
+The production source pin is `7.2.0-ceralive10`. Kernel-patches PR #35 fixes
+Rock 5B+ USB-C camera attachment in both plug orientations and handles queued
+FUSB302 Power Delivery messages on both boards. Revision 9 was last published
+to stable APT. Revision 10 still needs a build, a two-board drill and publication.
+See [identity and version gates](kernel-build-from-source.md#released-kernel-reuse-exists).
+The non-fingerprinted `lib/kernel/released.sh` entrypoint owns release admission
+and reuse; the fingerprinted producer and its inputs stay byte-identical to the
+verified stack except for the revision-5 reject fragment and required list.
+A digest and exclusion regression protects that boundary.
+
+## Local and remote artifact checks
+
+A source-kernel dry run exits after emitting the fetch and kernel plans; it does
+not send the intentionally empty staging tree through package or BSP validation.
+A real source-kernel build retains `resolved.config` (the exact post-
+`olddefconfig` configuration) and `built-modules.txt` (the sorted `.ko`
+inventory) beside the kernel `.deb` under
+`mkosi/.staging/<board>/kernel-build/`.
+With `CERALIVE_KERNEL_ARTIFACT_CACHE=auto` (the default), a successful build also
+stores these three files with per-file SHA-256 in
+`mkosi/cache/kernel-artifacts/<input-key>/`. A subsequent exact-input build
+reuses them only after validating the checksums, Debian identity/board DTB and
+resolved Kconfig survival plus required/forbidden symbols. A corrupt entry is
+discarded and rebuilt. `CERALIVE_KERNEL_ARTIFACT_CACHE=0` disables both lookup
+and storage; any other value is refused. The input key includes source/patch/config
+pins, ordered fragment bytes, variant, output identity and timestamp, the actual
+builder image ID and build/verifier code bytes. It does not use mtimes. This is a
+local build cache, not an image or board qualification receipt.
+
+With `CERALIVE_REMOTE_CACHE=auto` (default), a local kernel miss can fetch
+`https://build-cache.ceralive.tv/kernel/<input-key>/` before compiling. The four
+files must pass `manifest.json` digests, Debian identity/board DTB checks and
+resolved Kconfig survival plus required/forbidden closure before local reuse.
+A bad or unavailable remote entry falls back to the source build. The separate
+real-CI-runner cache-hit timing proof remains open.
+
+## Kernel Build From Source (the production path)
+
+The island `v2026.9.4` RGA ownership pin **passed artifact-bound Rock 5B+
+qualification on 2026-09-15**, including restoration to production B. This is
+sufficient for this memory-routing pin, not a fleet-release or post-rebase
+image-qualification claim. Changes require independent exact-head review before
+merge; there is no separate owner-authorization merge gate. The fail-closed reset behavior retains
+memory and power until reboot and refuses unload; fault-injected recovery was
+not exercised. Release coordinates, rollback pin and qualification scope are in
+[`kernel-build-from-source.md`](kernel-build-from-source.md#rga-ownership-candidate--island-v202694).
+
+**RK3588 kernels come from pinned source.** The old prebuilt Armbian kernel path is retired.
+Image builds reuse authenticated APT releases. Production and `--release` image builds refuse a miss;
+they never compile a replacement. The x86 Debian kernel is separate. RK3588 declares two variants:
+
+```bash
+./build rock-5b-plus                            # the PRODUCTION default (= edge)
+./build rock-5b-plus --variant edge             # the same thing, named explicitly
+./build rock-5b-plus --variant edge-test        # debug sibling; NEVER released
+```
+
+`rk3588` declares `default_variant: edge`, so the mainline source-built kernel is
+what a variant-less build produces. That key is a POINTER, not a copy of the
+pins: copying the `edge` block to the family top level would force `edge-test`
+(which `extends: edge`) to restate its parent's pins — the exact byte-for-byte
+drift `extends` exists to prevent.
+
+| Variant | Kernel | Patch series | Built package |
+|---|---|---|---|
+| `edge` | mainline `v7.2` | `CERALIVE/rk3588-kernel-patches` | `linux-image-7.2.0-ceralive-rk3588` |
+| `edge-test` | `extends: edge` — same source, plus KASAN/lockdep and fault injection | (inherited) | `linux-image-7.2.0-ceralive-rk3588-test` |
+
+**The Armbian vendor 6.1 BSP track is RETIRED** — both the prebuilt overlay and
+the source-built one that rebuilt it with the HDMI-RX audio-capture series. Their
+overlays, pins, bootloader rows, fixtures and tests were all removed and are
+preserved at the annotated tag `vendor-kernel-final`
+(`git show vendor-kernel-final:<path>`). Two mechanisms that track forced into
+`build-kernel.sh` deliberately SURVIVE it, because they are the general answer to
+a general problem and the next BSP track will need them: a commit-only source
+checkout (for a branch that publishes no tags) and config-FILE mode (start from a
+complete published `.config` instead of a defconfig). Both stay schema-gated and
+tested. See
+[checkout](#2b-two-source-checkout-shapes) and [configuration](#2c-two-config-modes).
+
+Every input is exact-pinned — the kernel commit, the patch-series commit (an
+immutable SHA, never a branch), the kernel config's source revision, and the
+builder container digest — and each pin is verified after checkout, so a moved
+tag or a moved branch fails the build instead of silently building different
+source. A source whose branch publishes no tags at all is fetched by exact commit
+rather than given a fabricated tag. The backend is plain
+kernel `make bindeb-pkg`; the Armbian build framework is consulted for the
+branch→version mapping and for the plain `.config` file it publishes, and is
+never invoked as the build system.
+
+Each of the three network fetches has three total attempts by default under a
+`timeout(1)`, and every attempt runs in a private directory destroyed *before*
+it starts — a tree half-written by a killed clone would otherwise make each
+retry fail deterministically, so one blip would present as a total outage. A
+**pin mismatch is never retried**: it is checked after the retry loop and fails
+on the spot, because a moved tag or a squash-merge-orphaned SHA is permanent and
+re-fetching it three times only misreports it as a network fault. Nothing is
+published at the path the build reads until it has verified.
+
+`make -j` is derived as `min(cpus, memory budget / 2 GiB)` rather than plain
+`nproc`, because a kernel compile job peaks around 1-2 GiB and a core-rich,
+memory-thin builder gets OOM-killed deep inside `bindeb-pkg` after every pin has
+already passed. Both inputs are **cgroup-aware** (see [build parallelism](image-reference.md#build-parallelism--cgroup-aware-and-configurable)),
+so a containerized build plans against the CPUs and memory it actually has.
+`CERALIVE_KERNEL_BUILD_JOBS` still overrides it, but is clamped to the
+memory-derived ceiling unless `CERALIVE_KERNEL_BUILD_JOBS_FORCE=1` says otherwise.
+
+Selecting the variant suppresses the Armbian fetch of kernel/DTB packages
+(U-Boot and firmware stay prebuilt-fetched), replaces their names with the built
+ones, and fails the build if any package name ends up with both a fetched and a
+built candidate.
+
+Both variants use arm64 `defconfig` plus
+[`manifests/kernel/rk3588-edge.fragment`](../manifests/kernel/rk3588-edge.fragment)
+(`edge-test` merges a second, debug fragment on top of it, in that order). The
+alternative — config-FILE mode, starting from a complete published `.config` —
+is still supported and schema-gated, but no shipped variant uses it since the
+vendor BSP track was retired.
+
+Either way `lib/verify-kernel-config.sh` asserts inside the builder that every
+symbol the declared config names survived `olddefconfig` — a leaf whose
+`menuconfig` parent is off is otherwise dropped in complete silence. Four real
+defects have been found that way, each disabling a whole capability on a booting,
+validating image: no RTL8852BE WiFi (`CONFIG_RTW89`), no `/dev/dma_heap` for MPP
+encode (`CONFIG_DMABUF_HEAPS`), a `=y` that had been resolving to `=m` for three
+releases (`CONFIG_TYPEC_FUSB302`), and no nftables at all — which failed
+`ceralive-ingest-firewall.service` every boot and left the WAN-side drop of the
+unauthenticated RTMP/SRT ingest ports unapplied (`CONFIG_NF_TABLES`). A fifth was
+caught at the `v7.2` base bump before it shipped: `CONFIG_IP_MULTIPLE_TABLES` was
+declared without its `depends on` parent `CONFIG_IP_ADVANCED_ROUTER`, so the
+`ip rule` band CeraUI's uplink steering selects into would have been dropped in
+silence.
+
+A config-file-mode variant may additionally name a small, reviewed
+`config_absent_symbols` list — the symbols a published upstream config names for
+**out-of-tree** drivers its own build framework copies in and this pipeline
+deliberately does not. No such list is committed today (the one that existed
+belonged to the retired vendor BSP track), but the mechanism is live and gated,
+and it is not an escape hatch: a listed symbol that *did* survive fails the build
+as a stale exception.
+
+**The production resolve is pinned byte-for-byte** by the committed golden
+fixtures at `tests/manifests/fixtures/production-baseline/`, with a non-vacuity
+leg proving the same comparison fails on `edge-test`. The historical released
+Trixie/mainline artifacts were built and OTA-validated on both RK3588 bench
+boards; this does not qualify every later pin combination. That two-board PASS used cerastream v2026.8.6 /
+ceralive-device v2026.8.9: both deterministic reproductions streamed for 60+s,
+stopped cleanly, and observed 3+ post-stop minutes with zero watchdog aborts. The
+earlier `start_invalid`, BlueZ, and Orange HDMI-stimulus findings are superseded
+investigation history; Orange HDMI remains a non-blocking hardware-gated `not-run`
+coverage gap. Full detail:
+[known gaps](#7-known-gaps--read-before-using-this);
+remaining independent hardware gaps: [`docs/DEFERRED.md`](DEFERRED.md).
+
+## Kernel Tracks
+
+Which patch repository feeds the default `edge` and optional `edge-test` variants, the pin chain from each
+repo's `kernel-pin.env` through to `rk3588.yaml`, and where each track's
+retire-on-merge status is tracked — a thin index, not a restatement — lives in
+[`docs/kernel-tracks.md`](kernel-tracks.md).
+
+## Kernel Currency Watch
+
+The historical decision allowed the Trixie migration to proceed to **mainline 7.2 + Rockchip MPP**. Both
+supported boards proved the existing MPP userspace ABI against the mainline
+kernel, and a real Debian 13 arm64 install resolved the exact URL/SHA-pinned
+`.deb`s unchanged. The explicit W3/W4 kill-switch verdict is **PROCEED** in
+[`docs/kernel-currency-watch.md`](kernel-currency-watch.md).
+
+The MPP **userspace** that makes either kernel track's HW encoders reachable from
+GStreamer (`gstreamer1.0-rockchip-ceralive` + `librockchip-mpp1` + `librga2-ceralive`) is not in
+Debian or the Armbian feed. It is baked from exact pinned upstream release assets,
+verified by SHA-256, in
+[`manifests/rk3588-userspace-deb-versions.txt`](../manifests/rk3588-userspace-deb-versions.txt)
+(fetched by `fetch_rk3588_userspace`) — no live third-party apt source is added.
+
+The RGA pin selects released CeraLive **R1 `1.10.5+ceralive.1`**, including the
+YUV-destination blend-validation fix needed by composition. The runtime provides
+the old `librga2 (= 2.2.0)` dependency and retains SONAME `librga.so.2`. Both
+Radxa and R0 rows are commented above it for rollback. This remains a platform-layer
+URL+SHA swap, never a `REPOS` or `FIRST_PARTY_APT_PKGS` addition. The matching
+`librga-ceralive-dev` artifact remains a separately distributed build dependency,
+indexed, retained and protected alongside the runtime; it is not installed in
+the device image. Its matching URL+SHA coordinate is pinned separately in
+`manifests/librga-dev-deb-versions.txt` and checked alongside the runtime.
+Exact artifacts, stable-index serving proof and the missing-`ldconfig` trigger
+caveat: [`R1 librga pin`](librga-r1-pin.md). This pin claims no image build,
+fresh-image board result, normal-loader activation or working PiP.
+
+**`libmali` is RETIRED, with the vendor kernel track.** No variant declares it
+and its URL/SHA pin is deleted (recoverable at the `vendor-kernel-final` tag).
+The production kernel drives the same Mali-G610 through the in-tree open
+`panthor` DRM driver with Mesa userspace. Re-adding the blob would not merely
+fail to help: it is ABI-bound to Rockchip's out-of-tree module and its
+`/dev/mali0`, which a mainline kernel never creates, and its `ld.so.conf.d`
+drop-in would capture `libEGL`/`libGLESv2`/`libgbm` image-wide for a driver that
+cannot work — removing GL rather than degrading it.

@@ -1,7 +1,7 @@
 # CeraLive Device Bring-Up Guide
 
 Public developer guide for building, flashing, and iterating on CeraLive devices
-(Radxa Rock 5B+, Orange Pi 5+). No private repository access required.
+(Radxa Rock 5B+, Orange Pi 5+). Planning needs no signing keys. Real builds require approved credentials.
 
 > **Status:** Alpha. The build system is functional. Software-side first-boot
 > services (SSH hardening, WiFi provisioning portal, TLS cert generation) are
@@ -30,9 +30,9 @@ Public developer guide for building, flashing, and iterating on CeraLive devices
 **The container build is canonical.** `./build <board>` builds inside a
 pinned `debian:trixie-slim` container (`ci/Dockerfile`, mkosi 26) via system
 Docker. Docker Desktop and standalone Podman are refused. Use a prebuilt
-builder image on a workstation. The native package requirements below apply
-only if you opt into `--native` / `MKOSI_NATIVE=1` on a Debian trixie+ host. See
-[`docs/host-support.md`](host-support.md) for the
+builder image on an authorized host. Native mode (`MKOSI_NATIVE=1`, Debian trixie+) uses host mkosi,
+`mksquashfs` and verity-capable `rauc` to create, sign and verify bundles. Package builders still use Docker. See the
+[shared host tools](host-support.md#shared-host-tools) for the
 full per-distro matrix (Ubuntu/Debian, Arch, Fedora, macOS Apple Silicon,
 WSL2).
 
@@ -59,8 +59,8 @@ The historical version output above lists installed clients, not current support
 `ccache` is not a hard requirement for the container path (the builder image
 carries its own persistent ccache volume across runs, see the CI/build cache
 notes in [`docs/agents/key-facts.md`](agents/key-facts.md)), but installing it locally speeds up a
-`--native` kernel-from-source build materially — and EVERY build is one now, so
-this matters on the default path rather than only on an opt-in variant. A full
+local source compilation when needed. Published kernels follow the
+[verified reuse path](kernel-build-from-source.md#released-kernel-reuse-exists). A full
 kernel `make bindeb-pkg` is the single most compile-heavy stage in this
 pipeline.
 
@@ -69,11 +69,19 @@ free on both the workspace and Docker-root filesystems (checked by
 `ci/check-builder-resources.sh` before any BuildKit work starts). A local
 dev box does not enforce that check, but budget similarly: the mkosi build
 cache (`mkosi/cache/<board>`, capped at 2 GiB in CI), the `.staging/<board>`
-tree holding fetched `.deb`s, and each board's output `.raw` (nominal 14,800
-MiB, sparse — see §2 "Artifacts" below) all live under `image-building-pipeline/`
+tree holding fetched `.deb`s, and each board's output `.raw` (normally 10,240
+MiB on factory A/B RK3588, sparse — see §2 "Artifacts" below) all live under `image-building-pipeline/`
 during a real build.
 
 ### Required packages
+
+**Before a single-board plan:** use a dedicated checkout. It replaces `mkosi/.staging/<board>`.
+Provide Python 3 with [PyYAML and jsonschema](../ci/requirements-ci.txt), Bash, `ar`, GNU `tar`, `flock`,
+`sha256sum`, curl ≥ 7.71.0, `xz`, `gpgv` and the Docker CLI for the default mode.
+**Real RK3588 builds:** install host `jq` for firmware pins, `gpg` for fingerprints and `gpgv` for signatures, plus
+[shared host tools](host-support.md#shared-host-tools) including `mkimage`, partition, ext4 and FAT tools. RAUC sources require `/usr/share/keyrings/debian-archive-keyring.gpg`.
+Set `ARMBIAN_APT_KEYRING` to the separate pinned file and supply [signing and APT inputs](../README.md#quick-start).
+The examples below include optional native mkosi and smoke-test tools, not a complete bootstrap.
 
 ```bash
 # Debian / Ubuntu
@@ -111,7 +119,7 @@ sudo pacman -S \
   openssl
 ```
 
-**mkosi version requirement:** mkosi 26 or later. Check with `mkosi --version`.
+**Native mkosi version requirement:** mkosi 26 or later. Check with `mkosi --version`.
 Earlier versions have incompatible syntax. Install from source if your distro
 ships an older version:
 
@@ -122,7 +130,7 @@ pip install --user git+https://github.com/systemd/mkosi.git@v26
 ### CeraLive libsrt (required for the E2E smoke test)
 
 The system `libsrt` package lacks the `SRTO_SRTLAPATCHES` socket option that
-CeraLive's bonding layer requires. Build the pinned CERALIVE fork instead:
+CeraLive's bonding layer requires. Use the matching fork for your target. This historical smoke example is not the current `versions.yaml` pin:
 
 ```bash
 # Clone the CeraLive fork at the device runtime release
@@ -179,10 +187,10 @@ The smoke harness looks for `srtla_rec` at `../srtla/build/srtla_rec`.
 
 ### APT feed
 
-CeraLive packages are distributed via the public Debian APT feed at
-`apt.ceralive.tv`. No authentication token is required to install packages
-from this feed. The build system fetches `.deb` packages automatically during
-the build step.
+Real builds fetch packages from `apt.ceralive.tv` using a GPG keyring and mTLS.
+Use the [build prerequisites](../README.md#quick-start) before running a build.
+The runtime credentials package is separate from CI keys.
+Plan only with `DRY_RUN=1` if you lack the required inputs.
 
 ---
 
@@ -218,7 +226,7 @@ INSTALL_BOOT_BSP=0 DRY_RUN=1 ./build rock-5b-plus
 
 ### Artifacts
 
-After a successful build, artifacts land in `images/<board>/`:
+After a successful full build, look in `images/<board>/`. Historical June 2026 example:
 
 ```text
 images/rock-5b-plus/
@@ -230,8 +238,8 @@ images/rock-5b-plus/
   20260609T075534Z.raucb.sha256
 ```
 
-The `.raw` is a sparse file. Actual on-disk size is much smaller than the
-nominal 14,800 MiB. Use `du -sh` to see the allocated host-file size. Every local
+The sparse Rock factory A/B raw now defaults to 10,240 MiB, not the older
+14,800 MiB example. Use `du -sh` to see the allocated host-file size. Every local
 full build also seals that exact raw through the same multithreaded `xz -T0 -6`
 path as releases, verifies the decompressed SHA-256 round trip, and writes the
 artifact-specific `.raw.sha256` and `.raw.xz.sha256` sidecars. The raw remains for
@@ -252,8 +260,8 @@ Replace `<your-apt-mirror>` with your mirror hostname.
 
 ### Opt-in kernel-build-from-source variants
 
-The `rk3588` family manifest declares two variants, and BOTH compile the kernel
-and in-tree DTBs from pinned source — there is no prebuilt-kernel path left:
+The `rk3588` family manifest declares two variants, with kernels and in-tree DTBs
+from pinned source. Published versions use verified release bytes:
 
 ```bash
 ./build rock-5b-plus                            # the PRODUCTION default (= edge)
@@ -296,10 +304,10 @@ FACT.
 
 ### Image size gate
 
-Every real (non-`DRY_RUN`) build runs `lib/measure-size.sh` between the
+Full builds with boot BSP run `lib/measure-size.sh` between the
 rootfs-tar emit and the parity check. A rootfs whose apparent content exceeds
-**1.5 GB** fails the build there — no `.raw`, no `.raucb`. Both shipped RK3588
-boards currently sit under the ceiling (`rock-5b-plus` 1,412,259,840 B,
+**3.5 GB on RK3588 or 1.5 GB on x86** fails a full production build. Non-shipping kernel variants report only; a debug package delta alone skips only the relative check. The old RK3588
+1.5 GB measurements are historical (`rock-5b-plus` 1,412,259,840 B,
 `orange-pi-5-plus` 1,418,792,960 B, measured on real production builds). The
 gate is invisible to the `DRY_RUN=1` PR-gate path — it only runs on a real
 build — so any doc claim about it is worth re-verifying against a real build,
@@ -317,7 +325,7 @@ or older than Debian's `1.26.3-3+deb13u11` security fix. The verifier uses
 ### Kernel freeze contract
 
 The kernel, DTB, U-Boot, and firmware packages in every image are frozen
-against on-device `apt`: `apt-mark hold` (primary — also blocks an explicit
+against ordinary in-place `apt` (see [other-slot staging](kernel-staging.md)): `apt-mark hold` (primary — also blocks an explicit
 `apt-get install <pkg>`) plus a supplementary name+version apt-preferences pin.
 RAUC does not consult either — it writes the whole inactive slot directly, and
 each new slot bakes its own holds. First-party CeraLive packages
@@ -332,18 +340,22 @@ ModemManager closure) are deliberately excluded from the freeze so
 ## 3. Pre-flash verification
 
 Before flashing, identify the destination block device and run the offline gate.
+For this Rock example, set `DEVICE_ROOT` to the matching public RAUC root file.
+Use `.dev-keys/dev-root-ca.pem` only for a matching development fixture. Production
+requires the independently trusted production device root. Neither mode infers a keyring.
+Select the matching raw and bundle with `--image` and `--bundle` if the newest files differ.
 Reading its size is non-destructive. The gate checks exact A/B geometry and GPT
 integrity, idblock plus parsed second-stage FIT, the compiled selector and board
-metadata, boot state, kernel/DTB/initrd in both factory slots, exact media capacity,
+metadata, boot state, kernel/DTB/initrd in both factory slots, the larger of the profile floor and image size,
 and the RAUC bundle signature/compatible contract.
 
 ```bash
 TARGET=/dev/sdX
 TARGET_SIZE_BYTES="$(sudo blockdev --getsize64 "${TARGET}")"
-bash tests/preflash-verify.sh --target-size-bytes "${TARGET_SIZE_BYTES}"
+bash tests/preflash-verify.sh --keyring "${DEVICE_ROOT:?matching public root required}" --target-size-bytes "${TARGET_SIZE_BYTES}"
 ```
 
-Expected output (all nine checks green):
+Illustrative development output only. Require a successful exit for the actual pair; this is not physical proof:
 
 ```text
 ==============================================================
@@ -359,7 +371,7 @@ Expected output (all nine checks green):
 [PASS] Boot state: BOOT_ORDER=A B with positive A/B attempts
 [PASS] rootfs_a populated + kernel + board DTB + initrd + shared /boot mount
 [PASS] rootfs_b populated + kernel + board DTB + initrd + shared /boot mount
-[PASS] Target media capacity: <target-bytes> bytes >= image <image-bytes> bytes
+[PASS] Target media capacity: <target-bytes> bytes >= required <minimum> bytes (image <image-bytes>)
 [PASS] RAUC bundle: parses + Compatible 'ceralive-rock-5b-plus'
 --------------------------------------------------------------
 RESULT: PASS — pre-flash gate GREEN. Hardware bring-up AUTHORIZED.
@@ -368,7 +380,7 @@ RESULT: PASS — pre-flash gate GREEN. Hardware bring-up AUTHORIZED.
 
 Do not flash if any check shows `[FAIL]`. Fix the build first.
 
-The `rootfs_a`/`rootfs_b` checks resolve the real Armbian kernel-package `/boot`
+The `rootfs_a`/`rootfs_b` checks resolve the legacy Armbian kernel-package `/boot`
 layout: `/boot/Image` is a symlink to the versioned `vmlinuz-<ver>` and the
 initrd exists only as `/boot/initrd.img-<ver>` (no bare `/boot/initrd.img`). The
 gate dereferences the kernel symlink and falls back to the versioned initrd name,
@@ -379,7 +391,7 @@ You can also run the built-in negative self-test to confirm the gate is
 non-vacuous:
 
 ```bash
-bash tests/preflash-verify.sh --self-test \
+bash tests/preflash-verify.sh --self-test --keyring "${DEVICE_ROOT:?matching public root required}" \
   --target-size-bytes "${TARGET_SIZE_BYTES}"
 ```
 
@@ -501,6 +513,8 @@ sudo make install
 ```
 
 **Enter maskrom mode on Rock 5B+:**
+
+<a id="maskrom-entry-evidence"></a>
 
 **Pending hardware run** — the exact button location and USB detection output
 for the Rock 5B+ will be filled from `test-results/boot-log-<date>.txt` once a
@@ -667,6 +681,8 @@ media discipline for testing it.
 
 ## 5. First boot
 
+<a id="first-boot-evidence"></a>
+
 **Pending hardware run** — this placeholder is for a guide-specific first-boot
 console transcript, not general board qualification. Released Trixie/v7.2 images
 and the 2026-09-15 Rock RGA candidate have booted; see
@@ -801,6 +817,8 @@ alone does not reload them.
 ./dev-sync --frontend
 ```
 
+<a id="frontend-sync-evidence"></a>
+
 **Pending hardware run** — the `dev-sync --frontend` invocation and timing will
 be confirmed from `test-results/boot-log-<date>.txt` once a physical board is
 available. The script exists under `dev-sync`; consult
@@ -910,8 +928,8 @@ The build system defaults to a throwaway dev signing key stored in
 `.dev-keys/` (gitignored). This key is for local and CI builds only and
 must never be used in production.
 
-The canonical test entrypoint creates this ignored fixture automatically on a
-clean checkout:
+The canonical test entrypoint creates this ignored fixture on a clean checkout.
+Run this gate only on a [provisioned CI host](host-support.md#privileged-contract-prerequisites):
 
 ```bash
 CERALIVE_RUN_REAL_AVAHI_CONTRACT=required \
@@ -920,17 +938,16 @@ CERALIVE_RUN_REAL_AVAHI_CONTRACT=required \
   CERALIVE_RUN_REAL_PRIVILEGE_DROP_CONTRACT=required ./run-tests
 ```
 
-All four default to `skip`, so a plain `./run-tests` on a machine without root
-or passwordless sudo still completes: the privilege-drop gate reports `SKIP` for
-the three package-index probes that need a real UID drop, and every other
-assertion runs normally. The kernel-stage leg additionally consumes a
+The four switches default to `skip`. The privilege-drop switch governs unprivileged
+BSP and first-party package-index checks when a real UID drop is unavailable.
+Missing prerequisites are fatal when required. The kernel-stage leg additionally consumes a
 pre-exported native Debian rootfs via `CERALIVE_KERNEL_STAGE_ROOTFS`.
 
 The generator validates the NON-PRODUCTION certificate chain and leaf key before
 the RAUC assertions run. Production builds still require an explicit
-`CERALIVE_RAUC_PKI_DIR`; the test fixture is never a production fallback.
+`CERALIVE_RAUC_PKI_DIR` and `RAUC_KEYRING_FILE`; the test fixture is never a production fallback.
 
-The orchestrator sets this automatically:
+Only development mode defaults to the fixture directory:
 
 ```bash
 # Default: uses .dev-keys/ if CERALIVE_RAUC_PKI_DIR is not set
@@ -946,9 +963,9 @@ rauc info \
   images/rock-5b-plus/<ts>.raucb
 ```
 
-The `-C keyring:check-purpose=codesign` flag is required. The leaf certificate
-carries `extendedKeyUsage = codeSigning`; RAUC's default verify purpose
-(`smimesign`) rejects it without this flag.
+The example explicitly checks code signing. Development and production bundle
+leaves must also support S/MIME signing. The build rejects code-signing-only
+leaves; do not weaken verification.
 
 ### Production builds
 
@@ -963,12 +980,12 @@ containing the following files:
   leaf-signing.key   # leaf private key
 ```
 
-Replace `<your-signing-key>` with the path to your PKI directory:
-
-```bash
-export CERALIVE_RAUC_PKI_DIR="<your-signing-key>"
-./build rock-5b-plus
-```
+Use the [protected production workflow](RELEASE-PROCESS.md#4-build-and-sign).
+It sets `CERALIVE_BUILD_MODE=production` with explicit `CERALIVE_RAUC_PKI_DIR`
+and `RAUC_KEYRING_FILE`. The roots must match and the leaf must support both
+S/MIME and code signing. Never copy release secrets into a developer shell.
+A local build or the release flag alone does not produce a production candidate.
+Do not use development keys for publication.
 
 ### Generating a dev key
 
@@ -1001,7 +1018,7 @@ openssl x509 -req -in dev-leaf-signing.csr \
   -CA dev-intermediate-ca.pem -CAkey dev-intermediate-ca.key -CAcreateserial \
   -out dev-leaf-signing.pem -days 730 \
   -extfile <(printf \
-    'basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=codeSigning')
+    'basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=emailProtection,codeSigning')
 rm dev-leaf-signing.csr
 
 # Chain (the leaf is passed separately as the signer)
@@ -1033,8 +1050,8 @@ Then re-run the gate.
 
 ### `rauc info` fails with "unsuitable certificate purpose"
 
-Always pass `-C keyring:check-purpose=codesign` when verifying bundles signed
-with a `codeSigning` leaf:
+Verify that the leaf has both required purposes. This explicit code-signing
+check is not a workaround for a missing S/MIME purpose:
 
 ```bash
 rauc info -C keyring:check-purpose=codesign --keyring=<keyring.pem> <bundle.raucb>
@@ -1077,6 +1094,8 @@ SYSEXT_OS_VERSION_ID=13 ./dev-push <board-ip>
 ```
 
 ### First boot: board does not appear on the network
+
+<a id="first-boot-network-evidence"></a>
 
 **Pending hardware run** — specific console output and timing for this failure
 mode will be filled from `test-results/boot-log-<date>.txt` once a physical

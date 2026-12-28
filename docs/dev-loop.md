@@ -6,17 +6,19 @@ Push a code change to a running device in **under 2 minutes**, without reflashin
 
 ## Full image build (canonical containerized path)
 
-A full device image is built with:
+Check [host tools](host-support.md#shared-host-tools) and [build credentials](../README.md#quick-start) first.
+A single-board plan replaces `mkosi/.staging/<board>` and may probe the proxy. Real RK3588 builds require host `jq`, `gpg`, `gpgv`, authenticated APT and RAUC signing inputs.
+Neither command deploys to a board. The separate dev-push examples restart services; use an idle bench device only.
 
 ```bash
 ./build <board>            # e.g. ./build rock-5b-plus
 DRY_RUN=1 ./build <board>  # resolve + fetch + builder plan only (no build)
 ```
 
-**The build runs `mkosi` inside a pinned container by default — this is the
-canonical path.** You do **not** need `mkosi`, a Debian host, or the
-`debian-archive-keyring` installed. Use system Docker Engine and a prebuilt
-builder image on a workstation.
+**The build runs `mkosi` inside a pinned container by default.** Host mkosi and a Debian host are not required for this path.
+Real builds still need `/usr/share/keyrings/debian-archive-keyring.gpg` on the host for RAUC source verification.
+Set `ARMBIAN_APT_KEYRING` to the separate pinned keyring file for RK3588.
+Use system Docker Engine and prebuilt builder images on an authorized Linux host.
 
 | Aspect | Behaviour |
 |---|---|
@@ -24,20 +26,19 @@ builder image on a workstation.
 | Container runtime | **System Docker Engine** at `unix:///var/run/docker.sock`; select `DOCKER_CONTEXT=default`. Docker Desktop and standalone Podman are refused. |
 | Builder image | Baked from [`ci/Dockerfile`](../ci/Dockerfile): **mkosi 26** (`.mkosi-version`), installed from the verified upstream commit on trixie's **Python 3.13** with the hash-pinned [build wheels](../ci/mkosi-build-requirements.txt). The auto-built tag `ceralive-mkosi-builder:26-<12 hex>` hashes both the Dockerfile and the Python lock, so either change produces a new tag. `MKOSI_BUILDER_IMAGE=` is honoured verbatim and is never auto-built. |
 | Cross-arch | arm64 builds ride the host kernel's `qemu-user-static` binfmt (F-flag); the image bakes `qemu-user-static` + `binfmt-support`. |
-| No supported engine | Use an authorized lab build host or hosted CI, or see the Linux `--native` requirements below. |
+| No supported engine | Use an authorized Linux builder. Native mkosi does not replace the RAUC or kernel builders. |
 
 ### Native build (opt-in)
 
-To build with the **host's** `mkosi` instead of the container (e.g. a Debian host
-that already has mkosi ≥ 26 and the keyring):
+On Debian trixie+ install mkosi ≥ 26, Python ≥ 3.12, `mksquashfs` and host `rauc` with verity support.
+Both forms run mkosi, `rauc bundle` signing and `rauc info` verification locally. The CLI forwards `--native` only after `--`.
 
 ```bash
-./build <board> --native        # flag form
-MKOSI_NATIVE=1 ./build <board>  # env form (equivalent)
+MKOSI_NATIVE=1 ./build rock-5b-plus
+./build rock-5b-plus -- --native
 ```
 
-Native requires `mkosi` (≥ the `.mkosi-version` pin, needs Python ≥ 3.12) and
-`/usr/share/keyrings/debian-archive-keyring.gpg` on the host.
+Keep the shared host tools, trust inputs and system Docker for real builds.
 
 ### Overriding the builder image
 
@@ -61,8 +62,8 @@ CERALIVE_DEBUG_PASSWORD_HASH='<crypt(3) SHA-512 hash>' \
 ```
 
 This is the variant seam. It installs `manifests/packages/development.delta.list`
-on top of the production package set — `python3`, `strace`, `tcpdump` and the
-fifteen `debug-toolset` diagnostics — and keeps the access behaviour it has always
+on top of the production package set: `python3`, `strace`, `tcpdump`, `ffmpeg` and
+fourteen diagnostics — and keeps the access behaviour it has always
 had: the injected hash unlocks `ceralive`, `ssh.service` is enabled by default, and
 `/etc/ceralive/debug-image` is baked as the marker.
 
@@ -82,8 +83,8 @@ CERALIVE_DEBUG_PASSWORD_HASH='<hash>' ./build rock-5b-plus
 **Never on a release path.** A debug image carries an unlocked password, an enabled
 sshd and a full diagnostic toolchain; no publish job sets the flag, and the build
 logs a loud warning while it is active. For diagnostics on a *production* image use
-the signed `debug-toolset` sysext add-on instead — same toolbox, installed at
-runtime, no reflash. See the README's "Production vs Debug Image Variants".
+the signed `debug-toolset` sysext add-on instead, installed at
+runtime, no reflash. See [Production vs Debug Image Variants](../README.md#production-vs-debug-image-variants).
 
 ### Bench PARTLABEL overlay (`CERALIVE_BENCH_LABELS=1`) — bench media ONLY
 
@@ -93,7 +94,7 @@ CERALIVE_BENCH_LABELS=1 ./build rock-5b-plus     # a bench-only microSD image
 
 A bench microSD is booted on a board whose **eMMC is already flashed with a
 production image**, and the frozen contract selects every slot and mount by
-`PARTLABEL` ([`docs/partition-contract.md`](../../docs/partition-contract.md) §3).
+`PARTLABEL` ([`docs/partition-contract.md`](partition-contract.md) §3).
 Two media carrying the same `boot` / `rootfs_a` / `rootfs_b` / `data` labels make
 `PARTLABEL=rootfs_a` genuinely ambiguous on the running kernel — which medium you
 mounted becomes a race.
@@ -136,16 +137,16 @@ Rules:
 ### `--bench-labels` is mandatory on every hardware candidate (2026-08-10 incident)
 
 `CERALIVE_BENCH_LABELS=1 ./build …` above is the hand-run form, and its
-default-to-off behaviour in `lib/orchestrate.sh` is correct — a direct build is a
-production build unless you say otherwise. **That default is exactly what must
+default-to-off behaviour in `lib/orchestrate.sh` selects production labels,
+not production signing. **That default is exactly what must
 never apply to a candidate destined for a bench board**, and until this was fixed
 it silently could:
 
 ```bash
-# the ONLY supported form — the flag has no default and no ambient fallback
+# Substitute the reviewed CalVer. Neither required flag has an ambient fallback.
 ci/build-hardware-candidates.sh --only rock-edge-test \
   --trust-verdict verdict.json --signing-env sign.env --debug-env debug.env \
-  --evidence evidence/ --bench-labels 1
+  --evidence evidence/ --bench-labels 1 --os-release-version YYYY.MINOR.PATCH
 ```
 
 **What happened.** The candidate builder never threaded `CERALIVE_BENCH_LABELS`
@@ -185,46 +186,37 @@ Guard: `tests/hardware-candidate-bench-labels.test.sh` (refusal even with
 ## Cross-host build
 
 The **container path is the canonical build** and is meant to run the same on
-any host with a working container runtime + arm64 binfmt. The deep portability
+supported Linux hosts with system Docker and arm64 binfmt. The deep portability
 analysis (loop-device reality, SELinux, binfmt survival) lives in
 [`host-support.md`](host-support.md); this section is the **command crib** plus
-the **sha256 parity check** you run to prove your host resolves the *same build*
+the **sha256 parity check** you run to prove your host resolves the *same plan*
 CI does.
 
 ### What "parity" means here
 
 CI (`v2-ci.yml` → `build-matrix`) can't run the real privileged `mkosi` build —
 it runs `DRY_RUN=1`, which resolves the manifest and emits the **mkosi build
-plan** without touching the network or a board. So the cross-host gate hashes the
+plan** without package downloads or a board. It can probe a local cache. So the cross-host gate hashes the
 **normalized build plan** (absolute checkout path stripped to `<REPO>`), not a
 real image:
 
-> Same normalized-plan sha256 on two hosts ⇒ identical `mkosi` invocation ⇒,
-> combined with **T14's deterministic builds** (`SOURCE_DATE_EPOCH`-clamped,
-> bit-identical `.raucb`), a **bit-identical image**.
-
-CI proves the *plan* half on its one runner (Linux/x86_64) and asserts the digest
-is reproducible across a rebuild; T14 proves the *determinism* half with a real
-double-build. Neither half is claimed beyond what is actually reproduced.
+Equal digests prove only normalized plan equality. The two Ubuntu runner images
+compare plans, not rootfs bytes, signatures or board behavior. The earlier T14
+double-build result does not apply to current verity bundles. The UTC image timestamp
+also varies between builds. See [reproducibility limits](../README.md#reproducible-builds).
 
 Reproduce the CI sidecar on your host (run from `image-building-pipeline/`):
 
 ```bash
-repo="$PWD"
-DRY_RUN=1 ./build rock-5b-plus 2>&1 \
-  | grep -F 'would build with:' \
-  | sed -E 's/^.*would build with: //' \
-  | sed "s#${repo}#<REPO>#g" \
-  | sha256sum
-# Compare this digest to the host-<uname>.sha256 artifact CI uploaded
-# (job: build dry-run + host sha256). Equal ⇒ your host resolves CI's plan.
+bash ci/emit-build-plan-sha.sh --board rock-5b-plus --out images/rock-5b-plus.buildplan
+# Compare the normalized digest only after a successful exit.
 ```
 
 ### Per-host commands
 
 | Host | Build mode | CI-verified? | One-liner (after runtime + binfmt set up) |
 |---|---|---|---|
-| **Ubuntu/Debian** | container *(or `--native`)* | ✅ **yes** (CI runner) | `./build rock-5b-plus` |
+| **Ubuntu/Debian** | container (native mkosi optional on Debian trixie+) | ✅ **yes** (CI runner) | `./build rock-5b-plus` |
 | **Fedora/RHEL** | system Docker + prebuilt image | ⚠️ documented, **not CI-verified** | [System engine setup](host-support.md#fedorarhel) or build on an authorized lab host / hosted CI |
 | **Arch Linux** | system Docker + prebuilt image | ⚠️ documented, **not CI-verified**¹ | See Arch example below |
 | **macOS Apple Silicon** | no local builder | — | Use an authorized Linux builder |
@@ -235,7 +227,7 @@ DRY_RUN=1 ./build rock-5b-plus 2>&1 \
 re-runs them on every push, so it is marked *not CI-verified* for the build-plan
 gate, like the other non-Ubuntu hosts.
 
-**Ubuntu/Debian — full container build (CI-proven).**
+**Ubuntu/Debian — container build (PR CI checks the plan).**
 ```bash
 sudo apt-get install -y qemu-user-static binfmt-support   # arm64 emulation, F-flag
 grep -A2 '^enabled' /proc/sys/fs/binfmt_misc/qemu-aarch64  # confirm 'F' (fix-binary)
@@ -286,12 +278,12 @@ grep flags /proc/sys/fs/binfmt_misc/qemu-aarch64   # confirm 'F'
 | Requirement | Notes |
 |---|---|
 | SSH access to the board | `root@<board-ip>` (passwordless key recommended) |
-| `rsync` on the build host | `pacman -S rsync` / `apt install rsync` |
+| `scp` on the build host | OpenSSH client; the timing label still says `rsync` |
 | `mksquashfs` on the build host | `squashfs-tools` package |
 | Board running a v2 image | Must have `systemd-sysext` + `ceralive.service` |
-| Sibling checkout layout | `ceralive/srtla/`, `ceralive/image-building-pipeline/` all siblings |
+| Source input | Set `SRTLA_SRC` explicitly for the CMake recipe or use `--from-deb` |
 
-For **srtla** source builds, the build host arch must be **arm64** (aarch64). On an x86 host, use `--from-deb` with a pre-built arm64 `.deb` instead (see below).
+The CMake example expects both `srtla_send` and `srtla_rec`, not the packaged Rust sender alone. For **srtla** source builds, the build host arch must be **arm64** (aarch64). On an x86 host, use `--from-deb` with a pre-built arm64 `.deb` instead (see below).
 
 ---
 
@@ -304,14 +296,9 @@ For **srtla** source builds, the build host arch must be **arm64** (aarch64). On
 # Push srtla explicitly:
 ./dev-push 192.168.1.42 srtla
 
-# Push only srtla:
-./dev-push 192.168.1.42 srtla
-
-# Push both (default):
-./dev-push 192.168.1.42 srtla
 ```
 
-That's it. The script builds, rsyncs, refreshes, and restarts — then prints a timing breakdown.
+That's it. The script builds, copies with scp, refreshes, and restarts — then prints a timing breakdown.
 
 ---
 
@@ -319,14 +306,14 @@ That's it. The script builds, rsyncs, refreshes, and restarts — then prints a 
 
 ```
 1. BUILD   compile srtla from source → package into <app>.raw (squashfs sysext)
-2. RSYNC   copy <app>.raw to root@<board>:/var/lib/extensions/
+2. SCP     copy <app>.raw to root@<board>:/var/lib/extensions/
 3. REFRESH systemd-sysext refresh          (re-merge /usr+/opt overlay on-device)
 4. RESTART systemctl restart ceralive.service
 ```
 
 **Why restart `ceralive.service`?** CeraUI's backend is a single Bun binary with **in-process native FFI bindings** to srtla. A sysext refresh swaps the binaries on disk, but the running process keeps the old FFI handles until it restarts. Restarting only a hypothetical `srtla.service` would not reload those bindings. The full service restart is non-negotiable.
 
-**What if the push fails?** The `&&` between `refresh` and `restart` is load-bearing. If `systemd-sysext refresh` rejects a corrupt or mismatched `.raw` (wrong `extension-release`, bad squashfs, arch mismatch), the restart **never runs**. The previously-merged extension stays active and `ceralive.service` keeps streaming on the old version. A bad push is a no-op + a loud error — never an outage.
+**What if the push fails?** The `&&` between `refresh` and `restart` is load-bearing. If `systemd-sysext refresh` rejects a corrupt or mismatched `.raw` (wrong `extension-release`, bad squashfs, arch mismatch), the restart **never runs**. A failed restart after a successful refresh is different: the extension may already have changed. Verify the service and installed files before retrying.
 
 ---
 
@@ -382,7 +369,7 @@ DEV_PUSH_BUDGET=180 ./dev-push 192.168.1.42
 
 ## What is and isn't updated
 
-| Updated by `dev-push` | NOT updated (requires RAUC OS update) |
+| Updated by `dev-push` | NOT updated by dev-push |
 |---|---|
 | `srtla` binaries (`/usr/bin/srtla_{send,rec}`) | `libsrt` (lives in the OS runtime layer) |
 | `srtla_send` / `srtla_rec` binaries | GStreamer plugins / Rockchip MPP |
@@ -396,7 +383,7 @@ DEV_PUSH_BUDGET=180 ./dev-push 192.168.1.42
 convention.** Every image `apt-mark hold`s its own kernel, DTB, board U-Boot and
 firmware packages and ships a supplementary name+version apt pin, so an
 `apt-get upgrade` on the device cannot replace them — the boot stack rides inside
-the RAUC slot and changes only when a full-image bundle writes a new one. First-party
+the RAUC slot. Full OS updates write the inactive slot. On capable images CeraUI may also stage a kernel package only in the other slot; staging is not activation. First-party
 CeraLive packages (`cerastream`, `ceralive-device`, `srtla`, …) are
 deliberately **not** held and stay apt-updatable. RAUC itself does not consult dpkg
 holds; each image bakes its own. Full contract, including the pin's documented
@@ -406,16 +393,8 @@ bypass limitation: [`kernel-freeze-contract.md`](kernel-freeze-contract.md).
 
 ## Updating CeraUI
 
-CeraUI writes to `/etc` and `/var/www`, so it uses the **appfs** backend rather than sysext. The dev loop for CeraUI is different:
-
-```bash
-# CeraUI is installed as a .deb into the appfs slot — not via sysext.
-# For now, CeraUI changes require a full image rebuild + reflash,
-# or a manual dpkg install over SSH:
-ssh root@<board> 'dpkg -i /tmp/ceraui_*.deb && systemctl restart ceralive.service'
-```
-
-A faster CeraUI dev loop (rsync of the Bun binary + assets) is possible once CeraUI is refactored to be sysext-ready — tracked in `docs/deferred-ceraui-sysext.md`.
+CeraUI writes outside the sysext paths. Do not use the sender example to update it.
+See [development limits](deferred-ceraui-sysext.md) and use the CeraUI orchestrator for product updates.
 
 ---
 
@@ -440,16 +419,11 @@ $ ./dev-push 192.168.1.42
 
 ## How it relates to production updates
 
-The dev loop and the production OTA path use the **same artifact format**:
-
-| Step | Dev loop | Production (RAUC + hawkBit) |
-|---|---|---|
-| Build | `dev-push` calls `build_app_layer` | CI calls `build_app_layer` |
-| Artifact | `<app>.raw` squashfs sysext | Same `<app>.raw`, signed + bundled into `.raucb` |
-| Deliver | `rsync` over SSH | hawkBit DDI → `rauc-hawkbit-updater` downloads from R2 |
-| Activate | `systemd-sysext refresh && systemctl restart ceralive.service` | Same, triggered post-RAUC-install by `ceralive-healthcheck.service` |
-
-There is no dev-only artifact format. What you test with `dev-push` is exactly what ships.
+Development transfers a squashfs extension over SSH, refreshes it and restarts the service.
+Production updates are different: CeraUI alone orchestrates permitted APT updates and, on capable
+images, signed RAUC updates to the inactive slot. Activation waits for a clean idle shutdown or reboot.
+The old hawkBit delivery example is retired: that updater is disabled and masked.
+A successful dev push does not qualify an image. See [Update Paths](../README.md#update-paths--unified-orchestrator-image-qualification-partial).
 
 ---
 
@@ -472,7 +446,7 @@ The new binary has a runtime error. Check the journal:
 ```bash
 ssh root@<board> 'journalctl -u ceralive.service -n 50'
 ```
-The previous sysext is still merged (the restart failed, not the refresh). Fix the code and re-push.
+Do not assume the previous extension is still merged after a successful refresh. Check the new extension before another push.
 
 **Push is over budget**
 
@@ -491,8 +465,6 @@ apt install squashfs-tools
 pacman -S squashfs-tools
 ```
 
-**`rsync: command not found`**
+**`scp: command not found`**
 
-```bash
-apt install rsync   # or: pacman -S rsync
-```
+Install the host OpenSSH client. The `rsync` timing label is historical.

@@ -1,7 +1,7 @@
 # systemd-sysext refresh — live-service restart protocol
 
 > **Status:** decided (spike complete). This gates the W3 add-on manager design
-> (tasks 27/28/29). Evidence: [`test-results/task-1-sysext-refresh.txt`](../../test-results/task-1-sysext-refresh.txt).
+> (tasks 27/28/29). Evidence: `test-results/task-1-sysext-refresh.txt` (historical log outside this checkout).
 > Precedent it validates: [`lib/app-layer/sysext.sh:124-125`](../lib/app-layer/sysext.sh).
 
 ## The decision (deterministic)
