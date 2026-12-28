@@ -10,6 +10,7 @@ This repository builds Debian images for CeraLive streaming devices. A board man
 | Build locally | [Host requirements](#build-requirements-at-a-glance), then [preview one board](#quick-start) |
 | Install an image | [Verify before flashing](docs/DEVICE-BRINGUP.md#3-pre-flash-verification), then follow [first boot](docs/FIRST-BOOT.md) |
 | Investigate a failure | [Troubleshooting](docs/DEVICE-BRINGUP.md#9-troubleshooting) or [specialist guides](#find-the-right-guide) |
+| Support CeraLive | [Ways to help](#support-the-project) |
 
 Building creates local files. It does not install, publish or qualify an image.
 
@@ -318,6 +319,14 @@ The [manual installer guard](docs/update-paths.md#ota-during-stream-guard) check
 - **Sharing:** [kernel classifier](docs/device-services.md#firewall-mark-classifier--now-in-tree) and [hotspot and LAN forwarding](docs/device-services.md#uplink-sharing--carrier-packages-and-network-posture).
 - **Cooling:** the [fan curve](docs/device-services.md#fan-curve) sets the temperature threshold. [Kick-start](docs/device-services.md#fan-kick-start) helps a stopped fan start spinning.
 - **Audio:** [system PipeWire](docs/device-services.md#service-ownership) lets the meter and live stream share one input. See [HDMI profiles](docs/device-services.md#hdmi-input-profile) and [hardware evidence](docs/device-services.md#hardware-evidence).
+
+## Support the Project
+
+If you use a CeraLive image, you can support independent development and testing on physical boards, from first boot to system updates.
+
+**[Buy me a coffee on Ko-fi](https://ko-fi.com/andrescera)** · [Donate with PayPal](https://www.paypal.com/donate/?business=7KKQS9KBSAMNE&no_recurring=0&item_name=CERALIVE+Development+Support&currency_code=USD)
+
+[Reporting an issue](CONTRIBUTING.md#filing-issues) with your board model and image version helps too.
 
 ## License
 
