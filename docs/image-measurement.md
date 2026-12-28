@@ -1096,3 +1096,26 @@ split or strip that package. Capsules, rootfs, slots and full logs remain
 private; public evidence is limited to identities, hashes, counts, sizes and
 redacted logs. No baseline, signed candidate, publication or hardware proof is
 created by this implementation.
+
+## Preparation order and returned artifacts
+
+The separate [offline rootfs measurement profile](#offline-rootfs-measurement-partial-execution-qualification-pending)
+is [PARTIAL: real VM/build qualification pending]. It imports sealed inputs
+into a no-network disposable guest and uses `--rootfs-measurement` in
+production mode with the approved public device root. All content and real
+slot-reserve gates remain; signing and compression are omitted. Returned
+artifacts stay private and require an independent verifier. This route does
+not create a signed candidate or refresh the size baselines.
+Its host preparation command, `python3 ci/prepare-image-capsule.py`, fetches an
+explicit reviewed package closure with origin-scoped client certificate paths
+and preserves the original signed metadata. It supports separately pinned signed
+Suite/Codename identities and bounded gzip/xz binary-index decoding, including
+complete validation of every concatenated xz stream and its padding. See the
+profile's preparation contract before authorizing any authenticated prefetch.
+The preceding `python3 ci/discover-image-metadata.py` command fills reviewed
+package hashes, sizes and URLs from approved original signed metadata without
+fetching package payloads. It emits an inventory fragment and preserves the
+metadata for review; archive public trust must be supplied independently.
+Both commands share optional bounded HTTPS redirects for uncredentialed BSP
+requests, retaining `https://apt.armbian.com` as the logical origin and recording
+the mirror chain only in receipts. Redirects default to zero.

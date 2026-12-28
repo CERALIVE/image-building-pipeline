@@ -4,16 +4,18 @@
 
 Feature sysexts are optional, per-board/per-OS `.raw` artifacts delivered
 out-of-band from the base image. They extend `/usr` and `/opt` only
-(`SYSEXT_LEVEL=1`, `VERSION_ID=12`) and are managed at runtime by the CeraUI
+(`SYSEXT_LEVEL=1`, `VERSION_ID=13` for trixie, from `manifests/target-release.env`) and are managed at runtime by the CeraUI
 add-on manager.
 
 **Descriptor format** (`manifests/schema/addon.schema.json`)
 
 Each add-on ships a JSON descriptor baked into the image at
-`/usr/share/ceralive/addons/<id>.json`. Required fields:
+`/usr/share/ceralive/addons/<id>.json`. Fields (optional entries marked below):
 
 | Field | Description |
 |-------|-------------|
+| `name` | Catalogue display name |
+| `sysextLevel` / `versionId` | Strings matching the merge identity |
 | `id` | Lowercase alphanumeric + hyphens; unique per image |
 | `version` | Semver `MAJOR.MINOR.PATCH` |
 | `category` | `debug` / `display` / `media` / `network` / `other` |
@@ -23,31 +25,39 @@ Each add-on ships a JSON descriptor baked into the image at
 | `artifact.gpgSigRef` | Reference to the detached GPG signature |
 | `artifact.sizeDownload` | Compressed `.raw` size in bytes |
 | `artifact.sizeInstalled` | Installed size in bytes |
-| `sysext.paths` | List of `/usr/…` or `/opt/…` paths the sysext provides |
+| `provides` | List of `/usr/…` or `/opt/…` paths the sysext provides |
 | `deps` / `conflicts` | Optional add-on id arrays (uniqueItems) |
 
 **Signing contract** [EXISTS]
 
-Every `.raw` artifact is signed with the add-on keyring GPG key from `cert-work/`.
-The signature is a detached `.sig` file co-located with the `.raw` on R2. CeraUI
-verifies the GPG signature and the `sha256` field before activating any add-on.
-The keyring is baked into the image at build time via `build-feature-sysext.sh`.
+Published artifacts require the authorized add-on GPG signer, separate from RAUC.
+CeraUI must verify the co-located detached `.sig` against the image's add-on public
+keyring and check SHA-256 before activation. The builder exports a public keyring
+and self-verifies; that does not install trust or prove that a device trusts it.
+
+<a id="build-a-feature-sysext"></a>
 
 **Build a feature sysext** [EXISTS]
 
+Development only. Start at the repository root with Python and the resolver dependencies,
+`mksquashfs`, `unsquashfs`, `gpg`, `gpgv` and `sha256sum`. Set `STAGED_ROOT` to an extracted
+`.deb` tree containing the intended `/usr` or `/opt` payload. Exclude unwanted GPU/BSP libraries
+before packaging. The builder rejects top-level `/etc` or `/var`; it does not extract archives.
+Check [the JSON descriptor](../../manifests/addons/debug-toolset.json) exists first. The default
+is `manifests/addons/<feature>.json`, not a `.sysext.conf`. A missing file skips schema validation;
+a malformed present descriptor fails. Use an empty output directory and an isolated throwaway
+signing home (default `.dev-addon-keys/gnupg`). Never publish development output.
+
 ```bash
-# Build a signed per-board/per-OS sysext .raw:
-lib/build-feature-sysext.sh \
-  --descriptor manifests/addons/<id>.sysext.conf \
-  --board rock-5b-plus \
-  --out dist/
-# Output: dist/<id>-<board>-<os_version>.raw + dist/<id>-<board>-<os_version>.raw.sig
+lib/build-feature-sysext.sh --feature debug-toolset --board rock-5b-plus \
+  --deb-staging "${STAGED_ROOT:?set the extracted payload root}" --out "$PWD/dist"
 ```
 
-The builder reuses `lib/app-layer/sysext.sh` (extract → prune Platform/Runtime
-libs → assert required binaries → squashfs). The exclusion contract
-(`SYSEXT_EXCLUDE_NAMES`) prevents GPU/BSP userspace from leaking into add-on
-artifacts.
+The builder calls `lib/app-layer/sysext.sh`, reads back the merge identity and produces
+`debug-toolset-rock-5b-plus-13.raw`, `.raw.sha256`, `.raw.sig` and `addon-keyring.gpg`.
+An authorized signing job uses `--keyring` with a preprovisioned add-on GnuPG home.
+Verify signer identity independently: a missing secret key can trigger throwaway generation
+there too. Signing is not publishing.
 
 **R2 delivery path**
 
@@ -57,7 +67,7 @@ addons/{os_version}/{board}/{feature}.raw.sha256
 addons/{os_version}/{board}/{feature}.raw.sig
 ```
 
-`os_version` is the Debian `VERSION_ID` (e.g. `12` for bookworm). The
+`os_version` is the Debian `VERSION_ID` (`13` for trixie, historically `12` for bookworm). The
 `{os_version}` placeholder in `artifact.urlTemplate` is substituted at download
 time by the CeraUI add-on manager. `apt-worker` serves these keys (404 on a
 missing object, never a 200-empty); see `apt-worker/AGENTS.md`.
@@ -364,8 +374,8 @@ build lock above** [EXISTS]
 `lib/fetch/debcache.sh` gives all three verified fetch families (BSP, RK3588
 userspace, first-party) a persistent content-addressed cache at
 `mkosi/.staging/.debcache/`, keyed on `<package>_<version>_<arch>.deb` plus
-the artifact's expected SHA-256. A second real fetch of the same plan performs
-**zero `.deb` payload downloads** — proven end to end on the userspace family
+the artifact's expected SHA-256. The following zero-download result covers only warm intact userspace hits,
+not bypasses, evictions or the separate published kernel fetch
 (6 pinned upstream packages, 6 downloads then 0, every one re-verified against
 `rk3588-userspace-deb-versions.txt`).
 
@@ -566,7 +576,7 @@ requiring the identical checkout WITHOUT the mirror to fail. It also drives a re
 prepare pair left `git fsck`-clean, and the timeout/miss/mode paths.
 
 **The mkosi package cache is split by PRIVILEGE DOMAIN, so a container and a
---native build stop invalidating each other** [EXISTS]
+native mkosi build stop invalidating each other** [EXISTS]
 
 `--cache-directory` resolves to `cache/${BOARD_ID}/${domain}` where the domain is
 `container` or `native` (`lib/paths.sh::ceralive_mkosi_cache_domain`). mkosi 26
@@ -583,7 +593,7 @@ the base" looks identical to "the base was stale".
   `board_mkosi_cache_dir`. `emit-canonical-paths.sh` gained
   `board_mkosi_cache_dir_{container,native}` beside it.
 - **`assert_cache_privilege_domain` STAYS.** Separate leaves make a collision
-  unlikely, not impossible: a `sudo ./build --native` owns the native leaf as root
+  unlikely, not impossible: a native mkosi build run as root owns the native leaf as root
   and the next unprivileged native build must still be told why, with the command
   that repairs it.
 
@@ -622,6 +632,7 @@ expensive build — run 35908288341 demonstrated exactly that refusal — and
 consecutively: runs 35908389533 and 35911623365 at `6614ada`. See
 `docs/host-support.md` for the evidence.
 
+Before startup on an authorized runner, restrict inbound TCP 3142 to trusted build hosts at the firewall.
 `./dev-cache up|down|status` manages the digest-pinned Compose service and its
 persistent named volume. An unset `CERALIVE_APT_PROXY` probes localhost:3142
 for one second, then uses it or logs a direct fallback. `=off` opts out;

@@ -1661,11 +1661,10 @@ same shipped scripts without hardware):
    still works: if power cuts used up the attempts of a working slot, the other slot
    passes and a package update breaks it before the mirror runs, the broken slot is
    the last resort ([when the bit goes](../mkosi/platform/boot/README.md#how-rollback-happens)).
-5. The `OTA-during-stream guard` (`ceralive-update`, see root `AGENTS.md` /
-   this repo's `docs/agents/key-facts.md` KEY FACTS) additionally refuses to even **start**
-   installing an update while `cerastream.service` / `srtla.service` /
-   `srtla-send.service` is active — a bad bundle pushed during a live
-   broadcast doesn't get a chance to interrupt it in the first place.
+5. The [manual stream guard](agents/key-facts.md#manual-stream-guard) prevents
+   `ceralive-update` from starting an install while `cerastream.service`,
+   `srtla.service` or `srtla-send.service` is active. It does not govern
+   [CeraUI updates](../README.md#update-paths--unified-orchestrator-image-qualification-partial).
 
 The A/B contract covers the **ModemManager 1.24 closure** the same way it covers
 every other baked package: the nine fork `.deb`s (`modemmanager` +
@@ -1832,3 +1831,109 @@ markers and exhausted counters. Inspect the marker's `boot-id` and the current
 - [`docs/kernel-release.md`](kernel-release.md) — the local kernel-only release
   runbook: version bump, candidate, gates, refused publication and the device
   records that report success or rollback.
+
+## Candidate host and signer evidence
+
+The protected production-candidate job builds both `rock-5b-plus` and
+`orange-pi-5-plus` in production mode with the production RAUC PKI from
+`RAUC_RELEASE_PKI_TAR_B64`. Each matrix job uploads `<board>-<commit sha>` and
+stamps the OS CalVer from its `vYYYY.M.P` tag or the required
+`CERALIVE_OS_RELEASE_VERSION` repository Actions variable on `release/**`
+branch pushes. See [section 1](#1-the-path-at-a-glance) for
+the cross-channel monthly patch rule. The job has a stricter host contract than local
+development: it pins Docker's native Linux `default` context and fails before
+BuildKit unless the daemon exposes at least 16 GiB RAM, live memory plus swap
+headroom is at least 16 GiB, and both the workspace and Docker root have at
+least 24 GiB free. Docker Desktop is not a supported production runner daemon.
+On the persistent runner, digest-pinned, network-disabled cleanup runs before checkout and
+in an `always()` step after the conditional cache save. Only `mkosi/build`, `mkosi/cache` and
+`.mkosi-workspace` are generated cleanup targets. Staging, outputs and trust inputs are excluded;
+release secrets and temporary roots have a separate cleanup step.
+The separate scheduled real-build audit requires the local Debian cache before
+building to avoid the runner's diagnosed direct-apt TLS failure; it is not a PR
+check. Its `_apt`/`sqv` execution repair and its release-signer rotation are both
+real-run proven. A pre-build gate checks the supplied signer against the device
+keyring's root for the S/MIME and code-signing purposes the bundle is verified
+with; after `RAUC_RELEASE_PKI_TAR_B64` was rotated to the current dual-EKU
+production leaf (same root and intermediate, so the device keyring is unchanged)
+the audit passed twice consecutively — runs `35908389533` and `35911623365` at
+`6614ada`, each a full production-mode build whose signed bundle verified
+`leaf -> intermediate -> root`.
+See the production-runner section of the host matrix for the exact checks.
+
+## Candidate identity and slot bytes
+
+For a hardware drill candidate, use `ci/build-hardware-candidates.sh` with
+`--only <candidate> --trust-verdict <path> --signing-env <path> --evidence <dir>
+--bench-labels 0|1 --os-release-version YYYY.MINOR.PATCH` (and `--debug-image
+--debug-env <path>` for a debug image). The flag is mandatory even when
+`CERALIVE_OS_RELEASE_VERSION` is present in the shell; that ambient value is
+ignored. After `./build`, the wrapper reads the stamp from the emitted
+`rootfs.tar`, rejects absent, malformed, mismatched or non-newline-terminated
+content, and only then records `os_release_version` in its schema-4 tuple.
+The six existing Todo-44 artifacts predate this check and lack the stamp; they
+must be rebuilt before any OS-update drill publication. Neither the wrapper nor
+the old artifacts constitute a released or board-qualified image.
+RK3588 and x86 factory assembly and OTA use the same 4096 MiB `mkfs.ext4 -d`
+writer and reserve helper. A shared checksum/hash seed preserves metadata across
+their distinct label-derived UUIDs, so images of one tree differ only in
+superblocks and adaptive updates can reuse their metadata blocks. The
+[storage contract](agents/key-facts.md) describes the host fixture coverage;
+x86 hardware qualification remains pending.
+The OTA's neutral-labelled ext4 image is relabelled after install
+from the written partition's own GPT PARTLABEL, whether production (`rootfs_a/b`)
+or bench (`xrootfs_a/b`); an unreadable label aborts installation. New OS bundles
+are `format=verity` with `adaptive=block-hash-index`; cert-rotation bundles also
+use verity. The signed `.raucb` container is **not bit-reproducible**: native
+RAUC's CMS/verity metadata varies between signings. The deterministic OpenSSL
+plain-format signer has been removed. Verification remains `rauc info --keyring`
+against the device root CA. These changes are on the integration branch; no newly
+built or booted device image is claimed.
+
+## Publisher ordering and retry safety
+
+Production RAUC publication follows [section 5](#5-r2-upload--legacy-bundle-pair-and-signed-image-channels). Its low-level `ci/publish-immutable-r2-pair.sh` helper requires the
+independently approved candidate SHA-256, snapshots both inputs privately, and
+uses create-only writes with exact-byte retry recovery; it never deletes an
+immutable release key.
+
+The new OS-channel path uses `ci/publish-release.sh` through the approved
+`publish-release.yml` dispatch. It splits a real xz flash transport and verity
+bundle into 256 MiB immutable parts, publishes one index, then a dedicated
+codeSigning-only CMS signature and channel manifest (JSON last). Signing and
+existing-pointer reads require the leaf issuer to be exactly
+`CN=CeraLive RAUC Intermediate CA,O=CeraLive` (production) or
+`CN=CeraLive RAUC Bench Intermediate CA,O=CeraLive` (non-production bench),
+not merely any intermediate or a root-direct leaf chaining to the keyring.
+RK3588 releases also carry immutable `kernel.json` and `kernel.json.sig`, derived
+from the candidate's package lock, not the publisher checkout. Publish and
+promotion refuse a kernel below the maximum published kernel/OS floor. The
+non-cancelling publisher job now uses the shared `ceralive-kernel-floor` group;
+strict channel JSON fields are unchanged.
+`publish`,
+`promote`, `refresh`, `prune`, `--dry-run` and the 600 MiB `--selftest` are
+separate modes. Earlier zstd candidates are decoded and re-encoded as xz;
+current xz candidates are copied as-is. Both verify the original raw checksum.
+`refresh` takes a single board and an observed serial plus quoted JSON ETag,
+which CI rechecks before forwarding.
+The upstream watcher's expiry issue supplies both inputs from the same HTTP
+response, preserving the quoted R2 JSON ETag in its copyable refresh command;
+review the signed pointer before dispatch and re-observe after any drift refusal.
+The create-only recovery intent lets a retry
+authenticate and finish an interrupted signature-first write by JSON ETag CAS;
+the workflow exports its R2 credentials before the direct refresh pre-read.
+Recovery [EXISTS] explicitly aborts on an invalid release index, whole-file
+digest mismatch or signed-bundle compatible mismatch in both dry-run and real
+mode. A trusted signature does not authorize a cross-channel replay: the signed
+channel identity must match its object key before publish, promote, refresh or
+prune can use it. Readers can still see a mismatched pair until recovery and
+must fail closed. See the
+runbook for the retention, RAUC-compatible identity (Orange's board ID differs
+from its product slug), verified bundle/index, and pointer-only refresh gates;
+existence of this publisher does not certify any candidate or authorize a
+stable/beta release.
+
+Publisher `--dry-run` is remote-read-only in every mode [EXISTS]. An authenticated
+interrupted pointer produces `PLAN recover ...` and exits successfully without
+repairing the pair or continuing publication; invalid pairs still fail closed.
+See the release runbook's recovery section before retrying in real mode.

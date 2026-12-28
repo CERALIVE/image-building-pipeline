@@ -66,3 +66,19 @@ from this repository; the selected tree supplies families, boards, registry and
 Bluetooth roots. `ADDONS_DIR` continues to select add-on descriptors separately.
 Run `bats --jobs 4 tests/manifest-schema.bats` for rejection and resolver cases,
 and `./run-tests` for the repository gate.
+
+## Hardware policy [EXISTS: proof-gated firmware sweep]
+
+[`manifests/hardware/module-classes.yaml`](../manifests/hardware/module-classes.yaml)
+defines hardware classes and preserved firmware roots. Families declare excluded
+classes and sweep candidates; boards can add excluded classes back. The resolver
+emits deduplicated firmware prefixes, module globs and Kconfig symbols, and forwards
+the firmware parameters into mkosi. The platform layer sweeps those firmware
+prefixes after installing firmware packages, retaining any prefix requested by
+an installed module or built-in driver and keeping everything when that inventory
+cannot be read completely or its metadata is malformed. Preserved and Bluetooth roots remain
+protected. Kernel configuration is unchanged; x86 declares no exclusions and
+resolves an empty sweep list. See the [prune contract](bluetooth-firmware-closure.md#what-the-prune-may-and-may-not-delete).
+
+See [the policy contract](#hardware-class-policy-exists-resolver-firmware-sweep-and-kernel-exclusions) for field ownership, validation
+and the emitted parameters.

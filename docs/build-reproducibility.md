@@ -12,8 +12,9 @@ installed package is a fatal build error, not a null hash or a placeholder.
 **Deliberate wall-clock exception:** every real runtime postinstall writes
 `/etc/ceralive/image-version` as one UTC `YYYYMMDDTHHMMSSZ` line (mode 0444),
 using `date -u +%Y%m%dT%H%M%SZ` at the writing step rather than the pinned
-`SOURCE_DATE_EPOCH`. This makes a later rebuild of the same commit orderable by
-`dpkg --compare-versions` for the cross-repo OS-update anti-downgrade check.
+`SOURCE_DATE_EPOCH`. This timestamps a rebuild, not an OS release. Only the explicit CalVer in
+`/etc/ceralive/os-release-version` compares to a signed channel version.
+Native RAUC CMS/verity signatures vary. See [release identities](../README.md#reproducible-builds).
 It means images built at different times are intentionally **not byte-identical**
 even with all other inputs fixed; the existing `/etc/ceralive/image-build-commit`
 remains the separate, unchanged source/audit identity.

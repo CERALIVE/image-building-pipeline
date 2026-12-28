@@ -59,7 +59,7 @@ just building the real upstream release.
 ## Where it lives — ENTRY plus concern modules
 
 Mirrors the "`build-kernel.sh` and `assemble-disk.sh` are ENTRIES plus concern
-modules" shape this repo already uses everywhere (`AGENTS.md` KEY FACT), at
+modules" shape this repo already uses everywhere ([build entry modules](agents/key-facts.md#build-entry-modules)), at
 RAUC's own, much smaller scale (no ccache, no memory-derived `-j` clamp, no
 multi-hour compile):
 

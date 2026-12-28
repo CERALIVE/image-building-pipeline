@@ -728,6 +728,8 @@ mention it too, so reordering silently swaps which block the gate's tests execut
 All 26 runtime `[N/9]` log strings are byte-identical to the pre-split file, and
 the `DRY_RUN=1` build plan is byte-identical for all three shipped boards.
 
+<a id="build-entry-modules"></a>
+
 **`build-kernel.sh` and `assemble-disk.sh` are ENTRIES plus concern modules —
 the same shape again, and the same four rules** [EXISTS]
 
@@ -1119,7 +1121,7 @@ resolves no verdict, PKI or evidence root by proximity to its own checkout.
 Desktop daemon is REFUSED — a `chown` is the wrong tool for both** [EXISTS]
 
 `mkosi/cache/<board>/*base.cache` is a real Debian rootfs snapshot. The
-canonical containerized build writes it as **uid 0**; a `--native` build writes
+canonical containerized build writes it as **uid 0**; a `MKOSI_NATIVE=1` build writes
 it as the **invoking user**. mkosi 26 will not reuse a cache tree whose owner uid
 is not its own (`have_cache`, `mkosi/__init__.py`) — with `--force` (which
 `lib/orchestrate.sh` always passes) `remove_image_cache` becomes
@@ -1191,29 +1193,18 @@ both at download and when installing them into a disposable build venv. The
 runtime venv installs the locally built mkosi wheel against its recorded
 SHA-256. Both installs disable the package index. The Dockerfile and lock
 both affect builder cache identity.
-`.mkosi-version` tracks the release version. Native builds
-(`--native` / `MKOSI_NATIVE=1`) are opt-in and require mkosi ≥ 26 + Python ≥ 3.12
-on a Debian trixie+ host. See [`docs/host-support.md`](../host-support.md)
-for the full host matrix.
+`.mkosi-version` tracks mkosi. Native mode needs Debian trixie+, mkosi ≥ 26, Python ≥ 3.12, `mksquashfs` and verity-capable host `rauc` for bundle signing and verification.
+RAUC package and kernel builders still use Docker. Real RK3588 fetches need `jq`, `gpg` and `gpgv`. See [host tools](../host-support.md#shared-host-tools)
+and [plan and build commands](../../README.md#quick-start) before use. A single-board plan replaces
+`mkosi/.staging/<board>`; a multi-board preview lists boards only. `--variant` is single-board only.
 
-```bash
-./build <board>                       # single board, e.g. ./build rock-5b-plus
-./build --all                         # every manifest in manifests/boards/
-./build --only rock-5b-plus,x86-minipc  # validated subset
-DRY_RUN=1 ./build <board>             # resolve + fetch plan only
-./build <board> --native              # opt-in native build (trixie+ host only)
-MKOSI_NATIVE=1 ./build <board>        # same, env-var form
-./build <board> --variant edge        # the production default, named explicitly
-./build <board> --variant edge-test   # debug sibling (KASAN/lockdep); NEVER released
-```
-
-Entry: `build` → `lib/orchestrate.sh`. Produces `.raw` sysext bundles and
-`.raucb` A/B RAUC OTA packages. See [`docs/dev-loop.md`](../dev-loop.md).
+Entry: `build` → `lib/orchestrate.sh`. A full RK3588 build produces a `.raw` disk and
+`.raucb` OTA bundle. See [development](../dev-loop.md).
 
 **x86 disk assembly — full A/B GRUB (Task 12)** [EXISTS]
 
-`./build x86-minipc` now produces a flashable `.raw` with RAUC **A/B** boot (was:
-deferred `TODO(x86-disk)`, rootfs.tar only). x86 boots UEFI → GRUB from an EFI System
+The offline x86 assembly path implements RAUC **A/B** boot (formerly rootfs.tar only).
+Real builds stop earlier at the unimplemented authenticated non-Armbian BSP fetch. x86 boots UEFI → GRUB from an EFI System
 Partition with RAUC's **native `bootloader=grub`** backend: `lib/assemble-disk-x86.sh`
 (the offline x86 producer, parallel to the RK3588 `assemble-disk.sh`) lays the ESP
 (`grub-mkstandalone` removable-path `/EFI/BOOT/BOOTX64.EFI` + `grub.cfg` + `grubenv`)
@@ -1222,7 +1213,7 @@ assembly stay zero-diff (G3/SC6). The earlier `bootloader=custom` countdown scaf
 is RETAINED, unchanged, only as the offline rollback-contract harness
 (`qemu-x86.sh --fallback-selftest`, `test-x86-fallback.sh`). Full rationale +
 VERIFY-FIRST finding: [`mkosi/platform/x86/README.md`](../../mkosi/platform/x86/README.md) §2.
-The signed `.raucb` OTA bundle is now emitted on the x86 path too: the `efi`/`grub`
+If reached, the x86 stage also builds a signed `.raucb`: the `efi`/`grub`
 Stage-4 branch calls `build-bundle.sh` after `assemble-disk-x86.sh`, alongside the
 `.raw`, stamped with the board-specific `COMPATIBLE_STRING` (`ceralive-<board-id>`).
 `build-bundle.sh` is board-agnostic, so the x86 path mirrors the RK3588 `custom`
@@ -1231,7 +1222,7 @@ path verbatim.
 **Rock 5B+ production A/B contract** [EXISTS]
 
 `rock-5b-plus.yaml` resolves `single_slot_fallback: false` with RAUC
-`bootloader=custom`. The RK3588 assembler emits a 14,800 MiB factory image, writes
+`bootloader=custom`. The RK3588 assembler defaults to a 10,240 MiB factory A/B image, writes
 the same bootable baseline into `rootfs_a` and `rootfs_b`, seeds A as primary, and
 passes `rauc.slot=A|B` on every automatic/manual boot path. The custom backend marks
 the inactive target bad before installation. With `activate-installed=false`, a
@@ -1241,7 +1232,7 @@ boot back.
 Both rootfs slots explicitly mount the shared XBOOTLDR p1 at `/boot`; relying on
 automatic discovery would fail because each slot's kernel makes `/boot` non-empty.
 
-`tests/preflash-verify.sh` requires `--target-size-bytes` and rejects wrong GPT
+`tests/preflash-verify.sh` requires `--keyring` and `--target-size-bytes` and rejects wrong GPT
 starts/sizes or labels, a missing idblock or second-stage FIT, external FIT payloads
 whose declared extents exceed the image/8 MiB budget or whose SHA-256 nodes mismatch,
 malformed compiled boot metadata, either slot missing its arm64 kernel/board DTB/initrd, stale boot
@@ -3276,9 +3267,8 @@ incident: immediately before the 2026-08-03 bench reboot, the running B state wa
 `BOOT_ORDER=A B`, `BOOT_A_LEFT=3`, `BOOT_B_LEFT=0`; the board did not return after A
 was selected and did not return to the network; whether A failed to boot or booted
 without network remained undetermined, and automatic rollback to B was unavailable.
-See the full failure timeline and selector analysis in
-[`.omo/evidence/device-platform-wave4/task-hdmirx-audio-fix-boot-proof.md`](https://github.com/CERALIVE/ceralive/blob/master/.omo/evidence/device-platform-wave4/task-hdmirx-audio-fix-boot-proof.md)
-§3–§4. Do not infer recovery or hardware state from this incident; the lesson is the
+Historical source: `task-hdmirx-audio-fix-boot-proof.md`, sections 3 and 4
+(private evidence, not distributed in this checkout). Do not infer recovery or hardware state from this incident; the lesson is the
 precondition.
 
 **Mandatory rule:** before initiating **any** reboot into a freshly RAUC-installed slot
@@ -3573,9 +3563,9 @@ build-state stores that materially shorten a production rebuild:
   step, because mkosi may create mode-700 root-owned entries.
 
 The persistent self-hosted runner also clears exactly the ignored generated
-paths `mkosi/build` and `mkosi/cache` in a digest-pinned, network-disabled
+paths `mkosi/build`, `mkosi/cache` and `.mkosi-workspace` in a digest-pinned, network-disabled
 cleanup container before checkout and in an `always()` step after the job. The
-post-run cleanup happens after a successful cache save. This bounded allowlist
+post-run cleanup follows the conditional cache-save step. Secret cleanup is separate. This bounded allowlist
 lets `actions/checkout` keep its normal clean checkout while recovering from a
 host interruption that skipped post-run cleanup; it never deletes the checkout,
 staging inputs, image outputs, QEMU state, release artifacts, or trust material.
@@ -3603,7 +3593,7 @@ require the production candidate and physical real-HW jobs to pass, then create
 the next unused patch tag at that same proven commit. Never use a new tag as the
 first production execution of the repair, and never move or rerun the failed tag.
 
-The Rock 5B+ raw's 14,800 MiB logical geometry is intentional and starts sparse.
+The historical Rock 5B+ raw was 14,800 MiB. The sparse factory A/B default is now 10,240 MiB.
 Every construction/parity check and the release workflow's `preflash-verify.sh`
 gate reads that uncompressed raw. Both a local full build and candidate sealing run
 `ci/seal-raw-candidate.sh`, which deliberately uses `xz -T0 -6` and verifies the
@@ -3740,28 +3730,45 @@ Guards: `tests/rauc-transition-contract.test.sh`,
 `tests/update-capabilities.test.sh`, `tests/kernel-config-fragment.bats`, and
 the file-backed real-RAUC service contract.
 
+<a id="verified-local-slot-mirror"></a>
+
 **Verified local slot mirror (`ceralive-slot-sync`, task 26) — a local rsync
 mirror of the healthy booted slot onto the other, lagged one, entirely outside
-`rauc install`** [EXISTS — artifact code-complete; the lagged-mirror orchestrator
-that starts it is a later task]
+`rauc install`** [EXISTS — artifact code-complete; the original later-task note referred to
+CeraUI orchestration, now covered by [Update Paths](../../README.md#update-paths--unified-orchestrator-image-qualification-partial)]
 
 `/usr/libexec/ceralive/ceralive-slot-sync` closes a gap RAUC's own A/B model
 cannot see: RAUC only knows about a slot it wrote through `rauc install`, so an
 apt package update on the BOOTED slot (the software-update path CeraUI's
 `system.startUpdate()` drives) leaves the OTHER slot silently stale — and if
 that stale slot is ever activated (rollback, a bench A/B flip, an operator
-mistake), it boots an old, unpatched image. `check` prints every gate INPUT as
-JSON and takes no lock; `run` takes `/run/lock/ceralive-update.lock`, then
+mistake), it boots an old, unpatched image. `check` is read-only and takes no locks. Exit 0 means it
+reported a diagnostic, not that a copy can proceed. Inspect `would_refuse` and
+`refuse_reason` (first reason); network and selector checks have no separate JSON fields.
+A later `run` can refuse with exit 75 even after a successful diagnostic.
+
+`run` takes `/run/lock/ceralive-update.lock`, then
 `/var/lib/dpkg/lock-frontend`, then `/run/lock/ceralive-rauc-activate.lock`
 (all nonblocking, in that order, held for the
-whole operation) and refuses (exit 75, named reason) on the first of six gates
-to fail: `/run/ceralive/partlabel-guard.failed` present, `dpkg --audit`
+whole operation). Busy locks refuse admission. Core refusals include: `/run/ceralive/partlabel-guard.failed` present, `dpkg --audit`
 non-empty, RAUC `Operation` != idle (`busctl get-property … Installer
 Operation`), the OTHER rootfs-class slot installed-but-not-activated (a genuine
 pending OTA must never be silently overwritten), `rauc-hawkbit-updater.service`
 active, or `healthy-state.json` (todo 27) not matching the current boot_id +
 dpkg status sha256 + build_id — the G3 lagged-mirror gate: only a state that has
 already survived a reboot and the boot healthcheck may ever be mirrored.
+Invalid kernel state or a kernel in `staging`, `staged`, `armed`, `activating` or
+`activated` also blocks the mirror. Unreadable network evidence fails closed.
+With a saved autoconnect Wi-Fi station, require a usable IPv4 default route on an
+up link other than a hotspot, mesh or ad hoc interface. Ethernet can qualify.
+Without such a saved station the route is not required.
+
+Outside native GRUB, `boot.scr` must import the version-3 record, the record must
+be readable as version 3 and BOOTED must appear in its order. Slot-sync rechecks
+that order after marking OTHER bad and refuses to write while OTHER remains listed.
+Native GRUB instead clears the target OK bit; its order need not change. This exception
+does not relax the kernel stager's selector requirements.
+
 The receipt must identify the booted slot. If a booted overlay exists it must
 carry a complete, consistent confirmed identity matching the running release
 and installed version before either writer revokes OTHER.
@@ -3797,7 +3804,7 @@ from this receipt instead), recheck both overlays and the journal, then
 Slot-sync and kernel staging load the mirror library and check for
 `slot_mirror_copy_verify` before changing OTHER. A failed mirror stops the
 transaction before receipt publication, kernel installation or mark-good.
-Both roots must complete `dpkg --verify`. Compare only stdout. Status 0
+Both roots must complete `dpkg --verify`. Compare sorted, pruned stdout only. Status 0
 succeeds. Accept status 1 only with empty stderr and nonempty stdout made
 up of RPM-format file findings (missing, mode or digest differences).
 Check this before pruning. Any other status aborts, even if both roots
@@ -3806,8 +3813,8 @@ produce the same output. The target stays bad after a failed copy or check.
 Pre-mirror repair accepts only e2fsck rc 0 or 1 (corrected); every other result
 aborts before mounting or copying and leaves the target bad. This repairs the
 orphan-list metadata left by a crash during dpkg that rsync cannot clear (F-B3,
-Orange Pi Drill B). Both fsck phases log their outcomes; the final `-fn` check
-is unchanged. SIGTERM during pre-repair terminates its process group and exits
+Orange Pi Drill B). Both fsck phases log their outcomes; the final read-only `-fn` check
+requires rc 0. SIGTERM during pre-repair terminates its process group and exits
 143, just as during rsync, without marking the slot good. This correction is
 host-tested only; re-running the physical drill on the fixed script is separate.
 In e2fsprogs 1.47.2, rc 2/3's reboot bit is set only for a mounted root; it is
@@ -3848,7 +3855,7 @@ the script's open flock'd lock fd — killing only the parent orphans that child
 which then keeps the lock held for as long as it happens to keep running,
 producing a spurious `update-lock-busy` refusal on the very next invocation.
 
-Tests: `tests/slot-sync.test.sh` — the full six-gate + two-lock refusal matrix,
+Tests: `tests/slot-sync.test.sh` — core, kernel, network, selector and three-lock refusals,
 the `check` JSON shape, the dpkg-verify comparison (either check failing or
 a mismatch aborts, identical
 non-empty passes, a prune-paths.list-matched difference is a non-issue), the
@@ -4120,12 +4127,10 @@ consecutively (runs 35908389533 and 35911623365 at `6614ada`).
 the FAMILY deltas — so every directory glob had to be taught the difference** [EXISTS]
 
 `CERALIVE_DEBUG_IMAGE=1` now selects a package set as well as an access posture.
-`manifests/packages/development.delta.list` carries 18 packages — `python3`,
-`strace`, `tcpdump`, plus the fifteen T17 diagnostics the `debug-toolset` sysext
-add-on ships — and `lib/orchestrate.sh` appends it to `$SHARED_PACKAGES` **only**
-on that branch. With the flag unset or `0` the resolved set is byte-identical to
-todo 31's measured baseline: 48 packages, `shared.list` + the resolved
-`<family>.delta.list`, nothing else.
+`manifests/packages/development.delta.list` carries 18 packages including `ffmpeg`,
+not PulseAudio. `lib/orchestrate.sh` appends the delta to `$SHARED_PACKAGES` **only**
+on the debug branch. With the flag unset or `0`, production uses `shared.list` plus
+`<family>.delta.list`. The 48-package count was the historical Todo 31 baseline.
 
 **The trap, and it is the whole reason this is a KEY FACT.** The file is keyed on
 the BUILD VARIANT, not on a board family, but it keeps the `.delta.list` suffix
@@ -4164,7 +4169,7 @@ the network, on an ordinary production image, no reflash. The delta is the BENCH
 route — baked in so a developer debugging the boot / first-boot window has the tools
 before any network or add-on manager exists. `lib/build-feature-sysext.sh` reads a
 `--deb-staging` tree and no package `.list` at all, so it is completely unaffected.
-Keep the two sets equal.
+The original goal of matching toolsets does not override the PipeWire exclusion.
 
 **On-device BUILD tooling is still refused, in both variants.** `removed.md` §(e)'s
 compiler/VCS/runtime entries (`build-essential`, `cmake`, `gdb`, `git`, `nodejs`,
@@ -4172,10 +4177,9 @@ compiler/VCS/runtime entries (`build-essential`, `cmake`, `gdb`, `git`, `nodejs`
 compiled on a CeraLive board, and a debug image whose only difference from
 production should be diagnostic must not become a materially different system.
 
-`pulseaudio` is in the delta because it is in the add-on's `provides`, and it is
-inert: bookworm ships only USER units (`/usr/lib/systemd/user/pulseaudio.{service,socket}`)
-and this appliance has no user session, so it never autostarts and never contends
-with `alsasrc` for the capture device. Do not enable it system-wide.
+**Historical Bookworm delta:** `pulseaudio` was included for compatibility with
+the add-on and stayed inert without a user session. Do not enable it system-wide.
+The current Trixie delta excludes it because it conflicts with `pipewire-alsa`.
 
 Guards: `tests/package-contract.bats` §30 (15 tests — the exact 18-package content, zero
 duplication against `shared.list` or either family delta, the production selection
@@ -4189,10 +4193,10 @@ the name-skip in `runtime_pkg_list_files` fails 5 of them.
 
 **Image size gate — BLOCKING at 3.5 GB on RK3588 (1.5 GB on x86), at `[6c/9]`** [EXISTS]
 
-`lib/measure-size.sh` runs as `orchestrate.sh`'s `[6c/9]` stage on every real
-build, between the `[6/9]` tar emit and the `[7/9]` parity check. If the normalized
-rootfs tar exceeds its board's ceiling the build `die`s there, so no `.raw` and no `.raucb`
-are cut. The threshold is post-slim (locale strip, final apt-cache cleanup,
+`lib/measure-size.sh` runs at `[6c/9]` between tar emit and parity for full device builds.
+Dry runs never reach it; parity without boot BSP warns and skips. Non-shipping kernel variants
+report only. A debug package delta alone skips only the relative comparison. Exceeding the absolute
+limit on a releasable kernel aborts before `.raw` or `.raucb` output. The threshold is post-slim (locale strip, final apt-cache cleanup,
 appliance payload pruning, and the Mesa software-GL prune below already applied).
 See [`docs/size-notes.md`](../size-notes.md) §10 for the wiring and the
 levers used to reach it.
@@ -4336,6 +4340,8 @@ Guards: `package-contract.bats` §28 (entries present; the `dri/*` widening reje
 locale strip not clobbered by sharing the key; the packages never `apt remove`d).
 Full ledger: [`docs/size-notes.md`](../size-notes.md) §9.
 
+<a id="manual-stream-guard"></a>
+
 **OTA-during-stream guard — refuses to update while a stream is live** [EXISTS]
 
 **There are three defined update paths: CeraUI apt, capability-gated CeraUI OS,
@@ -4369,7 +4375,7 @@ stopped OR not-installed unit reads `inactive` and never blocks). The list
 `srtla-send.service` (bonding SENDER). The sender unit was missing — a device
 mid-broadcast through the bonding sender could be updated out from under the
 stream; the guard now checks `srtla-send.service` too. Don't drop the receiver
-check: a single image runs either role. Proof: `run-tests` section 16.
+check: a single image runs either role. Unit proof: [runtime-services.bats](../../tests/runtime-services.bats) section 16 reconstructs this guard with stubbed `systemctl`, not an image boot.
 
 **`/data` migration MUST seed the `public` frontend symlink — else `/` 404s** [EXISTS]
 
@@ -4423,6 +4429,8 @@ bug the `systemd-ordering-cycle` graph check cannot see. Offline guard:
 seeds the exact 0-byte-regular-file bug state, runs the real function, and proves
 the result is the stub symlink — resolves through it, is idempotent, and
 force-replaces a stale link). Wired into `run-tests`.
+
+<a id="ceraui-build-stamps"></a>
 
 **CeraUI's `revision`/`version` stamps follow the booted slot** [EXISTS]
 
@@ -4964,6 +4972,8 @@ evicted. Use `journalctl -k`, `/sys/class/bluetooth/`, and `lsmod` — never a b
 `postinst-wiring.bats` "runtime packages: bluez is installed so the Bluetooth adapter is
 usable".
 
+<a id="system-audio"></a>
+
 **SYSTEM-MODE PIPEWIRE IS THE AUDIO SERVER, AND IT RETIRED BlueALSA IN THE SAME
 RELEASE — the two BT managers are exclusive by construction, not by preference**
 [EXISTS — released-stack evidence below; Bluetooth B4 remains separate]
@@ -5207,6 +5217,8 @@ USB and UART transports. Every symbol carries its own rationale and **every tris
 parent is explicit** — `RTW88`/`RTW89` are `menuconfig` parents with no default, and
 omitting them silently discards their leaves, which is a failure this fragment has
 already shipped once.
+
+<a id="fitted-orange-mt7925"></a>
 
 **The MT7925 case is the whole justification.** On the Orange Pi 5 Plus the fitted card
 enumerates cleanly at `0002:21:00.0` / `14c3:0717` and its firmware was already on the
@@ -6161,7 +6173,7 @@ works. It is simply not asked to run.
 `postinst-lib.sh::setup_fan_curve` from the committed standalone artifacts
 `mkosi/runtime/ceralive-fan-curve.{sh,service}`) lowers the FIRST `active` trip of
 the zone bound to the `pwm-fan` cooling device to **45000 m°C (45 °C)** — one named,
-documented, env-overridable constant (`CERALIVE_FAN_TRIP_MILLIC`), clamped to a
+documented, env-overridable constant (`CERALIVE_FAN_TRIP_MILLIC`), checked against a
 20-90 °C band so a retune can never push a trip up next to `critical`. 45 °C sits just
 under the measured idle band on purpose: the fan idles at its lowest cooling level and
 keeps a little air moving, instead of staying silent and then becoming audible. Be
@@ -6213,7 +6225,7 @@ deliberately numbers everything DIFFERENTLY from the reference board — `pwm-fa
 zone's `cdev1` behind a CPUFreq `cdev0`, and the first `active` trip is index 1 behind
 a `critical` at index 0 — so any hardcoded index fails the suite. It also pins the
 critical-never-touched property, a decoy CPUFreq-only zone whose own `active` trip
-must not move, the no-`pwm-fan` no-op, idempotency/never-raise, the band clamp, the
+must not move, the no-`pwm-fan` no-op, idempotency/never-raise, out-of-band refusal, the
 loud read-back failure, and the `configure_services` wiring. `setup_fan_curve` is
 registered in `postinst-drift-check.sh`'s `CONSOLIDATED_FUNCS`; nothing was added to
 `mkosi.postinst.chroot`, which stays at 925 lines against the 950 ceiling.
@@ -6258,7 +6270,7 @@ does not declare them gets no boost — and neither shipped board's does. (They 
 also absent from both v6.1 and v6.6 outright, which is what the measurement below
 was taken against.) The equivalent therefore has to come from userspace.
 `ceralive-fan-kickstart.service` is a faithful userspace port of that mechanism —
-**including its explicit restore step**, which is the part that matters most.
+**including the restore attempt when the final readback equals the discovered maximum**. Kick success is not a prerequisite.
 
 **THE LOAD-BEARING KERNEL FACT — DO NOT "SIMPLIFY" THE RESTORE AWAY.** The obvious
 design is "write `max_state`, then stop writing and let the governor's next
@@ -6285,14 +6297,14 @@ governor **reads back the kicked value and adopts `max_state` as its own target*
 the nudge latches itself in. Both failure modes were confirmed by source reading, and
 the kernel's own `cur_state` write path is what makes them possible.
 
-Hence the shipped design, which is a bounded three-phase transaction per edge:
-**(1)** write the device's own `max_state`; **(2)** sleep exactly `CERALIVE_FAN_KICK_MS`
-(default **1000**); **(3)** write the governor's own pre-kick commanded state back —
-*unless* `cur_state` no longer reads the kick value, in which case the governor made a
-fresher decision during the window and its newer verdict is honoured instead. The
-restore is what makes the full-PWM period equal to the sleep rather than "until the
-temperature happens to leave the band", and it restores the driver's cached state so
-step_wise's `cur_state + 1` arithmetic resumes from the correct rung.
+The service handles each selected edge in three phases:
+**(1)** Try writing the device's `max_state`. A failure warns but does not remove the device from the restore list.
+**(2)** Wait `CERALIVE_FAN_KICK_MS` (default **1000**). All selected fans share that wait.
+**(3)** Read `cur_state` once. A value other than the maximum, including an empty reading, skips restoration.
+If it reads maximum, try writing the saved edge state even if the first write failed or the state changed and returned.
+A successful restore lets `step_wise` resume from the saved rung. Failure warns and can leave the fan at maximum
+until the governor's next decision. The wait is bounded, not the duration of full PWM.
+There is no continuous check that the fan remained at maximum.
 
 **Why 1000 ms and not upstream's 250 ms.** Upstream boosts inside the same
 `pwm_apply` that first energises the fan, so its clock starts at power-on. A polled
@@ -6300,10 +6312,10 @@ userspace watcher necessarily applies the boost up to one poll interval later, b
 which point the rotor is not *about to start* but already energised and stalled —
 breaking a stall wants more margin than avoiding one. 1000 ms also clears the top of
 the ~300-800 ms spin-up band of the 40-80 mm 5 V fans these SBCs use while still
-reading as a brief transient. The risk is asymmetric: because the kick always ends in
-an explicit restore, erring long costs a fraction of a second of fan noise and can
-never be a thermal risk, while erring short silently fails to fix anything. The value
-is one named, band-clamped constant (100-5000 ms) so it can be retuned on the bench.
+reading as a brief transient. A shorter wait may leave the rotor stalled. Only a final
+reading at maximum triggers a restore attempt. A missing or different reading skips it;
+a failed write can leave the fan at maximum. Timing alone cannot establish thermal safety. The value
+is one named constant (values outside 100-5000 ms are rejected) so it can be retuned on the bench.
 
 **THE FIRST RESIDENT UNIT IN THIS FAMILY, and necessarily so.** Unlike
 `ceralive-fan-curve` / `-led-status` / `-typec-policy`, this cannot be a boot
@@ -6325,8 +6337,8 @@ would break the one write this unit exists to make.
 climbing or descending under its own control) and `anything → 0` never fire, and a
 governor that jumped straight to `max_state` is already commanding full PWM so there
 is nothing to kick above — the same skip condition upstream uses (`update = duty <
-from_stopped`). The previous state is **primed from the device at startup**, never
-assumed to be 0, so a `Restart=` mid-life does not produce a spurious nudge.
+from_stopped`). At startup the script reads the previous state from the device. A missing
+or nonnumeric reading defaults to 0, so the next intermediate state can trigger a spurious kick.
 
 **Discovery is generic, and hardcoding is the trap — same lesson as `setup_fan_curve`.**
 `cooling_device4`/`hwmon7` are registration-order artefacts. The script scans
@@ -6356,7 +6368,7 @@ deliberately puts `pwm-fan` at `cooling_device6` with `max_state` **6** — not 
 reference board's `cooling_device4`/`max_state 4` — behind a decoy CPUFreq
 `cooling_device2` that must never be written, so any hardcoded index and any
 hand-invented kick value fails the suite. It pins the kick→restore round trip against
-a `cur_state` timeline sampled at the monitor's sleep boundaries, the bounded window, all three
+a `cur_state` timeline sampled at the monitor's sleep boundaries, the configured wait, all three
 never-fire edges, startup priming, the mid-kick governor-re-assert race, a
 second cooldown/reheat cycle firing again (the property that makes a oneshot wrong),
 the `max_state`-is-READ-never-a-literal contract, the no-`pwm1`/`mode`/trip rule, the

@@ -1,18 +1,19 @@
-# Kernel freeze contract — the boot stack changes only via RAUC
+<a id="kernel-freeze-contract--the-boot-stack-changes-only-via-rauc"></a>
+
+# Kernel freeze on the running slot
 
 **Status:** `[EXISTS]` — baked by every image built from this pipeline.
 
-The kernel, device tree, U-Boot and firmware on a CeraLive device change **only**
-when a full-image RAUC bundle writes a new rootfs slot. They are never changed by
-`apt` on the running device. This document states that contract, the two
-mechanisms that enforce it, exactly what each one does *not* cover, and how it
-interacts with RAUC.
+The running slot's kernel, device tree, U-Boot and firmware are frozen against ordinary APT upgrades.
+A full RAUC bundle writes the inactive rootfs. On capable images CeraUI can also request
+[other-slot kernel staging](kernel-staging.md) [PARTIAL]. This does not replace the selector
+or activate a trial. The holds and supplementary pins below protect the running system.
 
 ---
 
 ## 1. Why the boot stack cannot be an apt package like any other
 
-[`docs/partition-contract.md`](../../docs/partition-contract.md) §1 rule 3 is the
+[`docs/partition-contract.md`](partition-contract.md) §1 rule 3 is the
 root of it:
 
 > 3. **Kernel rides with the rootfs.** Kernel/DTB/initrd are inside each slot's `/boot`, so an
@@ -36,7 +37,7 @@ break both halves of that:
   Half-updating that mid-uptime is how a board reboots into a slot with modules
   for a kernel that is no longer there.
 
-The sanctioned path for a kernel change is therefore: rebuild the image, publish
+For a full OS change: rebuild the image, publish
 a signed `.raucb`, let RAUC write the **inactive** slot, and reboot into it under
 the bootcount budget with a healthcheck-gated mark-good.
 
@@ -52,17 +53,16 @@ U-Boot package name differs, so a literal list would freeze one board only:
 | `kernel_packages` | `linux-image-7.2.0-ceralive-rk3588` | `linux-image-7.2.0-ceralive-rk3588` |
 | `dtb_packages` | *(empty)* | *(empty)* |
 | `uboot_packages` | `linux-u-boot-rock-5b-plus-edge` | `linux-u-boot-orangepi5-plus-edge` |
-| `firmware_packages` | `armbian-firmware` | same |
+| `firmware_packages` | `armbian-firmware-full` | same |
 
 Three things about that table are worth reading carefully:
 
-- **The kernel package is the one this build produced**, not one fetched from an
-  archive. It is still installed from the same local, build-time-only package
+- The image uses the pinned source kernel or its [verified release](kernel-build-from-source.md#released-kernel-reuse-exists). It is still installed from the same local, build-time-only package
   directory, so the freeze applies to it identically.
 - **`dtb_packages` is empty on every track**, because `make bindeb-pkg` ships the
   in-tree DTBs inside the `linux-image` deb. A three-package freeze is the correct
   production shape, not a partial one.
-- **`firmware_packages` is `armbian-firmware` alone.** It used to also carry the
+- **`firmware_packages` is `armbian-firmware-full` alone.** It used to also carry the
   proprietary `libmali-valhall-g610-*` blob, which was frozen with the rest
   because it was kernel-coupled GPU userspace. That blob was retired with the
   vendor kernel track — mainline binds the Mali-G610 with the in-tree `panthor`
@@ -96,7 +96,7 @@ carries the negative assertion, and
 freeze in place.
 
 **There is no `unattended-upgrades` on this image**, and there must not be. The
-device's update path is RAUC for the OS and an operator-driven apt transaction for
+device's update path is RAUC for the OS and a CeraUI-orchestrated apt transaction for
 the app layer; an automatic upgrade daemon would be answering a question this
 appliance does not ask.
 
@@ -185,8 +185,7 @@ plainly:
   the kernel it ships is the kernel its holds pin, with no coupling between
   consecutive releases.
 
-The practical consequence for an operator: a RAUC update is the *only* thing that
-moves the kernel, and it moves it wholesale. There is no state to unhold first and
+The practical consequence for an operator: a full RAUC update moves the kernel wholesale. There is no state to unhold first and
 nothing to re-hold afterwards.
 
 The first Bookworm → Trixie/mainline update is pinned to the fleet's RAUC 1.8
@@ -222,14 +221,14 @@ been kept back"* and emits no `Inst linux-image-…` line.
 
 ## 7. Changing the frozen kernel deliberately
 
-The supported route is a new image:
+For a new image (not the separate CeraUI staging path):
 
 1. Re-pin the kernel in `manifests/families/rk3588.yaml` — the `kernel_source`
    `tag`/`commit` and `patches_commit`, plus the `kernel_release` /
    `package_version` / `kernel_packages` names those imply. (The prebuilt-BSP
    route through `manifests/armbian-bsp-deb-versions.txt` +
-   `manifests/bsp-baseline.json` retired with the vendor kernel track; that file
-   now pins only U-Boot and firmware.)
+   `manifests/bsp-baseline.json` retired with the vendor kernel track; the BSP version list
+   now pins U-Boot and firmware.)
 2. Build, publish the signed `.raucb`, roll it out. RAUC writes the inactive slot;
    the new slot's own holds pin the new kernel.
 
@@ -254,5 +253,5 @@ from that board about a released image.
 | Drift gate registration | `ci/postinst-drift-check.sh` `CONSOLIDATED_FUNCS` |
 | Behavioural suite (hold set, pin file, fail-closed legs, real `apt-get -s upgrade`) | `tests/kernel-freeze-guardrails.test.sh` |
 | Structural guards | `tests/package-contract.bats` §31 |
-| Partition rule this enforces | [`docs/partition-contract.md`](../../docs/partition-contract.md) §1 rule 3 |
+| Partition rule this enforces | [`docs/partition-contract.md`](partition-contract.md) §1 rule 3 |
 | What a dev-push may and may not replace | [`dev-loop.md`](dev-loop.md) → "What is and isn't updated" |

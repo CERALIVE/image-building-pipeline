@@ -167,7 +167,7 @@ first relocate off `/etc`+`/var`). Do not implement it in this pipeline.
 
 **What:** the ONLY `Format=disk` image — turns the finished `app` rootfs tree into
 the actual flashable, partitioned disk per the FROZEN
-[`docs/partition-contract.md`](../../docs/partition-contract.md) §3 (v2).
+[`docs/partition-contract.md`](../docs/partition-contract.md) §3 (v2).
 
 ```
 (16 MB raw gap, no GPT entry) | boot vfat 256M | rootfs_a ext4 4096M

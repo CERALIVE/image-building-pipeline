@@ -569,3 +569,18 @@ Installed drift is advisory because operator-driven APT updates are legitimate;
 it does not waive or strengthen the independent release-pin verdict.
 Automated inventory collection or surfacing this in CeraUI belongs in a
 separate diagnostics change. No new board observations are claimed here.
+
+## Package migration evidence
+
+The [UVC package migration](uvc-package-migration.md) is [EXISTS]: the pipeline
+pins the released, APT-served `gstreamer1.0-libuvcsrc=2026.9.0` on both architectures.
+This is an input migration, not a claim that a new image was built or flashed.
+
+The update-system integration branch now selects `ceralive-apt-credentials=1.0.1`
+as an app-layer package rather than baking CI's APT client key into the runtime
+image. Its `apt-credentials-v1.0.1` GitHub release is published and served on
+stable; both bench boards installed `1.0.1` and authenticated through the enforced
+mTLS path. Catalog refresh alone does not establish APT-channel availability.
+The authenticated release-currency refresh records
+the new component even when its previous catalog predates it; it still fails
+on a downgrade of any previously recorded component. This is not a shipped-image claim.

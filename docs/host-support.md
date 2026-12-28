@@ -6,28 +6,27 @@ each one needs. The focus is the Stage-4 **disk-assembly** path
 `mkfs.ext4 -d`, `mcopy`, `sgdisk`, `dd` — and the loop-device / mount / binfmt
 support each host provides to a container.
 
-> Evidence for every claim below — live container runs of the real assembly
-> primitives, loop/binfmt probes, and the external citations — is in
-> [`../../test-results/task-16-host-spikes.txt`](../../test-results/task-16-host-spikes.txt).
+> Historical evidence: `task-16-host-spikes.txt` recorded assembly primitives,
+> loop/binfmt probes and citations. That log is not part of this checkout.
+> See [local engine restrictions](#local-container-engine) and [build prerequisites](../README.md#quick-start) before running examples.
 
 ---
 
 ## TL;DR — the one fact that decides everything
 
-**The disk-assembly stage is loop-free and rootless by design.** It never calls
-`losetup`, never `mount(2)`s a partition, and never needs root. It operates on a
-*flat* image file with offline tools and a single `dd`:
+**RK3588 assembly uses flat files and offline tools**, not mounted loop partitions.
+The factory path writes each populated root separately and places the boot region with its own `dd`.
 
-| Step | Tool | Loopback? | Root? | `assemble-disk.sh` |
-|---|---|---|---|---|
-| GPT pre-seed (16 MB gap) | `sgdisk` | no | no | `:302` |
-| Partition + ext4 format | `systemd-repart --offline=yes` | no | no | `:311` |
-| Populate `rootfs_a` | `mkfs.ext4 -d <dir>` | no | no | `:238` |
-| Format boot region | `mkfs.vfat` | no | no | `:328` |
-| Fill boot partition | `mcopy` (mtools) | no | no | `:166` |
-| Land regions at offsets | `dd conv=notrunc` | no | no | `:244,330` |
+| Step | Tool | Owner |
+|---|---|---|
+| GPT pre-seed (16 MiB gap) | `sgdisk` | [build_disk](../lib/assemble-disk.sh) |
+| Partition and format | `systemd-repart --offline=yes` | [build_disk](../lib/assemble-disk.sh) |
+| Populate both factory slots | `mkfs.ext4 -d`, `tune2fs` | [make_slot_image](../lib/disk/slot-image.sh) |
+| Format boot region | `mkfs.vfat` | [build_disk](../lib/assemble-disk.sh) |
+| Fill boot partition | `mkimage`, `mcopy` | [populate_boot_partition](../lib/disk/boot.sh) |
+| Write regions at offsets | `dd conv=notrunc` | [populate_rootfs_slot](../lib/disk/slot.sh) and `build_disk` |
 
-This was proven on the live host by running steps [A]–[D] inside an
+The historical spike tested assembly primitives only, running steps [A]–[D] inside an
 **unprivileged** `debian:trixie-slim` container with **no `/dev/loop*` present** —
 all passed. So the famous *"Docker Desktop doesn't expose loop devices"*
 limitation **does not block CeraLive assembly**: we never use loop devices.
@@ -49,6 +48,18 @@ chroot ⇒ `CAP_SYS_ADMIN`) — **not** for assembly.
 
 ---
 
+## Shared host tools
+
+Use a dedicated Linux checkout. Single-board plans recreate `mkosi/.staging/<board>` and may probe the local proxy.
+Provide Bash, Python 3 with [PyYAML and jsonschema](../ci/requirements-ci.txt), `ar`, GNU `tar`, `flock`, curl ≥ 7.71.0,
+`sha256sum`, `xz`, `gpgv` and the Docker CLI for the default plan. Multi-board previews list names only.
+
+**Real RK3588 builds:** install Python ≥ 3.11, `modinfo`, OpenSSL, `jq` (firmware pins), `gpg` (Armbian fingerprints), `gpgv` (signatures),
+`gzip`, `zstd` for zstd archives, `dpkg` for version checks, `mkimage`, `sgdisk`, `systemd-repart`, `mkfs.vfat`, `mcopy`, `dd`, `mkfs.ext4`, `tune2fs`, `dumpe2fs`, `debugfs` and `e2fsck`.
+Use `/usr/share/keyrings/debian-archive-keyring.gpg` for RAUC sources and `ARMBIAN_APT_KEYRING` for the pinned Armbian file. Keep [first-party and signing inputs](../README.md#quick-start) separate.
+**Native mode:** on Debian trixie+ use mkosi ≥ 26, Python ≥ 3.12, `mksquashfs` and host `rauc` supporting verity, `rauc bundle` signing and `rauc info` verification with the matching keyring.
+Both modes still use system Docker for RAUC package and source-kernel compilation. Use an authorized host and prebuilt builders.
+
 ## Host support matrix
 
 The optional [offline image measurement profile](image-measurement.md) instead
@@ -61,16 +72,15 @@ network-denial/return/cancellation probe and board builds remain unrun.
 
 | Host | Status | Build mode | Live-tested here | Notes |
 |---|---|---|---|---|
-| **Ubuntu/Debian (CI)** | ✅ Fully supported | container *(or native)* | by parity¹ | Canonical CI builder. |
-| **Arch Linux** | ✅ Fully supported | container *(or native)* | ✅ yes | The host this spike ran on. |
+| **Ubuntu/Debian (CI)** | ✅ Fully supported | container (native on Debian trixie+) | by parity¹ | Canonical CI builder. |
+| **Arch Linux** | ✅ Fully supported | system Docker | ✅ yes | The host this spike ran on. |
 | **Fedora/RHEL** | ⚠️ Documented, not CI-verified | container via system Docker | no | Use a lab host or hosted CI if SELinux blocks the build. |
 | **macOS Apple Silicon** | ❌ Refused (Docker Desktop) | — | no (no macOS in env) | arm64 is native and the loop limit is moot, but the VM file share carries neither real uids nor ACLs/xattrs — the build refuses the daemon. |
 | **WSL2** | ⚠️ Container-only, caveated | container *(native possible)* | no (no Windows in env) | binfmt/WSLInterop collision needs handling. |
 
 ¹ The CI builder **is** the pinned `debian:trixie-slim` image
 ([`ci/Dockerfile`](../ci/Dockerfile)) that every assembly step in
-`task-16-host-spikes.txt` ran inside; the host kernel only needs to provide a
-privileged container + arm64 binfmt, which any modern Linux CI runner does.
+`task-16-host-spikes.txt` ran inside; these assembly tests do not replace shared host prerequisites or prove a full build.
 
 Legend: ✅ = run it as-is · ⚠️ = works for the **container** build with the noted
 limitation + workaround; do **not** assume the **native** build works.
@@ -94,7 +104,7 @@ for retry timing, provenance and the unchanged verification gates.
 
 ## Privileged contract prerequisites
 
-Run the complete hardware-free gate with all four contracts required:
+Only on an authorized host with sudo, mount and network namespaces, loop devices, system D-Bus, Avahi, RAUC and a native Debian rootfs. Require all four contracts:
 
 ```sh
 CERALIVE_RUN_REAL_AVAHI_CONTRACT=required \
@@ -108,7 +118,7 @@ via `CERALIVE_KERNEL_STAGE_ROOTFS`; see [`kernel-staging.md`](kernel-staging.md)
 
 The host needs passwordless/cached `sudo`, network and mount namespace support,
 Avahi plus D-Bus tools, and the RAUC/loop/mount prerequisites described in the
-README. The Avahi harness starts its private D-Bus as the invoking user in the
+[README test gate](../README.md#full-test-gate). The Avahi harness starts its private D-Bus as the invoking user in the
 host network namespace; only Avahi enters the isolated network/mount namespaces.
 
 The Avahi fixture is small and uses a unique, mode-0700 directory under
@@ -217,7 +227,7 @@ inside ONE privilege domain, which is what
 
 ## The mkosi cache lives in ONE privilege domain
 
-The containerized build runs mkosi as uid 0; a `--native` build runs it as the
+The containerized build runs mkosi as uid 0; a `MKOSI_NATIVE=1` build runs it as the
 invoking user. Each produces a cache only its own domain owns, and mkosi will
 not reuse the other's. `assert_cache_privilege_domain` is checked before mkosi
 starts on both paths:
@@ -229,22 +239,23 @@ starts on both paths:
 | container path (uid 0) meets a user-owned cache | **warn** — root can discard it; the cost is one cold base layer, stated in the log rather than hidden |
 | native path meets a root-owned cache | **die** — mkosi cannot remove it and would fail mid-build; the message names `sudo rm -rf <cache>` and the privileged-container equivalent |
 
-Practical consequence: alternating `./build <board>` and `./build <board>
---native` on one checkout throws the base cache away every time. Pick one mode
-per checkout.
+Alternating modes used to discard the shared base cache. `lib/paths.sh` now
+selects separate `mkosi/cache/<BOARD_ID>/container` and `native` leaves. The Orange manifest uses `orangepi5-plus`, not the plan stem `orange-pi-5-plus`.
+The ownership checks still apply inside each leaf.
 
 ---
 
 ## Persistent Debian APT cache on build hosts
 
-Install the Compose plugin on an authorized Linux build runner, then run
+Before startup on an authorized Linux runner, restrict incoming TCP 3142 to trusted build hosts at the firewall.
+Compose publishes `3142:3142`, not just loopback. Install the Compose plugin, then run
 `DOCKER_CONTEXT=default ./dev-cache up` from this checkout. It uses the guarded
 system socket during runner provisioning as well. The image is pinned by OCI digest and stores downloaded
 packages in the `apt-cache` named volume; `./dev-cache down` stops the service
 without deleting the volume. `./dev-cache status` reports the listener and report
 page. On an always-on runner the Compose service's `restart: unless-stopped`
 restores it after daemon reboot; start it once during provisioning, not inside a
-per-build job. Limit incoming TCP 3142 to trusted runners with the host firewall.
+per-build job.
 
 The build probes loopback within one second when `CERALIVE_APT_PROXY` is unset,
 logs the choice, and falls back to direct acquisition when absent. Explicit
@@ -271,8 +282,7 @@ GitHub release candidate has a narrower, fail-closed resource contract: a native
 Linux Docker daemon on the `default` context and socket, at least 16 GiB visible
 to Docker, at least 16 GiB current `MemAvailable` + `SwapFree`, and at least
 24 GiB free on both the checkout and Docker-root filesystems. Docker Desktop is
-not accepted for this dedicated production job, even when it remains suitable
-for caveated local development.
+refused here and for local development.
 
 The host also needs `xz` from `xz-utils`. Image construction and preflash checks
 finish on the uncompressed sparse raw; candidate sealing then runs `xz -T0 -6`
@@ -295,7 +305,7 @@ The runner workspace is persistent, but rootful mkosi output is not allowed to
 survive as an obstacle to the next clean checkout. Before `actions/checkout` and
 again in an `always()` step after cache save, the release workflow uses the
 digest-pinned Debian cleanup image with networking disabled to remove only
-`mkosi/build` and `mkosi/cache`. The pre-checkout pass recovers when a host
+`mkosi/build`, `mkosi/cache` and `.mkosi-workspace`. Release secrets and temporary roots use a separate step. The pre-checkout pass recovers when a host
 or runner interruption prevented the prior post-run pass. Do not broaden this
 allowlist: `.staging`, `images`, `candidate`, source, and trust inputs are not
 runner-cleanup targets.
@@ -430,7 +440,7 @@ run sealed the artifact.
 ### Ubuntu/Debian (CI baseline) — ✅ fully supported
 
 The reference platform. The canonical build runs `mkosi` inside the pinned
-trixie builder; the host only provides the container runtime + kernel.
+trixie builder; host curl, firmware tools and the build inputs above still apply.
 
 **Exact requirements**
 
@@ -446,9 +456,9 @@ sudo apt-get install -y qemu-user-static binfmt-support
 grep -A2 '^enabled' /proc/sys/fs/binfmt_misc/qemu-aarch64   # flags: ... F
 ./build rock-5b-plus
 ```
+For [native mode](#shared-host-tools) on Debian **trixie+**, also install mkosi ≥ 26, Python ≥ 3.12,
+`mksquashfs` and a verity-capable `rauc` for signing and verification before `MKOSI_NATIVE=1 ./build rock-5b-plus`.
 
-Native build also works on Debian **trixie+** (needs mkosi ≥ 26 / Python ≥ 3.12
-and `debian-archive-keyring`): `./build rock-5b-plus --native`.
 
 ---
 
@@ -503,7 +513,7 @@ or use hosted CI rather than bypassing the launch guard or disabling SELinux.
 
 Docker Desktop runs containers inside a Linux VM (Virtualization.Framework /
 LinuxKit). There is **no native build path** — macOS is not Linux, so
-`--native` mkosi is impossible. Use an authorized Linux builder instead.
+`MKOSI_NATIVE=1` mkosi is impossible. Use an authorized Linux builder instead.
 
 **What's actually fine**
 
@@ -544,7 +554,7 @@ filesystem. Run the build on that Linux host, not against a remote Docker socket
 WSL2 runs a **real Microsoft-built Linux kernel**, so it is much closer to a
 native Linux host than macOS is. For a container build use system Docker
 installed inside the WSL distro, not the Docker Desktop backend or Podman.
-The `--native` path requires a distro with mkosi ≥ 26.
+The `MKOSI_NATIVE=1` path requires a distro with mkosi ≥ 26.
 
 **What's fine**
 
@@ -583,7 +593,7 @@ grep flags /proc/sys/fs/binfmt_misc/qemu-aarch64   # confirm 'F' after restart
 | Requirement | Setting |
 |---|---|
 | WSL | WSL 2 (`wsl --set-default-version 2`); kernel ≥ 5.15 |
-| Distro | for `--native`: Debian/Ubuntu **trixie+** with mkosi ≥ 26, Python ≥ 3.12 |
+| Distro | for `MKOSI_NATIVE=1`: Debian **trixie+** with mkosi ≥ 26, Python ≥ 3.12 |
 | Runtime | System Docker inside the distro, using `unix:///var/run/docker.sock` and prebuilt builder images |
 | binfmt | `qemu-user-static` **with F flag**, surviving `systemd-binfmt` (above) |
 
@@ -601,10 +611,10 @@ on hardware here and the binfmt collision is environment-specific.
 
 ## How to reproduce the spike on your host
 
-The exact harness used for the evidence file lives in the spike log header; the
-essence is:
+Historical example only. The spike used the former `v2` layout, not this checkout.
+Do not run the transcript as current setup. For a new plan use the [quick start](../README.md#quick-start).
 
-```bash
+```text
 # 1) Does the assembly run loop-free in an UNPRIVILEGED container? (the key test)
 DOCKER_CONTEXT=default python3 ci/container-engine.py docker run --rm \
   --cpus=2 --memory=2g -v "$PWD":/repo:ro debian:trixie-slim bash -euo pipefail -c '
@@ -622,8 +632,8 @@ DOCKER_CONTEXT=default python3 ci/container-engine.py docker run --rm \
 grep flags /proc/sys/fs/binfmt_misc/qemu-aarch64    # must contain 'F'
 ```
 
-A green run of (1) is the bar for calling a host "supported". (2) is only
-required when the host CPU is **not** arm64 (it is unnecessary on Apple Silicon).
+A pass demonstrated loop-free assembly primitives only. It did not test bind-mount fidelity,
+privileged mkosi or a complete image. Check binfmt for cross-architecture builds.
 
 ---
 
@@ -633,4 +643,4 @@ required when the host CPU is **not** arm64 (it is unnecessary on Apple Silicon)
 - [`ci/Dockerfile`](../ci/Dockerfile) — the pinned trixie builder (mkosi 26)
 - [`mkosi/mkosi.conf`](../mkosi/mkosi.conf) (§28-29) — binfmt/qemu-user-static cross-arch note
 - [`lib/assemble-disk.sh`](../lib/assemble-disk.sh) — the loop-free Stage-4 assembler
-- [`../../test-results/task-16-host-spikes.txt`](../../test-results/task-16-host-spikes.txt) — full evidence + external refs
+- Historical host spike: `task-16-host-spikes.txt` (external evidence, not shipped here).
