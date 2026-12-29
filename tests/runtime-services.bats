@@ -3597,27 +3597,39 @@ PW_RUNTIME_DIR() { printf '%s' "${PW_RUNTIME_SRC:-$PIPELINE_DIR/mkosi/runtime}/p
   [[ "$output" == *"enable wireplumber.service"* ]]
 }
 
-@test "pipewire: first HDMI lock after a silent boot reprobes only parked, unused HDMIIN before Start" {
-  local root="$BATS_TEST_TMPDIR/first-lock"
+hdmi_fixture() {
+  root="$BATS_TEST_TMPDIR/first-lock"
   pw_install_env "$root"
   pw_run "$root"
-  local unit="$root/etc/systemd/system/ceralive-hdmi-audio.service"
-  local watcher="$root/usr/libexec/ceralive/ceralive-hdmi-audio"
+  unit="$root/etc/systemd/system/ceralive-hdmi-audio.service"
+  watcher="$root/usr/libexec/ceralive/ceralive-hdmi-audio"
   mkdir -p "$root/sys/card7" "$root/sys/card2" "$root/proc/HDMIIN/pcm0c/sub0"
   printf 'HDMIIN\n' >"$root/sys/card7/id"
   printf 'Analog\n' >"$root/sys/card2/id"
   printf '0\n' >"$root/tick"
   cat >"$root/bin/sleep" <<'SH'
 #!/bin/bash
-t=$(( $(<"$ROOT/tick") + 1 ))
-(( t <= 12 )) || exit 1
+before=$(<"$ROOT/tick")
+t=$((before + $1))
+if [[ ${CASE:-} == start ]] && (( before < 12 && t >= 12 )); then
+  echo 12 >"$ROOT/tick"
+  "$ROOT/usr/libexec/ceralive/ceralive-audio-reprobe" HDMIIN
+  echo "$?" >"$ROOT/start"
+fi
+(( t <= 105 )) || exit 1
 echo "$t" >"$ROOT/tick"
-if (( t == 4 )); then echo RUNNING; else echo closed; fi >"$ROOT/proc/HDMIIN/pcm0c/sub0/status"
+if (( t == 4 || t == 5 )); then echo RUNNING; else echo closed; fi >"$ROOT/proc/HDMIIN/pcm0c/sub0/status"
+SH
+  cat >"$root/bin/date" <<'SH'
+#!/bin/bash
+echo $((1700000000 + $(<"$ROOT/tick")))
 SH
   cat >"$root/bin/v4l2-ctl" <<'SH'
 #!/bin/bash
 [[ "$*" == '-d /dev/hdmirx --query-dv-timings' ]] || exit 1
-(( $(<"$ROOT/tick") >= 3 )) || exit 1
+t=$(<"$ROOT/tick")
+(( t >= 3 )) || exit 1
+if [[ ${CASE:-} == flap ]] && (( t >= 45 && t < 55 )); then exit 1; fi
 echo 'Active width: 1920'
 SH
   cat >"$root/bin/pw-cli" <<'SH'
@@ -3631,21 +3643,69 @@ case "$*" in
     printf ' id 40, type PipeWire:Interface:Device/3\n device.name = "alsa_card.platform-hdmi-receiver-sound"\n' ;;
   'enum-params 40 Profile')
     echo '    Prop: key Spa:Pod:Object:Param:Profile:name (2), flags 00000000'
-    if [[ -s "$ROOT/events" ]]; then echo '      String "input:stereo-fallback"'; else echo '      String "off"'; fi ;;
+    if [[ -e "$ROOT/ready" ]]; then echo '      String "input:stereo-fallback"'; else echo '      String "off"'; fi ;;
   'enum-params 40 EnumProfile')
     echo '      String "off"'
     echo '      String "pro-audio"'
-    if [[ -s "$ROOT/events" || ${EXISTING:-} == profile ]]; then echo '      String "input:stereo-fallback"'; fi ;;
+    if [[ -e "$ROOT/ready" || ${EXISTING:-} == profile ]]; then echo '      String "input:stereo-fallback"'; fi ;;
   *) exit 1 ;;
 esac
 SH
   cat >"$root/bin/udevadm" <<'SH'
 #!/bin/bash
-echo "$(<"$ROOT/tick") $*" >>"$ROOT/events"
+t=$(<"$ROOT/tick")
+echo "$t $*" >>"$ROOT/events"
+if [[ ${CASE:-} == overlap && "$*" == *--action=remove* && ! -e "$ROOT/join" ]]; then
+  : >"$ROOT/join"
+  "$ROOT/usr/libexec/ceralive/ceralive-audio-reprobe" HDMIIN
+  echo "$?" >"$ROOT/join"
+fi
+if [[ "$*" == *--action=change* ]] && (( t >= ${AUDIO_AT:-0} )); then touch "$ROOT/ready"; fi
 SH
   chmod +x "$root/bin/"*
-  local -a watch=(env PATH="$root/bin:$PATH" ROOT="$root" CERALIVE_AUDIO_SYSFS_ROOT="$root/sys"
+  watch=(env PATH="$root/bin:$PATH" ROOT="$root" CERALIVE_AUDIO_SYSFS_ROOT="$root/sys"
     CERALIVE_AUDIO_RUN_DIR="$root/run" CERALIVE_ASOUND_ROOT="$root/proc" timeout 5 "$watcher")
+}
+
+@test "pipewire: a saved Start can reprobe when audio arrives after a passive miss" {
+  hdmi_fixture
+  CASE=start AUDIO_AT=11 run "${watch[@]}"
+  [ "$(<"$root/start")" = 0 ]
+  [ "$status" -eq 0 ]
+  [ -e "$root/ready" ]
+  [ "$(awk '/--action=change/{print $1}' "$root/events")" = $'8\n12' ]
+  [ "$(<"$root/run/audio-reprobe-HDMIIN.stamp.passive")" = 1700000008 ]
+  [ "$(<"$root/run/audio-reprobe-HDMIIN.stamp")" = 1700000012 ]
+}
+
+@test "pipewire: Start joins an in-flight passive reprobe without another remove" {
+  hdmi_fixture
+  CASE=overlap run "${watch[@]}"
+  [ "$(<"$root/join")" = 0 ]
+  [ "$status" -eq 0 ]
+  [ ! -e "$root/run/audio-reprobe-HDMIIN.stamp" ]
+  [ "$(wc -l <"$root/events")" -eq 3 ]
+}
+
+@test "pipewire: a reconnect during the second cooldown restores passive discovery" {
+  hdmi_fixture
+  CASE=flap AUDIO_AT=55 run "${watch[@]}"
+  [ -e "$root/ready" ]
+  [ "$status" -eq 0 ]
+  awk '/--action=change/ { if (n && $1-last < 30) exit 1; last=$1; n++ }
+       END { if (n != 3 || last < 55) exit 1 }' "$root/events"
+}
+
+@test "pipewire: uninterrupted video without audio stops after two passive attempts" {
+  hdmi_fixture
+  AUDIO_AT=999 run "${watch[@]}"
+  [ "$status" -eq 1 ]
+  (( $(<"$root/tick") >= 100 ))
+  [ "$(grep -c -- '--action=change' "$root/events")" -eq 2 ]
+}
+
+@test "pipewire: first HDMI lock after a silent boot reprobes only parked, unused HDMIIN before Start" {
+  hdmi_fixture
   for existing in node profile; do
     EXISTING="$existing" run "${watch[@]}"
     [ "$status" -eq 0 ]
@@ -3656,7 +3716,7 @@ SH
   [ "$status" -eq 0 ]
   local tick
   read -r tick _ <"$root/events"
-  (( tick >= 5 ))
+  (( tick > 5 ))
   for action in remove add change; do
     echo "$tick trigger --action=$action --subsystem-match=sound --sysname-match=card7"
   done | diff -u - "$root/events"

@@ -241,12 +241,15 @@ sees an input profile or source. It never selects a profile.
 
 The image installs the root-owned, mode-0755 helper
 `/usr/libexec/ceralive/ceralive-audio-reprobe`. The engine also calls it when
-the operator selects a kernel card with no PipeWire node. It accepts only an exact
-ALSA card id, sends remove, add and then change for that card, and limits attempts
-to one per card per 30 seconds, including failures.
-Video lock does not prove audio is present. The service waits 30 seconds after
-each request and allows one retry per continuous lock. If both miss, restoring
-the signal after an observed disconnect gives it another chance.
+the operator selects a kernel card with no PipeWire node. It sends remove, add
+and then change for that exact ALSA card. A passive attempt cannot spend the
+operator's 30-second retry budget. If Start arrives during a passive reprobe,
+the engine waits for the real node instead of triggering a second removal.
+
+Video lock does not prove audio is present. The watcher keeps checking for
+loss every two seconds during its 30-second cooldown. It allows one retry per
+continuous lock. An observed disconnect resets the attempt count, not the
+cooldown. A disconnect shorter than the sampling interval can go unseen.
 
 The change is required: udev
 marks a card `SOUND_INITIALIZED` only on a change event, and PipeWire skips a card

@@ -18,13 +18,18 @@ locked() {
 }
 
 attempts=0
+backoff=0
 while :; do
   sleep 2 || exit 1
-  # A transient mode during HDMI negotiation must not spend Start's cooldown.
+  # Keep sampling through the passive cooldown. Loss rearms discovery
+  # but cannot bring the next attempt forward.
+  if (( backoff > 0 )); then ((backoff-=1)); fi
+  # Ignore transient modes during HDMI negotiation.
   if ! locked; then
     attempts=0
     continue
   fi
+  (( backoff == 0 )) || continue
   sleep 1 || exit 1
   locked || { attempts=0; continue; }
 
@@ -47,7 +52,6 @@ while :; do
   fi
   [[ -r "$pcm" && "$(<"$pcm")" == closed ]] || continue
   ((attempts+=1))
-  "${0%/*}/ceralive-audio-reprobe" HDMIIN
-  # Allow one retry for late audio or a concurrent Start, never a churn loop.
-  sleep 30 || exit 1
+  "${0%/*}/ceralive-audio-reprobe" --passive HDMIIN
+  backoff=15
 done

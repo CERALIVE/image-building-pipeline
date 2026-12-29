@@ -5175,7 +5175,7 @@ re-enumerates it. The image now installs
 The root-run installer gives it mode 0755. The coordinated engine caller requests
 one re-enumeration only when a selected kernel card has no live PipeWire node.
 For passive discovery, `ceralive-hdmi-audio.service` uses the same helper
-and cooldown before selection. See [HDMI input profile](../device-services.md#hdmi-input-profile)
+with `--passive HDMIIN`. See [HDMI input profile](../device-services.md#hdmi-input-profile)
 for its signal and idle checks. `tests/runtime-services.bats` runs the installed
 watcher and helper against simulated receiver, PipeWire and udev responses.
 The helper accepts one `^[A-Za-z0-9_-]{1,32}$` id, matches it exactly against
@@ -5184,9 +5184,12 @@ card alone. The change is what brings the card back: systemd's `78-sound-card.ru
 sets `SOUND_INITIALIZED=1` only on a card change event, and PipeWire's ALSA monitor
 (`alsa-udev.c`, `get_card_nr`) ignores a card without it, so remove/add alone drops
 the card from PipeWire until its next change event, normally the next boot.
-An exclusive nonblocking card lock and
-`/run/ceralive/audio-reprobe-<id>.stamp` enforce 30 seconds between attempts,
-including failed attempts. Malformed or future stamps refuse the request.
+An exclusive nonblocking card lock serializes triggers. A separate HDMIIN
+Start lock distinguishes competing Starts from passive work already in flight.
+`/run/ceralive/audio-reprobe-<id>.stamp` limits Start attempts to one per
+30 seconds, including failures. Passive discovery respects this stamp but
+writes only `audio-reprobe-HDMIIN.stamp.passive` for its own 30-second limit.
+Malformed or future stamps refuse the corresponding request.
 Each udev command is bounded to one second; a failed remove never sends add, and a
 failed add never sends change.
 `CERALIVE_AUDIO_SYSFS_ROOT`, `CERALIVE_AUDIO_RUN_DIR`, and installer destination
