@@ -3597,6 +3597,74 @@ PW_RUNTIME_DIR() { printf '%s' "${PW_RUNTIME_SRC:-$PIPELINE_DIR/mkosi/runtime}/p
   [[ "$output" == *"enable wireplumber.service"* ]]
 }
 
+@test "pipewire: first HDMI lock after a silent boot reprobes only parked, unused HDMIIN before Start" {
+  local root="$BATS_TEST_TMPDIR/first-lock"
+  pw_install_env "$root"
+  pw_run "$root"
+  local unit="$root/etc/systemd/system/ceralive-hdmi-audio.service"
+  local watcher="$root/usr/libexec/ceralive/ceralive-hdmi-audio"
+  mkdir -p "$root/sys/card7" "$root/sys/card2" "$root/proc/HDMIIN/pcm0c/sub0"
+  printf 'HDMIIN\n' >"$root/sys/card7/id"
+  printf 'Analog\n' >"$root/sys/card2/id"
+  printf '0\n' >"$root/tick"
+  cat >"$root/bin/sleep" <<'SH'
+#!/bin/bash
+t=$(( $(<"$ROOT/tick") + 1 ))
+(( t <= 12 )) || exit 1
+echo "$t" >"$ROOT/tick"
+if (( t == 4 )); then echo RUNNING; else echo closed; fi >"$ROOT/proc/HDMIIN/pcm0c/sub0/status"
+SH
+  cat >"$root/bin/v4l2-ctl" <<'SH'
+#!/bin/bash
+[[ "$*" == '-d /dev/hdmirx --query-dv-timings' ]] || exit 1
+(( $(<"$ROOT/tick") >= 3 )) || exit 1
+echo 'Active width: 1920'
+SH
+  cat >"$root/bin/pw-cli" <<'SH'
+#!/bin/bash
+case "$*" in
+  'ls Node')
+    echo ' node.name = "alsa_input.platform-sound.stereo-fallback"'
+    if [[ ${EXISTING:-} == node ]]; then echo ' node.name = "alsa_input.platform-hdmi-receiver-sound.stereo-fallback"'; fi ;;
+  'ls Device')
+    printf ' id 11, type PipeWire:Interface:Device/3\n device.name = "alsa_card.platform-sound"\n'
+    printf ' id 40, type PipeWire:Interface:Device/3\n device.name = "alsa_card.platform-hdmi-receiver-sound"\n' ;;
+  'enum-params 40 Profile')
+    echo '    Prop: key Spa:Pod:Object:Param:Profile:name (2), flags 00000000'
+    if [[ -s "$ROOT/events" ]]; then echo '      String "input:stereo-fallback"'; else echo '      String "off"'; fi ;;
+  'enum-params 40 EnumProfile')
+    echo '      String "off"'
+    echo '      String "pro-audio"'
+    if [[ -s "$ROOT/events" || ${EXISTING:-} == profile ]]; then echo '      String "input:stereo-fallback"'; fi ;;
+  *) exit 1 ;;
+esac
+SH
+  cat >"$root/bin/udevadm" <<'SH'
+#!/bin/bash
+echo "$(<"$ROOT/tick") $*" >>"$ROOT/events"
+SH
+  chmod +x "$root/bin/"*
+  local -a watch=(env PATH="$root/bin:$PATH" ROOT="$root" CERALIVE_AUDIO_SYSFS_ROOT="$root/sys"
+    CERALIVE_AUDIO_RUN_DIR="$root/run" CERALIVE_ASOUND_ROOT="$root/proc" timeout 5 "$watcher")
+  for existing in node profile; do
+    EXISTING="$existing" run "${watch[@]}"
+    [ "$status" -eq 0 ]
+    [ ! -e "$root/events" ]
+    echo 0 >"$root/tick"
+  done
+  run "${watch[@]}"
+  [ "$status" -eq 0 ]
+  local tick
+  read -r tick _ <"$root/events"
+  (( tick >= 5 ))
+  for action in remove add change; do
+    echo "$tick trigger --action=$action --subsystem-match=sound --sysname-match=card7"
+  done | diff -u - "$root/events"
+  grep -Fq 'enable ceralive-hdmi-audio.service' "$root/calls"
+  grep -Fxq 'ExecStart=/usr/libexec/ceralive/ceralive-hdmi-audio' "$unit"
+  grep -Fxq 'WantedBy=wireplumber.service' "$unit"
+}
+
 @test "pipewire: the daemon runs as a DEDICATED non-root system user, created fail-closed" {
   local root="$BATS_TEST_TMPDIR/pw-user"
   pw_install_env "$root"

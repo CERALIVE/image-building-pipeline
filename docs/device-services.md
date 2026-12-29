@@ -232,11 +232,21 @@ probed with no signal at all, ACP can describe no input profile, the card parks 
 `off`, and `hw:CARD=HDMIIN` is absent from the engine's device list until the card
 is re-enumerated.
 
+On images with `/dev/hdmirx`, WirePlumber pulls in `ceralive-hdmi-audio.service`.
+It checks for receiver lock every two seconds and checks again a second later.
+If the receiver is parked at `off` without an input profile or capture node
+and its PCM is closed, it requests a reprobe of `HDMIIN`. This lets the real
+source appear in the audio picker before Start. The service exits when it
+sees an input profile or source. It never selects a profile.
+
 The image installs the root-owned, mode-0755 helper
-`/usr/libexec/ceralive/ceralive-audio-reprobe` for the engine to request this when
+`/usr/libexec/ceralive/ceralive-audio-reprobe`. The engine also calls it when
 the operator selects a kernel card with no PipeWire node. It accepts only an exact
 ALSA card id, sends remove, add and then change for that card, and limits attempts
 to one per card per 30 seconds, including failures.
+Video lock does not prove audio is present. The service waits 30 seconds after
+each request and allows one retry per continuous lock. If both miss, restoring
+the signal after an observed disconnect gives it another chance.
 
 The change is required: udev
 marks a card `SOUND_INITIALIZED` only on a change event, and PipeWire skips a card

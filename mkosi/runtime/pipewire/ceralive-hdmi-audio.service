@@ -1,0 +1,17 @@
+[Unit]
+Description=Rediscover HDMI audio after a no-signal boot
+After=wireplumber.service ceralive-hdmirx-edid.service
+PartOf=wireplumber.service
+ConditionPathExists=/dev/hdmirx
+
+[Service]
+Type=simple
+Environment=PIPEWIRE_RUNTIME_DIR=/run/pipewire
+ExecStart=/usr/libexec/ceralive/ceralive-hdmi-audio
+NoNewPrivileges=yes
+ProtectHome=yes
+PrivateTmp=yes
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+
+[Install]
+WantedBy=wireplumber.service

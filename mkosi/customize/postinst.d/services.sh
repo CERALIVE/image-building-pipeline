@@ -245,6 +245,7 @@ setup_pipewire_system_mode() {
 
   local artifact
   for artifact in pipewire.socket pipewire.service wireplumber.service \
+                  ceralive-hdmi-audio.service ceralive-hdmi-audio.sh \
                   10-ceralive-system.conf 10-ceralive-headless.conf \
                   ceralive-pipewire.tmpfiles.conf ceralive-pipewire-bluez.dbus.conf \
                   ceralive-cerastream-pipewire.dropin.conf; do
@@ -291,6 +292,9 @@ setup_pipewire_system_mode() {
     "${cerastream_dropin_dir}/40-pipewire.conf"
   install -D -m 0755 "${CERALIVE_RUNTIME_SRC}/ceralive-audio-reprobe.sh" \
     "${CERALIVE_LIBEXEC_DIR:-/usr/libexec/ceralive}/ceralive-audio-reprobe"
+  install -D -m 0755 "${src}/ceralive-hdmi-audio.sh" \
+    "${CERALIVE_LIBEXEC_DIR:-/usr/libexec/ceralive}/ceralive-hdmi-audio"
+  install -D -m 0644 "${src}/ceralive-hdmi-audio.service" "${unit_dir}/ceralive-hdmi-audio.service"
 
   # 3. Mask the packaged USER units. There is no user session on this appliance, so
   # they cannot start today — but "cannot start today" is a property of the image's
@@ -313,6 +317,7 @@ setup_pipewire_system_mode() {
   enable_service pipewire.socket
   enable_service pipewire.service
   enable_service wireplumber.service
+  enable_service ceralive-hdmi-audio.service
 }
 
 # Seven stock Debian/systemd units that this image either can NEVER satisfy or must

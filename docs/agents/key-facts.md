@@ -5174,6 +5174,10 @@ re-enumerates it. The image now installs
 `mkosi/runtime/ceralive-audio-reprobe.sh` during `setup_pipewire_system_mode`.
 The root-run installer gives it mode 0755. The coordinated engine caller requests
 one re-enumeration only when a selected kernel card has no live PipeWire node.
+For passive discovery, `ceralive-hdmi-audio.service` uses the same helper
+and cooldown before selection. See [HDMI input profile](../device-services.md#hdmi-input-profile)
+for its signal and idle checks. `tests/runtime-services.bats` runs the installed
+watcher and helper against simulated receiver, PipeWire and udev responses.
 The helper accepts one `^[A-Za-z0-9_-]{1,32}$` id, matches it exactly against
 `/sys/class/sound/card*/id`, and sends sound remove, add and change events for that
 card alone. The change is what brings the card back: systemd's `78-sound-card.rules`
