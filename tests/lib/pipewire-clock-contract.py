@@ -128,6 +128,25 @@ def main() -> None:
                 allowed = properties.get("default.clock.allowed-rates")
                 assert isinstance(allowed, tuple)
                 print("[" + ",".join(str(rate) for rate in allowed) + "]")
+        case "headroom":
+            key = "api.alsa.headroom"
+            values = [v for _, doc in documents for k, v in assignments(doc) if k == key]
+            assert values == ["256"], f"Expected one {key} = 256, got {values!r}"
+            rules = documents[0][1].get("monitor.alsa.rules")
+            assert isinstance(rules, tuple), "Missing ALSA rules"
+            for rule in rules:
+                assert isinstance(rule, SpaObject)
+                actions = rule.get("actions")
+                if not isinstance(actions, SpaObject):
+                    continue
+                props = actions.get("update-props")
+                if isinstance(props, SpaObject) and props.get(key) == "256":
+                    assert rule.get("matches") == (
+                        SpaObject((("media.class", "Audio/Source"),)),
+                        SpaObject((("node.name", "~alsa_input.*"),)),
+                    ), "Headroom must only match ALSA inputs"
+                    return
+            raise AssertionError("Headroom missing from ALSA capture update-props")
         case "driver":
             objects = documents[0][1].get("context.objects")
             assert isinstance(objects, tuple), "Missing context.objects array"

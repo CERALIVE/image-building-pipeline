@@ -173,6 +173,18 @@ create no objects and set no clock, driver or resampler overrides.
 group when a built rootfs is present. The HDMI-RX profile rule selects a profile
 independently of capture clocking.
 
+### ALSA capture headroom
+
+WirePlumber requests `api.alsa.headroom = 256` for ALSA inputs on PipeWire,
+including HDMI and USB. It does not change playback, Bluetooth or direct ALSA
+capture. The engine still selects the graph clock.
+
+When the graph asks for more frames than are ready, a follower can supply a
+whole cycle of silence. The reserve gives capture more time. At 48 kHz the
+request is 5.33 ms, about 4.67 ms more than a 32-frame minimum. Batch devices
+can add a period and buffer limits can cap the reserve. Check for gaps and
+measure A/V offset on hardware before treating this setting as verified.
+
 ### Service ownership
 
 The image installs trixie's own `pipewire` 1.4.2-1, `wireplumber` **0.5.8-2**,

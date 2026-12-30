@@ -5013,7 +5013,7 @@ installs the whole stack from `mkosi/runtime/pipewire/`:
 | `pipewire.service` | `/etc/systemd/system/` | the daemon, as the `pipewire` user |
 | `wireplumber.service` | `/etc/systemd/system/` | the session manager, `BindsTo=pipewire.service` |
 | `10-ceralive-system.conf` | `/etc/pipewire/pipewire.conf.d/` | `core.name`, 48 kHz pin, `support.dbus = false` |
-| `10-ceralive-headless.conf` | `/etc/wireplumber/wireplumber.conf.d/` | the headless profile |
+| `10-ceralive-headless.conf` | `/etc/wireplumber/wireplumber.conf.d/` | headless profile and [ALSA capture headroom](../device-services.md#alsa-capture-headroom) |
 | `ceralive-pipewire.tmpfiles.conf` | `/etc/tmpfiles.d/` | `d /run/pipewire 0750 pipewire pipewire` |
 | `ceralive-pipewire-bluez.dbus.conf` | `/etc/dbus-1/system.d/` | narrow `org.bluez` access for the non-root daemon |
 | `ceralive-cerastream-pipewire.dropin.conf` | `…/cerastream.service.d/40-pipewire.conf` | `PIPEWIRE_RUNTIME_DIR` + ordering |
