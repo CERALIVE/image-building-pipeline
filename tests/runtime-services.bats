@@ -3913,6 +3913,11 @@ CONF
   grep -Eq '^wireplumber\.profiles[[:space:]]*=' "$body"
 }
 
+@test "pipewire: only ALSA capture nodes request 256 frames of headroom" {
+  python3 -I "$BATS_TEST_DIRNAME/lib/pipewire-clock-contract.py" headroom \
+    "$(PW_RUNTIME_DIR)/10-ceralive-headless.conf" "$(PW_RUNTIME_DIR)/10-ceralive-system.conf"
+}
+
 @test "pipewire: a CAPTURE node is never suspended, and a sink still is" {
   # suspend-node.lua reads `session.suspend-timeout-seconds` off the NODE and
   # defaults to 5 s; the value 0 is an early `return` before any timer is armed,
