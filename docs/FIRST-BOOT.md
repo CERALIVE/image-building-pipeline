@@ -30,10 +30,13 @@ For a **published** channel release, download the flash image from this checkout
 with `curl`, `openssl`, `python3`, `sha256sum`, and `xz` installed:
 
 ```bash
-tools/flash-download.sh --board rock-5b-plus --channel stable \
+tools/flash-download.sh --board rock-5b-plus --channel beta \
   --out images --jobs 8 --keyring /path/to/ota-manifest-root.pem --decompress
 # Verified output: images/rock-5b-plus/<version>/flash.raw
 ```
+
+The default channel is `stable`. If the channel manifest returns `HTTP 404`,
+choose a channel that has an image for your board with `--channel`.
 
 The tool verifies the detached CMS signature against the supplied **manifest**
 root, checks the publisher's two-file `index.json` and `SHA256SUMS`, downloads
