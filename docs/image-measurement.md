@@ -370,7 +370,7 @@ local path. Either array may be omitted; the combined selection must be nonempty
 For example, assuming these are the exact files in the authenticated stanza:
 
 ```json
-{"sources":[{"repository":"debian-source","name":"rauc","version":"1.15.2-2","files":{"rauc_1.15.2-2.dsc":"/srv/public-sources/rauc_1.15.2-2.dsc","rauc_1.15.2.orig.tar.xz":"/srv/public-sources/rauc-1.15.2.tar.xz","rauc_1.15.2.orig.tar.xz.asc":"/srv/public-sources/rauc_1.15.2.orig.tar.xz.asc","rauc_1.15.2-2.debian.tar.xz":"/srv/public-sources/rauc_1.15.2-2.debian.tar.xz"}}]}
+{"sources":[{"repository":"debian-source","name":"rauc","version":"1.15.2-3","files":{"rauc_1.15.2-3.dsc":"/srv/public-sources/rauc_1.15.2-3.dsc","rauc_1.15.2.orig.tar.xz":"/srv/public-sources/rauc-1.15.2.tar.xz","rauc_1.15.2.orig.tar.xz.asc":"/srv/public-sources/rauc_1.15.2.orig.tar.xz.asc","rauc_1.15.2-3.debian.tar.xz":"/srv/public-sources/rauc_1.15.2-3.debian.tar.xz"}}]}
 ```
 
 The local basename may differ from the signed filename. The source selection

@@ -12,8 +12,8 @@
 # WHAT THIS BUILDS: upstream RAUC v1.15.2 (GitHub release source tarball,
 # static SHA-256 pin) packaged with Debian unstable's OWN, byte-unmodified
 # `debian/` directory (gpgv-verified against the signed InRelease/Sources
-# chain), producing `rauc_1.15.2-2+ceralive.1_<arch>.deb` +
-# `rauc-service_1.15.2-2+ceralive.1_all.deb`. See
+# chain), producing `rauc_1.15.2-3+ceralive.1_<arch>.deb` +
+# `rauc-service_1.15.2-3+ceralive.1_all.deb`. See
 # manifests/rauc-deb-versions.txt for the full pin rationale, including WHY
 # Debian unstable's packaging is used rather than trixie's own (empirically
 # verified: four of trixie's six patches are already incorporated upstream in

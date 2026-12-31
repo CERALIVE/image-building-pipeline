@@ -52,7 +52,7 @@ INVALID_ARTIFACT_STATUS = (
     ("github_release_history", ("checked-remote", ["skipped-local"], "checked-local-snapsho")),
 )
 RAUC_SOURCES = "main/source/Sources.xz"
-RAUC_VERSION = "1.15.2-2"
+RAUC_VERSION = "1.15.2-3"
 
 
 def rauc_source_fixture(version: str) -> tuple[str, bytes, bytes]:

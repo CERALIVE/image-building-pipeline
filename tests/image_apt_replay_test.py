@@ -137,7 +137,7 @@ def reject_reviewed_package_missing_from_plan() -> None:
 
 def regenerate_then_verify_in_another_directory() -> None:
     """A corrected inventory can be replayed from its new private directory."""
-    with fixture("replay-stale", rauc_source_version="1.15.2-2") as (
+    with fixture("replay-stale", rauc_source_version="1.15.2-3") as (
             work, inventory, args, env, requests, remote):
         apt, method = apt_tools()
         cache = work / "public-index-cache"
@@ -182,7 +182,7 @@ def regenerate_then_verify_in_another_directory() -> None:
 
 def reject_stale_rauc_source_during_offline_repin() -> None:
     """The binary solver can repair its closure, but cannot authorize stale Sources."""
-    with fixture("replay-stale", rauc_source_version="1.15.2-1") as (
+    with fixture("replay-stale", rauc_source_version="1.15.2-2") as (
             work, inventory, args, env, requests, remote):
         apt, method = apt_tools()
         cache = work / "public-index-cache"
@@ -198,7 +198,7 @@ def reject_stale_rauc_source_during_offline_repin() -> None:
         del args[identity:identity + 2]
         result = run([*args, "--apt-get", str(apt), "--apt-file-method", str(method),
                       "--replay-metadata", str(cache), "--write-replayed-inventory"], env)
-        assert result.returncode == 1 and "no unique rauc 1.15.2-2 in authenticated Sources" in result.stderr, (
+        assert result.returncode == 1 and "no unique rauc 1.15.2-3 in authenticated Sources" in result.stderr, (
             result.returncode, result.stdout, result.stderr)
         assert requests == [] and not (work / "capsule.tar").exists()
 
